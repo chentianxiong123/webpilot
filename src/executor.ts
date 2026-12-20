@@ -224,7 +224,8 @@ export async function runTool(
   args: Record<string, unknown>,
   ctx: ToolContext = DEFAULT_CONTEXT,
 ): Promise<string> {
-  const tool = TOOLS[name];
+  // 老项目工具名是 Bash / Read / Write / Edit，pi 是纯小写；大小写不敏感。
+  const tool = TOOLS[name.toLowerCase()];
   if (!tool) throw new ToolError(`未知工具: ${name}（可用: ${toolNames().join(", ")}）`);
   return await tool(ctx, args);
 }

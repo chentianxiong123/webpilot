@@ -140,6 +140,8 @@ test("executor: 路径越界、未知工具拒绝；默认工具集是 pi 的 4 
     await assert.rejects(() => runTool("read", { path: "../etc/passwd" }, ctx), /越出工作目录/);
     await assert.rejects(() => runTool("nope.run", {}, ctx), ToolError);
     assert.deepEqual(toolNames(), ["bash", "edit", "read", "write"]);
+    assert.match(await runTool("Write", { path: "x.txt", content: "x" }, ctx), /Successfully wrote/);
+    assert.equal(await runTool("Read", { path: "x.txt" }, ctx), "x");
   });
 });
 
