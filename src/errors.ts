@@ -14,13 +14,6 @@ export class ProtocolError extends WebPilotError {
   }
 }
 
-export class PlanError extends WebPilotError {
-  constructor(message: string) {
-    super("PLAN", message);
-    this.name = "PlanError";
-  }
-}
-
 export class ToolError extends WebPilotError {
   constructor(message: string) {
     super("TOOL", message);

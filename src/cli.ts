@@ -1,23 +1,24 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { DEFAULT_CONTEXT, runTool } from "./executor.ts";
-import { ProtocolError } from "./errors.ts";
-import { scanActions } from "./scanner.ts";
+import { buildOpenAiToolCall, parseOpenAiToolArguments, parseToolBlocks } from "./tool_format.ts";
 
 function usage(): void {
   console.log(`webpilot
 
 用法:
-  node src/cli.ts validate <file>
-  node src/cli.ts run <file> [--workdir DIR]`);
+  node src/cli.ts parse <file>
+  node src/cli.ts run <file> [--workdir DIR]
+
+输入是老项目的工具块格式：
+  工具 Bash
+  command=ls -la`);
 }
 
 function optionValue(args: string[], name: string, fallback?: string): string | undefined {
   const index = args.indexOf(name);
   if (index < 0) return fallback;
-  const value = args[index + 1];
-  if (!value) throw new ProtocolError(`${name} 需要值`);
-  return value;
+  return args[index + 1];
 }
 
 async function main(): Promise<void> {
@@ -26,27 +27,23 @@ async function main(): Promise<void> {
     usage();
     return;
   }
-  if (command !== "validate" && command !== "run") {
+  if (command !== "parse" && command !== "run") {
     usage();
-    throw new ProtocolError(`未知命令: ${command}`);
+    throw new Error(`未知命令: ${command}`);
   }
   const text = await readFile(resolve(file), "utf8");
-  const report = scanActions(text);
-  if (report.errors.length > 0) {
-    for (const error of report.errors) console.error(`块 ${error.blockIndex}: ${error.message}`);
-    throw new ProtocolError(`扫描到 ${report.errors.length} 个格式错误`);
-  }
-  if (report.actions.length === 0) throw new ProtocolError("没有找到有效动作块");
-  for (const action of report.actions) {
-    console.log(`[${action.tool}] ${JSON.stringify(action.args)}`);
-  }
-  if (command === "validate") return;
+  const parsed = parseToolBlocks(text);
+  if (parsed.calls.length === 0) throw new Error("没有解析到工具块");
+  const toolCalls = parsed.calls.map((call) => buildOpenAiToolCall(call));
+  console.log(JSON.stringify({ content: parsed.text, tool_calls: toolCalls }, null, 2));
+  if (command === "parse") return;
 
   const workdir = resolve(optionValue(rest, "--workdir", process.cwd())!);
   const ctx = { ...DEFAULT_CONTEXT, workdir };
-  for (const action of report.actions) {
-    const result = await runTool(action.tool, action.args, ctx);
-    console.log(`\n--- ${action.tool} ---\n${result}`);
+  for (const call of toolCalls) {
+    const args = parseOpenAiToolArguments(call);
+    const result = await runTool(call.function.name, args, ctx);
+    console.log(`\n--- ${call.function.name} ---\n${result}`);
   }
 }
 

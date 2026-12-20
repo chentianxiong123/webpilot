@@ -1,0 +1,171 @@
+/** 工具块解析：移植自 AIweb2mcp python-legacy/proxy/tool_format.py。 */
+import { randomUUID } from "node:crypto";
+import { ToolError } from "./errors.ts";
+
+export interface ParsedToolCall {
+  name: string;
+  arguments: Record<string, unknown>;
+}
+
+export interface OpenAiToolCall {
+  id: string;
+  type: "function";
+  function: { name: string; arguments: string };
+}
+
+export type ToolParameterType = "string" | "integer" | "number" | "boolean" | "array" | "object";
+
+export interface ToolParameters {
+  properties?: Record<string, { type?: ToolParameterType }>;
+}
+
+export interface ToolDefinition {
+  type: "function";
+  function: { name: string; description?: string; parameters?: ToolParameters };
+}
+
+const TOOL_LINE_RE = /^(?:工具|Tool)\s+([A-Za-z_]\w*)\s*$/;
+const KV_RE = /^[ \t]*([A-Za-z_]\w*)[ \t]*=[ \t]*(.*)[ \t]*$/;
+
+function parseKvLine(line: string): [string, string] | null {
+  const match = KV_RE.exec(line);
+  if (!match) return null;
+  const key = match[1]!;
+  let raw = match[2]!.trim();
+  if (raw.length >= 2 && raw[0] === '"' && raw.at(-1) === '"') raw = raw.slice(1, -1);
+  else if (raw.length >= 2 && raw[0] === '"' && !raw.slice(1).includes('"')) raw = raw.slice(1);
+  return [key, raw];
+}
+
+function unescapeString(value: string): string {
+  const out: string[] = [];
+  let i = 0;
+  while (i < value.length) {
+    if (value[i] === "\\" && i + 1 < value.length) {
+      const ch = value[i + 1];
+      if (ch === "n") out.push("\n");
+      else if (ch === "t") out.push("\t");
+      else if (ch === '"') out.push('"');
+      else if (ch === "'") out.push("'");
+      else if (ch === "\\") out.push("\\");
+      else out.push(value[i]!, ch!);
+      i += 2;
+    } else {
+      out.push(value[i]!);
+      i += 1;
+    }
+  }
+  return out.join("");
+}
+
+function findSchema(name: string, tools?: ToolDefinition[]): ToolDefinition | undefined {
+  return tools?.find((tool) => tool.function.name === name);
+}
+
+function coerceValue(value: string, type: ToolParameterType | undefined): unknown {
+  if (type === "integer") {
+    const n = Number.parseInt(value, 10);
+    return Number.isNaN(n) ? value : n;
+  }
+  if (type === "number") {
+    const n = Number(value);
+    return Number.isNaN(n) ? value : n;
+  }
+  if (type === "boolean") {
+    if (value === "true") return true;
+    if (value === "false") return false;
+    return value;
+  }
+  if (type === "array" || type === "object") {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      if (type === "array" ? Array.isArray(parsed) : (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed))) {
+        return parsed;
+      }
+    } catch {
+      // 保持字符串，交给工具自己报参数错误
+    }
+  }
+  return value;
+}
+
+function applyTypes(args: Record<string, string>, schema?: ToolDefinition): Record<string, unknown> {
+  const props = schema?.function.parameters?.properties;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(args)) out[key] = coerceValue(value, props?.[key]?.type);
+  return out;
+}
+
+/** 从模型输出中切出 `工具 名称` + `key=value` 工具块，返回剩余正文与调用列表。 */
+export function parseToolBlocks(text: string, tools?: ToolDefinition[]): { text: string; calls: ParsedToolCall[] } {
+  if (!text) return { text: "", calls: [] };
+  const lines = text.split("\n");
+  const calls: ParsedToolCall[] = [];
+  const content: string[] = [];
+  let currentName: string | null = null;
+  let currentKv: string[] = [];
+
+  const commit = (): void => {
+    if (currentName === null) return;
+    const pairs: Record<string, string> = {};
+    for (const line of currentKv) {
+      const kv = parseKvLine(line);
+      if (kv) pairs[kv[0]] = unescapeString(kv[1]);
+    }
+    if (Object.keys(pairs).length > 0) {
+      calls.push({ name: currentName, arguments: applyTypes(pairs, findSchema(currentName, tools)) });
+    }
+    currentName = null;
+    currentKv = [];
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!.replace(/\r$/, "");
+    const toolMatch = TOOL_LINE_RE.exec(line);
+    if (toolMatch) {
+      commit();
+      currentName = toolMatch[1]!;
+      currentKv = [];
+      continue;
+    }
+    if (currentName !== null) {
+      if (parseKvLine(line)) {
+        currentKv.push(line);
+        continue;
+      }
+      if (line.trim() === "") {
+        const next = (lines[i + 1] ?? "").replace(/\r$/, "");
+        if (parseKvLine(next) || TOOL_LINE_RE.exec(next)) continue;
+        commit();
+      } else {
+        commit();
+      }
+    }
+    content.push(line);
+  }
+  commit();
+
+  const remaining = content.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  return { text: remaining, calls };
+}
+
+export function buildOpenAiToolCall(call: ParsedToolCall, id = `call_${randomUUID().replace(/-/g, "").slice(0, 24)}`): OpenAiToolCall {
+  return {
+    id,
+    type: "function",
+    function: { name: call.name, arguments: JSON.stringify(call.arguments) },
+  };
+}
+
+export function parseOpenAiToolArguments(call: OpenAiToolCall): Record<string, unknown> {
+  let value: unknown;
+  try {
+    value = JSON.parse(call.function.arguments || "{}");
+  } catch (error) {
+    throw new ToolError(`tool_call ${call.id} 参数不是合法 JSON: ${(error as Error).message}`);
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new ToolError(`tool_call ${call.id} 参数必须是 JSON 对象`);
+  }
+  return value as Record<string, unknown>;
+}
