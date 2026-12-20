@@ -24,7 +24,7 @@ export interface ToolDefinition {
   function: { name: string; description?: string; parameters?: ToolParameters };
 }
 
-const TOOL_LINE_RE = /^(?:工具|Tool)\s+([A-Za-z_]\w*)\s*$/;
+const TOOL_LINE_RE = /^(?:工具|Tool)\s+([A-Za-z0-9_-]{1,64})\s*$/;
 const KV_RE = /^[ \t]*([A-Za-z_]\w*)[ \t]*=[ \t]*(.*)[ \t]*$/;
 
 function parseKvLine(line: string): [string, string] | null {
