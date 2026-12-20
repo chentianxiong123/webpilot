@@ -1,6 +1,6 @@
-/** 扫描回复中的所有围栏代码块，只接受显式 webpilot 块或形态明确的任务 JSON。 */
+/** 扫描回复中的所有围栏代码块，只接受显式 webpilot 块或形态明确的 {tool,args} JSON。 */
 import { ProtocolError } from "./errors.ts";
-import { parseTaskText, type Task } from "./protocol.ts";
+import { parseActionText, type Action } from "./protocol.ts";
 
 export interface ScanError {
   blockIndex: number;
@@ -8,7 +8,7 @@ export interface ScanError {
 }
 
 export interface ScanReport {
-  tasks: Task[];
+  actions: Action[];
   errors: ScanError[];
   ignoredBlocks: number;
 }
@@ -22,11 +22,7 @@ interface Block {
 const FENCE_RE = /^```([^\r\n`]*)\r?\n([\s\S]*?)^```[ \t]*$/gm;
 
 function normalizeLang(raw: string): string {
-  return raw
-    .trim()
-    .toLowerCase()
-    .replace(/^language-/, "")
-    .replace(/\s+/g, "-");
+  return raw.trim().toLowerCase().replace(/^language-/, "").replace(/\s+/g, "-");
 }
 
 export function extractFencedBlocks(text: string): Block[] {
@@ -43,13 +39,13 @@ export function extractFencedBlocks(text: string): Block[] {
   return blocks;
 }
 
-function looksLikeTask(value: unknown): boolean {
+function looksLikeAction(value: unknown): boolean {
   return typeof value === "object" && value !== null && !Array.isArray(value) &&
-    ((value as { kind?: unknown }).kind === "action" || (value as { kind?: unknown }).kind === "plan");
+    "tool" in value && "args" in value;
 }
 
-export function scanTasks(text: string): ScanReport {
-  const tasks: Task[] = [];
+export function scanActions(text: string): ScanReport {
+  const actions: Action[] = [];
   const errors: ScanError[] = [];
   let ignoredBlocks = 0;
 
@@ -63,7 +59,7 @@ export function scanTasks(text: string): ScanReport {
       continue;
     }
 
-    const explicit = block.lang === "webpilot" || block.lang === "webpilot-plan" || block.lang === "agentjob";
+    const explicit = block.lang === "webpilot" || block.lang === "agentjob";
     let parsed: unknown;
     let parseError: string | null = null;
     try {
@@ -77,17 +73,17 @@ export function scanTasks(text: string): ScanReport {
       else ignoredBlocks += 1;
       continue;
     }
-    if (!looksLikeTask(parsed)) {
+    if (!looksLikeAction(parsed)) {
       ignoredBlocks += 1;
       continue;
     }
     try {
-      tasks.push(parseTaskText(block.body));
+      actions.push(parseActionText(block.body));
     } catch (error) {
       if (error instanceof ProtocolError) errors.push({ blockIndex: block.index, message: error.message });
       else throw error;
     }
   }
 
-  return { tasks, errors, ignoredBlocks };
+  return { actions, errors, ignoredBlocks };
 }
