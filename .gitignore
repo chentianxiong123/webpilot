@@ -1,8 +1,5 @@
-*.dll
-*.pdb
-build*/
-release/
-RelWithDebInfo/
-.deps/
-build_x64/
-rundir/
+node_modules/
+*.log
+state/
+config.local.json
+.tsbuildinfo
