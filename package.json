@@ -3,14 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "真实网页大模型直控电脑：OpenAI 兼容入口 + MCP 网关 + 账号池 + 浏览器自动化",
+  "description": "真实网页大模型 OpenAI 兼容网关：工具调用交给外部客户端执行",
   "engines": {
     "node": ">=22.6"
   },
   "scripts": {
     "test": "node --test tests/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "run": "node src/cli.ts run",
     "parse": "node src/cli.ts parse",
     "serve": "node src/cli.ts serve",
     "test:e2e": "node --test tests/e2e_mock.test.ts"

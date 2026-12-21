@@ -1,9 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test from "node:test";
-import { DEFAULT_CONTEXT, runTool, toolNames } from "../src/executor.ts";
 import { ToolError } from "../src/errors.ts";
 import {
   assistantToolCallsMessage,
@@ -27,16 +23,21 @@ const tools: ToolDefinition[] = [
       parameters: { properties: { command: { type: "string" }, timeout: { type: "integer" }, dry: { type: "boolean" } } },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "Read",
+      parameters: { properties: { path: { type: "string" }, offset: { type: "integer" }, limit: { type: "integer" } } },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "Edit",
+      parameters: { properties: { path: { type: "string" }, edits: { type: "array" } } },
+    },
+  },
 ];
-
-async function withTmp(fn: (dir: string, ctx: typeof DEFAULT_CONTEXT) => Promise<void>): Promise<void> {
-  const dir = await mkdtemp(join(tmpdir(), "webpilot-"));
-  try {
-    await fn(dir, { ...DEFAULT_CONTEXT, workdir: dir });
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-}
 
 test("tool_format: 中文/英文工具行 + key=value", () => {
   const a = parseToolBlocks("工具 Bash\ncommand=echo hello");
@@ -70,6 +71,15 @@ test("tool_format: 引号、转义、正文与多工具", () => {
 test("tool_format: 按 schema 转 integer/number/boolean", () => {
   const parsed = parseToolBlocks("工具 Bash\ntimeout=30\ndry=true\ncommand=echo hi", tools);
   assert.deepEqual(parsed.calls[0]!.arguments, { timeout: 30, dry: true, command: "echo hi" });
+});
+
+test("tool_format: 大小写不敏感匹配 schema，转换 integer/array", () => {
+  const read = parseToolBlocks("工具 Read\npath=a.txt\noffset=2\nlimit=3", tools);
+  assert.deepEqual(read.calls[0]!.arguments, { path: "a.txt", offset: 2, limit: 3 });
+  const edit = parseToolBlocks('工具 Edit\npath=a.txt\nedits=[{"oldText":"a","newText":"b"}]', tools);
+  assert.deepEqual(edit.calls[0]!.arguments, { path: "a.txt", edits: [{ oldText: "a", newText: "b" }] });
+  const multiline = parseToolBlocks('工具 Edit\npath=a.txt\nedits=[{"oldText":"a\\nb","newText":"c\\nd"}]', tools);
+  assert.deepEqual(multiline.calls[0]!.arguments, { path: "a.txt", edits: [{ oldText: "a\nb", newText: "c\nd" }] });
 });
 
 test("tool_format: 空值、无工具、正文里的工具关键词", () => {
@@ -106,63 +116,4 @@ test("openai: 消息构造与请求摘要", () => {
   assert.equal(response.object, "chat.completion");
   assert.equal(response.choices[0]!.finish_reason, "tool_calls");
   assert.equal(response.choices[0]!.message.tool_calls?.[0]!.id, "call_1");
-});
-
-test("executor: write/read 在 workdir 内可用", async () => {
-  await withTmp(async (dir, ctx) => {
-    await runTool("write", { path: "sub/a.txt", content: "hi 你好" }, ctx);
-    const { readFile } = await import("node:fs/promises");
-    assert.equal(await runTool("read", { path: "sub/a.txt" }, ctx), "hi 你好");
-    assert.equal(await readFile(join(dir, "sub/a.txt"), "utf8"), "hi 你好");
-  });
-});
-
-test("executor: edit 精确替换、唯一性、重叠、缺失全部拒绝", async () => {
-  await withTmp(async (_dir, ctx) => {
-    await runTool("write", { path: "a.txt", content: "alpha\nbeta\ngamma" }, ctx);
-    const out = await runTool("edit", {
-      path: "a.txt",
-      edits: [{ oldText: "beta", newText: "BETA" }, { oldText: "gamma", newText: "G" }],
-    }, ctx);
-    assert.match(out, /Successfully replaced 2 block/);
-    await assert.rejects(() => runTool("edit", { path: "a.txt", edits: [{ oldText: "missing", newText: "x" }] }, ctx), /不存在/);
-    await runTool("write", { path: "dup.txt", content: "x x" }, ctx);
-    await assert.rejects(() => runTool("edit", { path: "dup.txt", edits: [{ oldText: "x", newText: "y" }] }, ctx), /不唯一/);
-    await assert.rejects(() => runTool("edit", {
-      path: "a.txt",
-      edits: [{ oldText: "alpha", newText: "A" }, { oldText: "lpha", newText: "B" }],
-    }, ctx), /重叠/);
-  });
-});
-
-test("executor: 路径越界、未知工具拒绝；默认工具集是 pi 的 4 个", async () => {
-  await withTmp(async (_dir, ctx) => {
-    await assert.rejects(() => runTool("read", { path: "../etc/passwd" }, ctx), /越出工作目录/);
-    await assert.rejects(() => runTool("nope.run", {}, ctx), ToolError);
-    assert.deepEqual(toolNames(), ["bash", "edit", "read", "write"]);
-    assert.match(await runTool("Write", { path: "x.txt", content: "x" }, ctx), /Successfully wrote/);
-    assert.equal(await runTool("Read", { path: "x.txt" }, ctx), "x");
-  });
-});
-
-test("executor: bash 返回退出码与输出，支持超时", async () => {
-  await withTmp(async (_dir, ctx) => {
-    const out = await runTool("bash", { command: "printf hello; printf err >&2; exit 3" }, ctx);
-    assert.match(out, /Command exited with code 3/);
-    assert.match(out, /hello/);
-    assert.match(out, /err/);
-    assert.match(await runTool("bash", { command: "sleep 3", timeout: 1 }, ctx), /Command timed out after 1 seconds/);
-  });
-});
-
-test("toolDefinitions: 网页工具块按 schema 转换 integer/array", async () => {
-  const { toolDefinitions } = await import("../src/executor.ts");
-  const { parseToolBlocks } = await import("../src/tool_format.ts");
-  const definitions = toolDefinitions();
-  const read = parseToolBlocks("工具 Read\npath=a.txt\noffset=2\nlimit=3", definitions);
-  assert.deepEqual(read.calls[0]!.arguments, { path: "a.txt", offset: 2, limit: 3 });
-  const edit = parseToolBlocks('工具 Edit\npath=a.txt\nedits=[{"oldText":"a","newText":"b"}]', definitions);
-  assert.deepEqual(edit.calls[0]!.arguments, { path: "a.txt", edits: [{ oldText: "a", newText: "b" }] });
-  const multiline = parseToolBlocks('工具 Edit\npath=a.txt\nedits=[{"oldText":"a\\nb","newText":"c\\nd"}]', definitions);
-  assert.deepEqual(multiline.calls[0]!.arguments, { path: "a.txt", edits: [{ oldText: "a\nb", newText: "c\nd" }] });
 });

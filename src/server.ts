@@ -1,9 +1,11 @@
-/** OpenAI 兼容 HTTP 入口：/v1/models、/v1/chat/completions（含 SSE）。 */
+/** OpenAI 兼容 HTTP 入口：网页工具块 → assistant tool_calls 交给外部客户端执行。 */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { RateLimitError, WebPilotError } from "./errors.ts";
 import {
+  assistantToolCallsMessage,
   contentToString,
+  lastToolMessages,
   lastUserText,
   makeChatCompletion,
   makeOpenAiError,
@@ -12,11 +14,12 @@ import {
   type ChatCompletionRequest,
   type ChatMessage,
 } from "./openai.ts";
-import type { ChatAgentResult } from "./chat_agent.ts";
+import { buildOpenAiToolCall, parseToolBlocks } from "./tool_format.ts";
 
 export interface ChatBackend {
   models(): string[];
-  prompt(platform: string, text: string): Promise<ChatAgentResult>;
+  /** 发送文本到网页，返回原始回答；工具不在这里执行。 */
+  ask(platform: string, text: string): Promise<{ answer: string; cid?: string; url?: string }>;
 }
 
 export interface ServerOptions {
@@ -28,6 +31,22 @@ export interface ServerOptions {
 }
 
 const MAX_BODY = 1024 * 1024;
+
+/** 外部客户端回传的末尾 tool 消息：单工具直接内容，多工具按老项目格式合并。 */
+export function buildPagePrompt(messages: ChatMessage[]): string {
+  const toolMessages = lastToolMessages(messages);
+  if (toolMessages.length > 0) {
+    const results = toolMessages.map((message) => ({
+      id: message.tool_call_id ?? "",
+      content: typeof message.content === "string" ? message.content : contentToString(message.content),
+    }));
+    if (results.length === 1) return results[0]!.content;
+    return results
+      .map((result, index) => `[工具结果 ${index + 1}/${results.length}] (id=${result.id})\n${result.content}`)
+      .join("\n\n");
+  }
+  return lastUserText(messages);
+}
 
 export class OpenAiServer {
   private readonly opts: ServerOptions;
@@ -82,12 +101,20 @@ export class OpenAiServer {
       if (!this.opts.backend.models().includes(platform)) {
         return json(res, 404, makeOpenAiError(`未知模型: ${platform}`));
       }
-      const prompt = lastUserText(body.messages as ChatMessage[]);
-      if (!prompt) return json(res, 400, makeOpenAiError("缺少 user 消息"));
+      const pagePrompt = buildPagePrompt(body.messages as ChatMessage[]);
+      if (!pagePrompt) {
+        const hasTools = lastToolMessages(body.messages as ChatMessage[]).length > 0;
+        return json(res, 400, makeOpenAiError(hasTools ? "tool 消息内容为空" : "缺少 user 消息"));
+      }
 
-      const result = await this.opts.backend.prompt(platform, prompt);
-      const message: ChatMessage = { role: "assistant", content: result.answer };
-      const response = makeChatCompletion(platform, message, "stop", { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 });
+      // 外部客户端（如 pi）执行工具；webpilot 只把网页输出转成 tool_calls。
+      const result = await this.opts.backend.ask(platform, pagePrompt);
+      const parsed = parseToolBlocks(result.answer, Array.isArray(body.tools) ? body.tools : undefined);
+      const toolCalls = parsed.calls.map((call) => buildOpenAiToolCall(call));
+      const message: ChatMessage = toolCalls.length > 0
+        ? assistantToolCallsMessage(toolCalls, parsed.text || null)
+        : { role: "assistant", content: parsed.text || null };
+      const response = makeChatCompletion(platform, message, undefined, { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 });
       if (body.stream) {
         res.writeHead(200, {
           "content-type": "text/event-stream; charset=utf-8",
@@ -126,5 +153,3 @@ async function readBody(req: IncomingMessage, max: number): Promise<string> {
   }
   return Buffer.concat(chunks).toString("utf8");
 }
-
-export { contentToString };

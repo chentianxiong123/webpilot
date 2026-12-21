@@ -2,19 +2,23 @@
 import type { Page } from "playwright";
 import { CdpSession } from "./browser.ts";
 import { PlaywrightChatPage } from "./chatpage.ts";
-import { ChatAgentLoop, type ChatAgentOptions, type ChatAgentResult } from "./chat_agent.ts";
 import type { ChatPlatformConfig } from "./config.ts";
 import { BrowserError } from "./errors.ts";
 import { KeyedMutex } from "./locks.ts";
 import { PlatformRateLimiter } from "./rate_limits.ts";
 import { SessionStateStore } from "./session_state.ts";
 
+export interface ChatResult {
+  answer: string;
+  cid: string;
+  url: string;
+}
+
 export interface TargetRuntime {
   id: string;
   platform: string;
   page: Page;
   chat: PlaywrightChatPage;
-  loop: ChatAgentLoop;
   state: SessionStateStore;
   cid: string;
   calls: number;
@@ -36,7 +40,6 @@ export interface TargetSupervisorOptions {
   cdpUrl: string;
   platforms: ChatPlatformConfig[];
   stateDir: string;
-  agent: Omit<ChatAgentOptions, "state">;
   rateLimit?: { max_rounds_per_day?: number; platform_cooldown_s?: number };
   pollIntervalMs?: number;
 }
@@ -91,21 +94,19 @@ export class TargetSupervisor {
         (item) => item.platform === platform.key && item.page === page,
       );
       if (existing) {
-        // 同一 tab 的 URL 可能从首页跳到 /chat/<cid>；复用运行时，不清 busy/loop/状态
+        // 同一 tab 的 URL 可能从首页跳到 /chat/<cid>；复用运行时，不清 busy/状态
         existing.id = id;
         next.set(id, existing);
         continue;
       }
       const chat = new PlaywrightChatPage(page, platform);
       const state = new SessionStateStore(this.opts.stateDir, platform.key);
-      const loop = new ChatAgentLoop(chat, { ...this.opts.agent, state });
       const record = await state.load();
       next.set(id, {
         id,
         platform: platform.key,
         page,
         chat,
-        loop,
         state,
         cid: record?.cid ?? "",
         calls: record?.calls ?? 0,
@@ -133,7 +134,11 @@ export class TargetSupervisor {
     return [...this.missing];
   }
 
-  async prompt(platformKey: string, text: string): Promise<ChatAgentResult> {
+  /**
+   * 只负责把文本送进网页并拿回原始回答；不解析/不执行工具块。
+   * 工具块由 OpenAI 入口转成 tool_calls 交给外部客户端（如 pi）执行。
+   */
+  async chat(platformKey: string, text: string): Promise<ChatResult> {
     const target = [...this.targets.values()].find((item) => item.platform === platformKey);
     if (!target) throw new BrowserError(`平台 ${platformKey} 没有打开的 tab`);
     return await this.locks.run(platformKey, async () => {
@@ -141,12 +146,23 @@ export class TargetSupervisor {
       target.busy = true;
       target.last_error = "";
       try {
-        const result = await target.loop.run(text);
-        target.cid = result.cid;
-        const record = await target.state.load();
-        target.calls = record?.calls ?? target.calls + 1;
+        await target.chat.waitReady();
+        await target.chat.send(text);
+        const answer = await target.chat.waitAnswer(text);
+        const cid = await target.chat.currentCid().catch(() => "");
+        const url = target.page.url();
+        target.cid = cid;
+        if (cid) {
+          const previous = await target.state.load();
+          const record = await target.state.save({
+            cid,
+            url,
+            calls: (previous?.calls ?? 0) + 1,
+          });
+          target.calls = record.calls;
+        }
         await this.limiter.recordSuccess(platformKey);
-        return result;
+        return { answer, cid, url };
       } catch (error) {
         target.last_error = error instanceof Error ? error.message : String(error);
         await this.limiter.recordFailure(platformKey, this.opts.rateLimit);

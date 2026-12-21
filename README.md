@@ -1,10 +1,10 @@
 # webpilot
 
-真实网页大模型直控电脑：OpenAI 兼容入口 + 本地工具执行 + Chrome profile 管理。
+真实网页大模型 OpenAI 兼容网关：网页输出工具块 → `tool_calls` 交给外部客户端（如 pi）执行 → `role=tool` 结果回灌网页。
 
 - **入口**：Chrome/CDP 真实网页聊天页（真实登录态与指纹，不新开 tab）
 - **大脑**：网页版大模型，输出工具块 / OpenAI tool_calls
-- **执行**：本地确定性执行器直控电脑
+- **执行**：外部客户端（如 pi）执行工具；webpilot 不执行本地工具
 - **对外**：OpenAI Chat Completions 兼容（`/v1/models`、`/v1/chat/completions`、SSE）
 - **调度**：平台 FIFO 整轮锁、错误冷却、每日轮次上限、Chrome profile 管理
 - **协议**：沿用老项目 AIweb2mcp：`工具 名称` + `key=value`，转 OpenAI `tool_calls`
@@ -19,20 +19,18 @@
 - `src/openai.ts`：OpenAI Chat Completions 消息、`tool_calls`、`role=tool` 回传、响应构造
 - `src/browser.ts`：CDP 连接现有 Chrome，只复用已打开 tab，不新开/不关闭
 - `src/chatpage.ts`：拟人输入、流式回答稳定判定、验证码显式报错、URL 与侧边栏标题两种浏览器续接
-- `src/chat_agent.ts`：网页回答 → 工具块 → 本地执行 → 回灌 → 继续，多工具结果按老项目格式合并
 - `src/session_state.ts`：按平台独立持久化浏览器续接状态
 - `src/targets.ts`：按当前打开的 tab 发现目标，不新开；同平台整轮串行，缺 tab 只记录；状态展示 cid/calls 且重启可恢复
 - `src/locks.ts` / `src/rate_limits.ts`：平台队列、错误冷却、每日轮次上限，持久化
 - `src/profiles.ts`：Chrome profile 列出/创建/检查/启动参数（独立 user-data-dir + CDP 端口；拒绝删除用户数据）
-- `src/server.ts`：OpenAI 兼容 HTTP 入口（`/v1/models`、`/v1/chat/completions`、SSE、token）
-- `src/executor.ts`：与 pi 默认集对齐的 4 个工具：`read`、`bash`、`edit`、`write`；工作目录限制、超时、输出截断
-- `src/cli.ts`：`parse` / `run` / `serve` / `profiles`
+- `src/server.ts`：OpenAI 兼容网关（`/v1/models`、`/v1/chat/completions`、SSE、token）；网页工具块转 `assistant.tool_calls`，末尾 `role=tool` 结果单条直传/多条按老项目格式合并回灌网页
+- `src/cli.ts`：`parse` / `serve` / `profiles`
 - 配置：单平台 JSON、多平台数组或 `{cdp_url,state_dir,platforms}`；平台 key 重复明确报错
-- `tests/browser_mock.test.ts`：真实 Chrome headless + 本地 mock 聊天站，验证 CDP、发送/判稳、URL/标题续接、验证码、工具闭环、多工具合并、TargetSupervisor
+- `tests/browser_mock.test.ts`：真实 Chrome headless + 本地 mock 聊天站，验证 CDP、发送/判稳、URL/标题续接、验证码、多工具块原样返回、TargetSupervisor
 - `tests/infra_mock.test.ts` / `tests/server_mock.test.ts` / `tests/config_profiles_more.test.ts`：锁、限速、profile、多平台配置、OpenAI HTTP/SSE 全 mock
-- `tests/e2e_mock.test.ts`：全链路 e2e（mock 网页 + 真实 Chrome headless + 真实 OpenAI HTTP/SSE + 真实本地工具执行/回灌）
+- `tests/e2e_mock.test.ts`：全链路 e2e（mock 网页 + 真实 Chrome headless + 真实 OpenAI HTTP/SSE + 模拟 pi 外部执行工具 + tool 回灌）
 
-未实现：多平台选择器真机联调；账号池与 MCP 明确不做。
+未实现：多平台选择器真机联调；自动 resume；多 tab 路由；账号池与 MCP 明确不做。
 
 ## 运行
 
@@ -41,7 +39,6 @@ npm install
 npm run typecheck
 npm test
 node src/cli.ts parse <file>
-node src/cli.ts run <file> --workdir .
 node src/cli.ts serve --platform platform.example.json --cdp http://127.0.0.1:9222 --port 8787 --token KEY
 node src/cli.ts serve --config config.example.json --port 8787 --token KEY
 node src/cli.ts profiles list --root ./profiles
@@ -63,7 +60,7 @@ command=ls -la
 {"id":"call_...","type":"function","function":{"name":"Bash","arguments":"{\"command\":\"ls -la\"}"}}
 ```
 
-执行后按 OpenAI 格式回传：
+外部客户端执行后，把结果以 OpenAI tool 消息回传：
 
 ```json
 {"role":"tool","tool_call_id":"call_...","content":"..."}

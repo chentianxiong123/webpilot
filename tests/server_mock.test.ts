@@ -1,22 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { OpenAiServer } from "../src/server.ts";
+import { OpenAiServer, buildPagePrompt } from "../src/server.ts";
 import { RateLimitError } from "../src/errors.ts";
-import type { ChatAgentResult } from "../src/chat_agent.ts";
-
-function result(answer: string): ChatAgentResult {
-  return { answer, cid: "c1", url: "http://mock/chat/c1", tool_results: [], rounds: 0 };
-}
 
 async function start(opts: { token?: string; rateLimit?: boolean; answer?: string } = {}) {
   const prompts: Array<{ platform: string; text: string }> = [];
   const server = new OpenAiServer({
     backend: {
       models: () => ["mock", "mock2"],
-      prompt: async (platform, text) => {
+      ask: async (platform, text) => {
         prompts.push({ platform, text });
         if (opts.rateLimit) throw new RateLimitError("cooling");
-        return result(opts.answer ?? `answer:${text}`);
+        return { answer: opts.answer ?? `answer:${text}`, cid: "c1", url: "http://mock/chat/c1" };
       },
     },
     ...(opts.token ? { token: opts.token } : {}),
@@ -25,6 +20,16 @@ async function start(opts: { token?: string; rateLimit?: boolean; answer?: strin
   const base = await server.listen();
   return { base, server, prompts };
 }
+
+const tools = [
+  {
+    type: "function" as const,
+    function: {
+      name: "Bash",
+      parameters: { properties: { command: { type: "string" as const }, timeout: { type: "integer" as const } } },
+    },
+  },
+];
 
 test("server: /health /v1/models", async () => {
   const { base, server } = await start();
@@ -38,7 +43,7 @@ test("server: /health /v1/models", async () => {
   }
 });
 
-test("server: 非流式 chat completions", async () => {
+test("server: 非流式最终回答", async () => {
   const { base, server, prompts } = await start({ answer: "最终回答" });
   try {
     const res = await fetch(`${base}/v1/chat/completions`, {
@@ -49,15 +54,102 @@ test("server: 非流式 chat completions", async () => {
     assert.equal(res.status, 200);
     const body = await res.json() as any;
     assert.equal(body.object, "chat.completion");
+    assert.equal(body.choices[0].finish_reason, "stop");
     assert.equal(body.choices[0].message.content, "最终回答");
+    assert.equal(body.choices[0].message.tool_calls, undefined);
     assert.deepEqual(prompts, [{ platform: "mock", text: "你好" }]);
   } finally {
     await server.close();
   }
 });
 
-test("server: SSE 流式 + include_usage + [DONE]", async () => {
-  const { base, server } = await start({ answer: "流式回答" });
+test("server: 网页工具块 → assistant tool_calls 交给外部客户端，不写回内容", async () => {
+  const { base, server, prompts } = await start({
+    answer: "先执行\n工具 Bash\ncommand=echo hi\ntimeout=5\n\n说明",
+  });
+  try {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "mock", tools, messages: [{ role: "user", content: "执行命令" }] }),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json() as any;
+    assert.equal(body.choices[0].finish_reason, "tool_calls");
+    assert.equal(body.choices[0].message.content, "先执行\n\n说明");
+    assert.equal(body.choices[0].message.tool_calls.length, 1);
+    const call = body.choices[0].message.tool_calls[0];
+    assert.equal(call.type, "function");
+    assert.equal(call.function.name, "Bash");
+    assert.deepEqual(JSON.parse(call.function.arguments), { command: "echo hi", timeout: 5 });
+    assert.deepEqual(prompts, [{ platform: "mock", text: "执行命令" }]);
+  } finally {
+    await server.close();
+  }
+});
+
+test("server: 单一 tool 结果直接作为网页输入", async () => {
+  const { base, server, prompts } = await start({ answer: "最终回答" });
+  try {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "mock",
+        messages: [
+          { role: "user", content: "执行" },
+          { role: "assistant", content: null, tool_calls: [
+            { id: "call_1", type: "function", function: { name: "Bash", arguments: "{\"command\":\"ls\"}" } },
+          ] },
+          { role: "tool", tool_call_id: "call_1", content: "file.txt" },
+        ],
+      }),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json() as any;
+    assert.equal(body.choices[0].finish_reason, "stop");
+    assert.equal(body.choices[0].message.content, "最终回答");
+    assert.deepEqual(prompts, [{ platform: "mock", text: "file.txt" }]);
+  } finally {
+    await server.close();
+  }
+});
+
+test("server: 多 tool 结果按老项目格式合并回灌", async () => {
+  assert.equal(buildPagePrompt([
+    { role: "user", content: "初始" },
+    { role: "tool", tool_call_id: "call_1", content: "one" },
+    { role: "tool", tool_call_id: "call_2", content: [{ type: "text", text: "two" }] },
+  ]), "[工具结果 1/2] (id=call_1)\none\n\n[工具结果 2/2] (id=call_2)\ntwo");
+  const { base, server, prompts } = await start({ answer: "合并完成" });
+  try {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "mock",
+        messages: [
+          { role: "user", content: "初始" },
+          { role: "assistant", content: null, tool_calls: [
+            { id: "call_1", type: "function", function: { name: "Read", arguments: "{}" } },
+            { id: "call_2", type: "function", function: { name: "Read", arguments: "{}" } },
+          ] },
+          { role: "tool", tool_call_id: "call_1", content: "one" },
+          { role: "tool", tool_call_id: "call_2", content: "two" },
+        ],
+      }),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json() as any;
+    assert.equal(body.choices[0].message.content, "合并完成");
+    assert.equal(prompts[0]!.text, "[工具结果 1/2] (id=call_1)\none\n\n[工具结果 2/2] (id=call_2)\ntwo");
+  } finally {
+    await server.close();
+  }
+});
+
+test("server: SSE 流式 + tool_calls 增量 + include_usage + [DONE]", async () => {
+  const { base, server } = await start({ answer: "工具 Bash\ncommand=echo hi" });
   try {
     const res = await fetch(`${base}/v1/chat/completions`, {
       method: "POST",
@@ -66,14 +158,39 @@ test("server: SSE 流式 + include_usage + [DONE]", async () => {
         model: "mock",
         stream: true,
         stream_options: { include_usage: true },
+        tools,
         messages: [{ role: "user", content: "hi" }],
       }),
     });
     assert.equal(res.status, 200);
     const text = await res.text();
     assert.match(text, /chat\.completion\.chunk/);
-    assert.match(text, /流式回答/);
+    assert.match(text, /"tool_calls"/);
+    assert.match(text, /"name":"Bash"/);
+    assert.match(text, /"arguments":"\{\\"command\\":\\"echo hi\\"\}"/);
+    assert.match(text, /"finish_reason":"tool_calls"/);
     assert.match(text, /"usage":\{/);
+    assert.match(text, /data: \[DONE\]/);
+  } finally {
+    await server.close();
+  }
+});
+
+test("server: SSE 最终回答流式", async () => {
+  const { base, server } = await start({ answer: "流式回答" });
+  try {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "mock",
+        stream: true,
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    });
+    const text = await res.text();
+    assert.match(text, /"content":"流式回答"/);
+    assert.match(text, /"finish_reason":"stop"/);
     assert.match(text, /data: \[DONE\]/);
   } finally {
     await server.close();

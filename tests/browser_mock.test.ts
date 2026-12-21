@@ -8,7 +8,6 @@ import { existsSync } from "node:fs";
 import test, { after, before } from "node:test";
 import { chromium, type Page } from "playwright";
 import { CdpSession } from "../src/browser.ts";
-import { ChatAgentLoop } from "../src/chat_agent.ts";
 import { PlaywrightChatPage } from "../src/chatpage.ts";
 import { DEFAULT_PLATFORM, type ChatPlatformConfig } from "../src/config.ts";
 import { BrowserError, CaptchaError, SessionLostError } from "../src/errors.ts";
@@ -175,36 +174,17 @@ suite("browser: 验证码明确抛 CaptchaError", async () => {
   await page.goto(`${base}/`, { waitUntil: "domcontentloaded" });
 });
 
-suite("browser: 工具块闭环执行并回灌", async () => {
+suite("browser: 网页回答原样保留，多工具块交给外部解析", async () => {
   site.replies.length = 0;
-  site.replies.push("工具 Bash\ncommand=printf hi\ntimeout=5", "最终回答：做完了");
+  site.replies.push("工具 Write\npath=a.txt\ncontent=hi\n\n工具 Read\npath=b.txt");
   const chat = new PlaywrightChatPage(page, platform());
-  const executed: string[] = [];
-  const loop = new ChatAgentLoop(chat, {
-    execute: async (name, args) => {
-      assert.equal(args.timeout, 5);
-      executed.push(`${name}:${String(args.command)}`);
-      return "hi";
-    },
-  });
-  const result = await loop.run("请执行工具");
-  assert.deepEqual(executed, ["Bash:printf hi"]);
-  assert.equal(result.rounds, 1);
-  assert.equal(result.answer, "最终回答：做完了");
-  assert.equal(result.tool_results.length, 1);
-});
-
-suite("browser: 多个工具块按组执行并合并回灌", async () => {
-  site.replies.length = 0;
-  site.replies.push("工具 Read\npath=a\n\n工具 Read\npath=b", "最终回答：读完两个");
-  const chat = new PlaywrightChatPage(page, platform());
-  const loop = new ChatAgentLoop(chat, {
-    execute: async (_name, args) => `content:${String(args.path)}`,
-  });
-  const result = await loop.run("读两个文件");
-  assert.equal(result.rounds, 1);
-  assert.equal(result.tool_results.length, 2);
-  assert.equal(result.answer, "最终回答：读完两个");
+  await chat.send("请写并读");
+  const answer = await chat.waitAnswer("请写并读");
+  assert.match(answer, /工具 Write/);
+  assert.match(answer, /工具 Read/);
+  const { parseToolBlocks } = await import("../src/tool_format.ts");
+  const parsed = parseToolBlocks(answer);
+  assert.deepEqual(parsed.calls.map((c) => c.name), ["Write", "Read"]);
 });
 
 suite("browser: 续接状态按平台独立持久化", async () => {
@@ -233,15 +213,14 @@ suite("browser: TargetSupervisor 发现现有 tab，同平台整轮串行", asyn
     cdpUrl,
     platforms: [platform()],
     stateDir: dir,
-    agent: { execute: async () => "ok" },
     pollIntervalMs: 60_000,
   });
   try {
     await supervisor.start();
     assert.deepEqual(supervisor.missingTargets(), []);
     const [a, b] = await Promise.all([
-      supervisor.prompt("mock", "串行一"),
-      supervisor.prompt("mock", "串行二"),
+      supervisor.chat("mock", "串行一"),
+      supervisor.chat("mock", "串行二"),
     ]);
     assert.equal(a.answer, "串行回答");
     assert.equal(b.answer, "串行回答");
@@ -255,8 +234,7 @@ suite("browser: TargetSupervisor 发现现有 tab，同平台整轮串行", asyn
       cdpUrl,
       platforms: [platform()],
       stateDir: dir,
-      agent: { execute: async () => "ok" },
-      pollIntervalMs: 60_000,
+        pollIntervalMs: 60_000,
     });
     await restarted.start();
     try {
@@ -280,7 +258,6 @@ suite("browser: TargetSupervisor 缺 tab 明确记录，不新开", async () => 
     cdpUrl,
     platforms: [missing],
     stateDir: dir,
-    agent: { execute: async () => "ok" },
     pollIntervalMs: 60_000,
   });
   try {
@@ -289,7 +266,7 @@ suite("browser: TargetSupervisor 缺 tab 明确记录，不新开", async () => 
     assert.deepEqual(supervisor.missingTargets(), ["absent"]);
     assert.equal(supervisor.status().length, 0);
     assert.equal(cdp!.pages().length, before);
-    await assert.rejects(() => supervisor.prompt("absent", "x"), BrowserError);
+    await assert.rejects(() => supervisor.chat("absent", "x"), BrowserError);
   } finally {
     await supervisor.stop();
     await rm(dir, { recursive: true, force: true });
@@ -306,12 +283,11 @@ suite("browser: 网页 URL 跳转后 reconcile 不重建运行时、不丢 busy"
     cdpUrl,
     platforms: [platform()],
     stateDir: dir,
-    agent: { execute: async () => "ok" },
     pollIntervalMs: 60_000,
   });
   try {
     await supervisor.start();
-    const pending = supervisor.prompt("mock", "慢任务");
+    const pending = supervisor.chat("mock", "慢任务");
     const deadline = Date.now() + 10_000;
     while (Date.now() < deadline) {
       const current = supervisor.status()[0];
