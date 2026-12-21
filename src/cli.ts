@@ -31,15 +31,18 @@ function optionValue(args: string[], name: string, fallback?: string): string | 
 }
 
 async function main(): Promise<void> {
-  const [command, file, ...rest] = process.argv.slice(2);
+  const raw = process.argv.slice(2);
+  const command = raw[0];
+  const rest = raw.slice(1);
   if (!command || command === "-h" || command === "--help") {
     usage();
     return;
   }
   if (command === "profiles") {
-    const sub = file;
-    const root = optionValue(rest, "--root");
-    const names = rest.filter((arg, index) => !arg.startsWith("--") && rest[index - 1] !== "--root");
+    const sub = rest[0];
+    const pargs = rest.slice(1);
+    const root = optionValue(pargs, "--root");
+    const names = pargs.filter((arg, index) => !arg.startsWith("--") && pargs[index - 1] !== "--root");
     if (!root || !sub) throw new Error("profiles 需要子命令和 --root <dir>");
     const manager = new ProfileManager(root);
     if (sub === "list") {
@@ -51,8 +54,8 @@ async function main(): Promise<void> {
     if (sub === "create") console.log(JSON.stringify(await manager.create(name), null, 2));
     else if (sub === "inspect") console.log(JSON.stringify(await manager.inspect(name), null, 2));
     else if (sub === "launch") {
-      const port = Number(optionValue(rest, "--port", "9222"));
-      const headless = rest.includes("--headless");
+      const port = Number(optionValue(pargs, "--port", "9222"));
+      const headless = pargs.includes("--headless");
       const launched = await manager.launch(name, port, { headless });
       await waitForCdp(launched.cdp_url);
       console.log(JSON.stringify({ cdp_url: launched.cdp_url, pid: launched.pid, profile: launched.profile }, null, 2));
@@ -101,6 +104,7 @@ async function main(): Promise<void> {
     usage();
     throw new Error(`未知命令: ${command}`);
   }
+  const file = rest[0];
   if (!file) {
     usage();
     return;
