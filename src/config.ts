@@ -68,9 +68,51 @@ export function validatePlatformConfig(cfg: ChatPlatformConfig): ChatPlatformCon
   return cfg;
 }
 
+export interface AppRuntimeConfig {
+  cdp_url?: string;
+  state_dir?: string;
+  platforms: ChatPlatformConfig[];
+}
+
+function assertUniquePlatforms(platforms: ChatPlatformConfig[]): ChatPlatformConfig[] {
+  if (platforms.length === 0) throw new Error("至少需要一个平台配置");
+  const seen = new Set<string>();
+  for (const platform of platforms) {
+    if (seen.has(platform.key)) throw new Error(`平台 key 重复: ${platform.key}`);
+    seen.add(platform.key);
+  }
+  return platforms;
+}
+
+export function parseAppConfig(raw: unknown): AppRuntimeConfig {
+  if (typeof raw !== "object" || raw === null) throw new Error("配置必须是 JSON 对象或数组");
+  if (Array.isArray(raw)) {
+    return { platforms: assertUniquePlatforms(raw.map((item) => validatePlatformConfig(item as ChatPlatformConfig))) };
+  }
+  const obj = raw as Record<string, unknown>;
+  if ("platforms" in obj && !Array.isArray(obj.platforms)) throw new Error("platforms 必须是数组");
+  if (Array.isArray(obj.platforms)) {
+    return {
+      ...(typeof obj.cdp_url === "string" ? { cdp_url: obj.cdp_url } : {}),
+      ...(typeof obj.state_dir === "string" ? { state_dir: obj.state_dir } : {}),
+      platforms: assertUniquePlatforms(obj.platforms.map((item) => validatePlatformConfig(item as ChatPlatformConfig))),
+    };
+  }
+  return { platforms: [validatePlatformConfig(obj as unknown as ChatPlatformConfig)] };
+}
+
 export async function loadPlatformConfigFile(path: string): Promise<ChatPlatformConfig> {
+  const configs = await loadPlatformConfigsFile(path);
+  if (configs.length !== 1) throw new Error("该文件包含多个平台，请使用 loadPlatformConfigsFile / loadAppConfigFile");
+  return configs[0]!;
+}
+
+export async function loadPlatformConfigsFile(path: string): Promise<ChatPlatformConfig[]> {
+  return (await loadAppConfigFile(path)).platforms;
+}
+
+export async function loadAppConfigFile(path: string): Promise<AppRuntimeConfig> {
   const { readFile } = await import("node:fs/promises");
   const raw: unknown = JSON.parse(await readFile(path, "utf8"));
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error("平台配置必须是 JSON 对象");
-  return validatePlatformConfig(raw as ChatPlatformConfig);
+  return parseAppConfig(raw);
 }

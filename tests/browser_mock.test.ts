@@ -245,6 +245,26 @@ suite("browser: TargetSupervisor 发现现有 tab，同平台整轮串行", asyn
     assert.equal(a.answer, "串行回答");
     assert.equal(b.answer, "串行回答");
     assert.equal(site.maxActive, 1);
+    const status = supervisor.status();
+    assert.equal(status.length, 1);
+    assert.match(status[0]!.cid, /^c[0-9a-f]{8}$/);
+    assert.equal(status[0]!.calls, 2);
+    await supervisor.stop();
+    const restarted = new TargetSupervisor({
+      cdpUrl,
+      platforms: [platform()],
+      stateDir: dir,
+      agent: { execute: async () => "ok" },
+      pollIntervalMs: 60_000,
+    });
+    await restarted.start();
+    try {
+      const restored = restarted.status()[0]!;
+      assert.equal(restored.cid, status[0]!.cid);
+      assert.equal(restored.calls, 2);
+    } finally {
+      await restarted.stop();
+    }
   } finally {
     await supervisor.stop();
     await rm(dir, { recursive: true, force: true });

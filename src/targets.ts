@@ -15,6 +15,9 @@ export interface TargetRuntime {
   page: Page;
   chat: PlaywrightChatPage;
   loop: ChatAgentLoop;
+  state: SessionStateStore;
+  cid: string;
+  calls: number;
   busy: boolean;
   last_error: string;
 }
@@ -92,7 +95,19 @@ export class TargetSupervisor {
       const chat = new PlaywrightChatPage(page, platform);
       const state = new SessionStateStore(this.opts.stateDir, platform.key);
       const loop = new ChatAgentLoop(chat, { ...this.opts.agent, state });
-      next.set(id, { id, platform: platform.key, page, chat, loop, busy: false, last_error: "" });
+      const record = await state.load();
+      next.set(id, {
+        id,
+        platform: platform.key,
+        page,
+        chat,
+        loop,
+        state,
+        cid: record?.cid ?? "",
+        calls: record?.calls ?? 0,
+        busy: false,
+        last_error: "",
+      });
     }
 
     for (const [id, target] of next) {
@@ -109,8 +124,8 @@ export class TargetSupervisor {
       id: target.id,
       platform: target.platform,
       url: target.page.url(),
-      cid: "",
-      calls: 0,
+      cid: target.cid,
+      calls: target.calls,
       busy: target.busy,
       error: target.last_error,
     }));
@@ -129,6 +144,9 @@ export class TargetSupervisor {
       target.last_error = "";
       try {
         const result = await target.loop.run(text);
+        target.cid = result.cid;
+        const record = await target.state.load();
+        target.calls = record?.calls ?? target.calls + 1;
         await this.limiter.recordSuccess(platformKey);
         return result;
       } catch (error) {

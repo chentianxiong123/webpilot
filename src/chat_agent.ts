@@ -72,7 +72,8 @@ export class ChatAgentLoop {
       rounds,
     };
     if (this.state && cid) {
-      await this.state.save({ cid, url: result.url, calls: rounds });
+      const previous = await this.state.load();
+      await this.state.save({ cid, url: result.url, calls: (previous?.calls ?? 0) + 1 });
     }
     return result;
   }

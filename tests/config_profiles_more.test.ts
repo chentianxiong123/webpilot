@@ -1,0 +1,87 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { loadAppConfigFile, loadPlatformConfigFile, parseAppConfig } from "../src/config.ts";
+import { buildChromeLaunchArgs, ProfileManager } from "../src/profiles.ts";
+import { BrowserError } from "../src/errors.ts";
+
+const base = {
+  key: "mock",
+  url: "https://mock.example/",
+  page_url_contains: "mock.example",
+  input_selector: "#input",
+  message_selector: ".ai-msg",
+  conversation_mode: "url",
+  conversation_id_pattern: "/chat/([a-f0-9]+)",
+  conversation_url_fmt: "{base}/chat/{id}",
+};
+const other = { ...base, key: "other", url: "https://other.example/", page_url_contains: "other.example" };
+
+async function writeConfig(text: string): Promise<{ dir: string; file: string }> {
+  const dir = await mkdtemp(join(tmpdir(), "webpilot-cfg-"));
+  const file = join(dir, "config.json");
+  await writeFile(file, text, "utf8");
+  return { dir, file };
+}
+
+test("config: 数组与 {platforms} 多平台加载", async () => {
+  const a = await writeConfig(JSON.stringify([base, other]));
+  const b = await writeConfig(JSON.stringify({ cdp_url: "http://127.0.0.1:9222", state_dir: "st", platforms: [base, other] }));
+  try {
+    const fromArray = await loadAppConfigFile(a.file);
+    assert.deepEqual(fromArray.platforms.map((p) => p.key), ["mock", "other"]);
+    const fromObject = await loadAppConfigFile(b.file);
+    assert.equal(fromObject.cdp_url, "http://127.0.0.1:9222");
+    assert.equal(fromObject.state_dir, "st");
+    assert.deepEqual(fromObject.platforms.map((p) => p.key), ["mock", "other"]);
+  } finally {
+    await rm(a.dir, { recursive: true, force: true });
+    await rm(b.dir, { recursive: true, force: true });
+  }
+});
+
+test("config: 单平台文件仍可读，多平台时单平台加载器明确报错", async () => {
+  const single = await writeConfig(JSON.stringify(base));
+  const multi = await writeConfig(JSON.stringify([base, other]));
+  try {
+    assert.equal((await loadPlatformConfigFile(single.file)).key, "mock");
+    await assert.rejects(() => loadPlatformConfigFile(multi.file), /多个平台/);
+  } finally {
+    await rm(single.dir, { recursive: true, force: true });
+    await rm(multi.dir, { recursive: true, force: true });
+  }
+});
+
+test("config: 重复 key、空数组、非法 JSON 明确报错", async () => {
+  assert.throws(() => parseAppConfig([base, base]), /重复/);
+  assert.throws(() => parseAppConfig([]), /至少需要一个平台/);
+  assert.throws(() => parseAppConfig({ platforms: "x" }), /platforms 必须是数组/);
+  assert.throws(() => parseAppConfig(null), /JSON 对象或数组/);
+  const bad = await writeConfig("{not json");
+  try {
+    await assert.rejects(() => loadAppConfigFile(bad.file));
+  } finally {
+    await rm(bad.dir, { recursive: true, force: true });
+  }
+});
+
+test("profiles: 启动参数包含独立 user-data-dir 与 CDP 端口", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "webpilot-prof-"));
+  try {
+    const manager = new ProfileManager(dir);
+    await manager.create("alice");
+    const args = manager.launchArgs("alice", 9222);
+    assert.ok(args.includes("--remote-debugging-port=9222"));
+    assert.ok(args.some((arg) => arg.startsWith("--user-data-dir=") && arg.includes(join(dir, "alice"))));
+    assert.ok(args.includes("--no-first-run"));
+    const headless = buildChromeLaunchArgs("/tmp/p", 9333, { headless: true, extraArgs: ["--disable-gpu"] });
+    assert.ok(headless.includes("--headless=new"));
+    assert.ok(headless.includes("--disable-gpu"));
+    assert.throws(() => buildChromeLaunchArgs("/tmp/p", 0), BrowserError);
+    assert.throws(() => manager.launchArgs("alice", 70000), BrowserError);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

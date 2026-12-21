@@ -1,0 +1,19 @@
+{
+  "cdp_url": "http://127.0.0.1:9222",
+  "state_dir": "state",
+  "platforms": [
+    {
+      "key": "mock",
+      "url": "https://mock.example/",
+      "page_url_contains": "mock.example",
+      "ready_selector": "#input",
+      "input_selector": "#input",
+      "send_selector": "#send-btn",
+      "message_selector": ".ai-msg",
+      "assistant_selector": ".ai-msg",
+      "conversation_mode": "url",
+      "conversation_id_pattern": "/chat/([a-f0-9]+)",
+      "conversation_url_fmt": "{base}/chat/{id}"
+    }
+  ]
+}

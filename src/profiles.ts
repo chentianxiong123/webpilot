@@ -1,4 +1,5 @@
-/** Chrome profile 管理：只做列出/创建/检查，绝不删除用户数据。 */
+/** Chrome profile 管理：列出/创建/检查 + 生成启动参数，绝不删除用户数据。 */
+import { spawn, type ChildProcess } from "node:child_process";
 import { mkdir, readdir, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { BrowserError } from "./errors.ts";
@@ -57,6 +58,48 @@ export class ProfileManager {
   async remove(_name: string): Promise<never> {
     throw new BrowserError("拒绝删除 profile：用户登录态/浏览器数据不可自动清理");
   }
+
+  /** 只生成启动参数；不会自动清理/重建 profile。 */
+  launchArgs(name: string, port: number, options: ChromeLaunchOptions = {}): string[] {
+    return buildChromeLaunchArgs(this.pathFor(name), port, options);
+  }
+
+  /** 启动用户自有 Chrome（独立 user-data-dir + CDP 端口），不操作现有 tab。 */
+  async launch(name: string, port: number, options: ChromeLaunchOptions = {}): Promise<ChromeLaunchResult> {
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new BrowserError(`非法 CDP 端口: ${port}`);
+    const profile = await this.inspect(name);
+    const binary = options.binary ?? process.env.CHROME_PATH ?? "/usr/bin/google-chrome";
+    const args = buildChromeLaunchArgs(profile.path, port, options);
+    const child = spawn(binary, args, { stdio: "ignore", detached: true });
+    child.unref();
+    return { child, pid: child.pid ?? 0, cdp_url: `http://127.0.0.1:${port}`, profile };
+  }
+}
+
+export interface ChromeLaunchOptions {
+  binary?: string;
+  headless?: boolean;
+  extraArgs?: string[];
+}
+
+export interface ChromeLaunchResult {
+  child: ChildProcess;
+  pid: number;
+  cdp_url: string;
+  profile: ProfileInfo;
+}
+
+export function buildChromeLaunchArgs(profilePath: string, port: number, options: ChromeLaunchOptions = {}): string[] {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new BrowserError(`非法 CDP 端口: ${port}`);
+  const args = [
+    `--remote-debugging-port=${port}`,
+    `--user-data-dir=${profilePath}`,
+    "--no-first-run",
+    "--no-default-browser-check",
+  ];
+  if (options.headless) args.push("--headless=new");
+  args.push(...(options.extraArgs ?? []));
+  return args;
 }
 
 async function dirSize(dir: string): Promise<number> {

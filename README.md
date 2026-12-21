@@ -1,12 +1,12 @@
 # webpilot
 
-真实网页大模型直控电脑：OpenAI 兼容入口 + MCP 网关 + 账号池。
+真实网页大模型直控电脑：OpenAI 兼容入口 + 本地工具执行 + Chrome profile 管理。
 
 - **入口**：Chrome/CDP 真实网页聊天页（真实登录态与指纹，不新开 tab）
 - **大脑**：网页版大模型，输出工具块 / OpenAI tool_calls
 - **执行**：本地确定性执行器直控电脑
-- **对外**：OpenAI Chat Completions 兼容 + MCP Streamable HTTP
-- **调度**：平台 FIFO 整轮锁、多账号池
+- **对外**：OpenAI Chat Completions 兼容（`/v1/models`、`/v1/chat/completions`、SSE）
+- **调度**：平台 FIFO 整轮锁、错误冷却、每日轮次上限、Chrome profile 管理
 - **协议**：沿用老项目 AIweb2mcp：`工具 名称` + `key=value`，转 OpenAI `tool_calls`
 
 仅自有账号、个人合规自用；仓库不含站点适配绕过风控实现。
@@ -21,16 +21,17 @@
 - `src/chatpage.ts`：拟人输入、流式回答稳定判定、验证码显式报错、URL 与侧边栏标题两种浏览器续接
 - `src/chat_agent.ts`：网页回答 → 工具块 → 本地执行 → 回灌 → 继续，多工具结果按老项目格式合并
 - `src/session_state.ts`：按平台独立持久化浏览器续接状态
-- `src/targets.ts`：按当前打开的 tab 发现目标，不新开；同平台整轮串行，缺 tab 只记录
+- `src/targets.ts`：按当前打开的 tab 发现目标，不新开；同平台整轮串行，缺 tab 只记录；状态展示 cid/calls 且重启可恢复
 - `src/locks.ts` / `src/rate_limits.ts`：平台队列、错误冷却、每日轮次上限，持久化
-- `src/profiles.ts`：Chrome profile 列出/创建/检查（拒绝删除用户数据）
+- `src/profiles.ts`：Chrome profile 列出/创建/检查/启动参数（独立 user-data-dir + CDP 端口；拒绝删除用户数据）
 - `src/server.ts`：OpenAI 兼容 HTTP 入口（`/v1/models`、`/v1/chat/completions`、SSE、token）
 - `src/executor.ts`：与 pi 默认集对齐的 4 个工具：`read`、`bash`、`edit`、`write`；工作目录限制、超时、输出截断
-- `src/cli.ts`：`parse` / `run` / `serve`
+- `src/cli.ts`：`parse` / `run` / `serve` / `profiles`
+- 配置：单平台 JSON、多平台数组或 `{cdp_url,state_dir,platforms}`；平台 key 重复明确报错
 - `tests/browser_mock.test.ts`：真实 Chrome headless + 本地 mock 聊天站，验证 CDP、发送/判稳、URL/标题续接、验证码、工具闭环、多工具合并、TargetSupervisor
-- `tests/infra_mock.test.ts` / `tests/server_mock.test.ts`：锁、限速、profile、OpenAI HTTP/SSE 全 mock
+- `tests/infra_mock.test.ts` / `tests/server_mock.test.ts` / `tests/config_profiles_more.test.ts`：锁、限速、profile、多平台配置、OpenAI HTTP/SSE 全 mock
 
-未实现：账号池；多平台选择器真机联调；MCP 明确不做。
+未实现：多平台选择器真机联调；账号池与 MCP 明确不做。
 
 ## 运行
 
@@ -41,6 +42,8 @@ npm test
 node src/cli.ts parse <file>
 node src/cli.ts run <file> --workdir .
 node src/cli.ts serve --platform platform.example.json --cdp http://127.0.0.1:9222 --port 8787 --token KEY
+node src/cli.ts serve --config config.example.json --port 8787 --token KEY
+node src/cli.ts profiles list --root ./profiles
 ```
 
 ## 协议
