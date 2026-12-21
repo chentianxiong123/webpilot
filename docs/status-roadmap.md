@@ -163,17 +163,22 @@
 
 ## 4. 当前不足 / 已知问题
 
-### 4.1 真机未验证（最高优先级）
+### 4.1 真机验证只完成 chatjimmy 对话（最高优先级仍是真机）
 
-- 目前所有浏览器测试都基于本地 `MockChatSite` + 真实 Chrome headless。
-- 只有 `platform.example.json` 里的商汤示例选择器，没有对真实平台跑过：
+- 所有自动化测试仍基于本地 `MockChatSite` + 真实 Chrome headless。
+- 已完成 `chatjimmy.ai` 真实网页对话冒烟（**不测工具**，该站点能力弱）：
+  - 配置：`platform.jimmy.json`
+  - 脚本：`npm run smoke:jimmy`（`scripts/smoke_jimmy_chat.ts`）
+  - 结果：`/v1/models` 正常；非流式 `/v1/chat/completions` 200，`content = "你好"`，`finish_reason = stop`；`stream:true` SSE 200，增量最终文本 = `"收到"`，`[DONE]` 正常。
+  - 站点首屏可能长时间停在 `Checking system status...`，因此该配置 `ready_timeout_ms = 60000`。
+  - 当前站点地址栏不跳 `/chats/<uuid>`，`currentCid()` 为空，不落续接状态。
+- 仍需真机验证工具型平台（商汤等）：
   - 登录态页面
   - 实际输入框/contenteditable
-  - 流式渲染与 `generating_selector`
+  - 生成态指示与稳定判定
   - 回答区 DOM selector
   - 侧边栏标题续接
-  - 真实验证码/风控
-- 真实平台一跑可能暴露 selector 或输入方式不匹配。
+  - 真实 tool_calls 回灌闭环
 
 ### 4.2 自动续接未接线
 

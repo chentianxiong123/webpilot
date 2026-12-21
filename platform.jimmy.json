@@ -1,0 +1,23 @@
+{
+  "key": "jimmy",
+  "url": "https://chatjimmy.ai/",
+  "page_url_contains": "chatjimmy.ai",
+  "ready_selector": "textarea",
+  "input_selector": "textarea",
+  "send_selector": "button[type=\"submit\"]",
+  "message_selector": "p.mb-2",
+  "assistant_selector": "p.mb-2",
+  "user_selector": "p.mb-2",
+  "conversation_mode": "url",
+  "conversation_id_pattern": "/chats/([0-9a-f-]+)",
+  "conversation_url_fmt": "{base}/chats/{id}",
+  "login_free": true,
+  "stable_rounds": 2,
+  "fallback_stable_rounds": 2,
+  "poll_ms": 100,
+  "answer_timeout_ms": 90000,
+  "answer_max_len": 6000,
+  "anchor_normalize": true,
+  "exclude_selectors": [],
+  "ready_timeout_ms": 60000
+}

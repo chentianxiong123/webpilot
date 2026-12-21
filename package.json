@@ -12,7 +12,8 @@
     "typecheck": "tsc --noEmit",
     "parse": "node src/cli.ts parse",
     "serve": "node src/cli.ts serve",
-    "test:e2e": "node --test tests/e2e_mock.test.ts"
+    "test:e2e": "node --test tests/e2e_mock.test.ts",
+    "smoke:jimmy": "node scripts/smoke_jimmy_chat.ts"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

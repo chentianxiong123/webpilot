@@ -142,7 +142,7 @@ export class PlaywrightChatPage {
   async waitReady(): Promise<void> {
     const selectors = selectorCandidates(this.config.ready_selector);
     if (selectors.length === 0) return;
-    const loc = await this.firstVisible(this.config.ready_selector, 20_000);
+    const loc = await this.firstVisible(this.config.ready_selector, this.cfg().ready_timeout_ms);
     if (!loc) {
       throw new SelectorError(`平台 ${this.config.key} 页面就绪选择器未出现: ${JSON.stringify(this.config.ready_selector)}`);
     }

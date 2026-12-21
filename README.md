@@ -32,7 +32,9 @@
 - `tests/infra_mock.test.ts` / `tests/server_mock.test.ts` / `tests/config_profiles_more.test.ts`：锁、限速、profile、多平台配置、OpenAI HTTP/SSE 全 mock
 - `tests/e2e_mock.test.ts`：全链路 e2e（mock 网页 + 真实 Chrome headless + 真实 OpenAI HTTP/SSE 兼容输出 + 模拟 pi 外部执行工具 + tool 回灌）
 
-未实现：多平台选择器真机联调；自动 resume；多 tab 路由；账号池与 MCP 明确不做。
+已真机验证：chatjimmy.ai 纯对话 OpenAI JSON/SSE 打通（见 `platform.jimmy.json` + `npm run smoke:jimmy`）。
+
+未实现：工具型平台真机联调；自动 resume；多 tab 路由；账号池与 MCP 明确不做。
 
 ## 运行
 
@@ -46,6 +48,7 @@ node src/cli.ts serve --config config.example.json --port 8787 --token KEY
 node src/cli.ts profiles list --root ./profiles
 node src/cli.ts profiles launch --root ./profiles --port 9222 alice --headless
 npm run test:e2e
+npm run smoke:jimmy   # 真实 chatjimmy.ai 纯对话冒烟（不测工具，需外网）
 ```
 
 ## 协议

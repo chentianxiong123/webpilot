@@ -37,6 +37,8 @@ export interface ChatPlatformConfig {
   sidebar_active_selector?: SelectorValue;
   /** 回答判定：稳定轮数/轮询间隔/超时 */
   stable_rounds?: number;
+  /** 页面就绪 selector 等待超时（默认 20s；慢启动站点可加大） */
+  ready_timeout_ms?: number;
   poll_ms?: number;
   answer_timeout_ms?: number;
   /** 人类输入：逐字节奏（ms） */
@@ -84,9 +86,10 @@ export const DEFAULT_PLATFORM: Required<Pick<ChatPlatformConfig,
   "conversation_mode" | "stable_rounds" | "poll_ms" | "answer_timeout_ms" |
   "typing_min_ms" | "typing_max_ms" | "paste_threshold" | "captcha_texts" | "captcha_css" | "exclude_selectors" |
   "pick_largest_input" | "login_free" | "done_text" | "fallback_stable_rounds" | "answer_max_len" |
-  "anchor_normalize" | "upload_chip_selector" | "upload_close_selector" | "upload_busy_markers"
+  "anchor_normalize" | "upload_chip_selector" | "upload_close_selector" | "upload_busy_markers" | "ready_timeout_ms"
 >> = {
   conversation_mode: "url",
+  ready_timeout_ms: 20_000,
   stable_rounds: 3,
   poll_ms: 80,
   answer_timeout_ms: 90_000,
