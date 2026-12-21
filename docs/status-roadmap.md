@@ -1,0 +1,272 @@
+# webpilot 现状、不足与下一步
+
+> 记录当前已实现范围、关键决策、未完成项和后续路线。代码基线以 `master` 为准。
+
+## 1. 定位
+
+真实网页大模型 OpenAI 兼容网关：
+
+```text
+外部客户端(pi)
+  → POST /v1/chat/completions
+  → webpilot 复用现有 Chrome tab，把输入发进网页聊天
+  → 网页输出工具文本块
+  → webpilot 解析为 assistant.tool_calls 返回
+  → 外部客户端执行工具
+  → 下一次请求带 assistant.tool_calls + role=tool 结果
+  → webpilot 提取末尾 tool 结果并回灌网页
+  → 循环，直到网页返回最终文本
+```
+
+关键原则：
+
+- **工具由外部客户端执行，webpilot 不执行本地工具**
+- **不新开/不关闭用户 tab**，只通过 CDP 连接现有 Chrome
+- **账号池 / MCP 明确不做**
+- **不造新协议**：网页输出沿用老项目 AIweb2mcp 的 `工具 名称` / `Tool 名称` + `key=value` 文本块
+- **失败显式报错**，不做静默兜底
+- **协议上多工具用多个文本块表达**，不要求网页输出 JSON 围栏
+
+## 2. 当前已实现
+
+### OpenAI 入口
+
+`src/server.ts`
+
+- `GET /health`
+- `GET /v1/models`
+- `POST /v1/chat/completions`
+- 可选 Bearer token 鉴权
+- 非流式普通 JSON 响应
+- `stream: true` 时返回 OpenAI SSE 协议兼容输出
+- `tools`（请求里带的工具 schema）用于解析网页工具块时做参数类型转换
+- 网页工具块转为 `assistant.tool_calls`，`finish_reason = "tool_calls"`
+- 末尾 `role=tool` 消息：
+  - 单条直接作为网页输入
+  - 多条按老项目格式合并回灌：
+    ```text
+    [工具结果 1/n] (id=...)
+    ...
+    ```
+
+### 浏览器自动化
+
+`src/browser.ts` / `src/chatpage.ts` / `src/targets.ts`
+
+- `chromium.connectOverCDP` 连接现有 Chrome
+- 只查找/复用已打开 tab，找不到明确报 `BrowserError`，绝不新开 tab
+- 网页输入：短文本逐字输入（带随机延迟），长文本或换行内容直接 `fill`
+- 回答等待：轮询答案区文本，连续稳定 `stable_rounds` 次后返回
+- 验证码检测：CSS selector + 页面文本，命中抛 `CaptchaError`
+- 续接：
+  - `url` 模式：按 `conversation_url_fmt` 跳转并复核 `conversation_id_pattern`
+  - `title` 模式：按侧边栏标题匹配点击并复核当前标题
+  - 找不到/不一致抛 `SessionLostError`
+- `TargetSupervisor`：
+  - 按 `platform.page_url_contains` 发现现有 tab
+  - 同平台任务整轮串行（`KeyedMutex`）
+  - 缺 tab 记录到 `missingTargets()`，不自动新开
+  - tab URL 从首页跳到 `/chat/<cid>` 时复用运行时，不丢 `busy`
+  - `status()` 展示 `cid/calls/busy/error/url`，状态重启后按平台恢复
+
+### 调度与限制
+
+`src/locks.ts` / `src/rate_limits.ts` / `src/session_state.ts`
+
+- 平台 FIFO 整轮锁
+- 失败冷却 `platform_cooldown_s`
+- 每日轮次上限 `max_rounds_per_day`
+- 限速状态落盘 `state/limits.json`，内部互斥避免并发覆盖
+- 浏览器续接状态按平台落盘 `state/sessions/<platform>.json`
+- 续接状态 `cid` 为空时拒绝保存
+
+### Chrome profile 管理
+
+`src/profiles.ts`
+
+- profile 列出、创建、检查、尺寸统计
+- 生成/启动独立 `--user-data-dir` + `--remote-debugging-port` 参数
+- 明确拒绝删除 profile，绝不自动清理用户数据
+
+### CLI
+
+`src/cli.ts`
+
+- `parse <file>`：只解析工具块并输出 OpenAI tool_calls
+- `serve --platform/--config ...`：启动 OpenAI 网关
+- `profiles list/create/inspect --root <dir>`
+
+### 配置与示例
+
+- 单平台 JSON：`platform.example.json`
+- 多平台配置：数组或 `{ cdp_url, state_dir, platforms }`，示例 `config.example.json`
+- 平台 key 重复、缺少必要字段、非法 JSON 都明确报错
+
+### 测试
+
+全部离线 mock，不碰真实平台：
+
+- `tests/core.test.ts`：工具块解析、schema 类型转换、OpenAI 消息构造
+- `tests/tool_format_more.test.ts`：工具块边界/参数组合
+- `tests/openai_more.test.ts`：OpenAI 响应/SSE chunk 构造
+- `tests/server_mock.test.ts`：OpenAI HTTP、tool_calls 返回、tool 结果合并、鉴权、错误码
+- `tests/browser_mock.test.ts`：真实 Chrome headless + 本地 mock 聊天站，验证 CDP、tab 复用、发送判稳、URL/标题续接、验证码、多工具块原文、Supervisor 串行/恢复/reconcile
+- `tests/infra_mock.test.ts`：锁、限速、profile
+- `tests/config_profiles_more.test.ts`：多平台配置、profile 启动参数
+- `tests/e2e_mock.test.ts`：真实 Chrome headless + mock 网页 + 真实 HTTP/SSE 网关 + 模拟 pi 外部执行工具/回灌
+
+最近一次全量结果：**444 passed，0 failed，typecheck 0 错**。
+
+## 3. 关键决策记录
+
+1. **工具执行在外部客户端**
+   - 早期实现的 webpilot 内部工具执行器/内部工具循环已删除。
+   - webpilot 只把网页工具块转成 `assistant.tool_calls`，工具由 pi 等外部客户端执行。
+
+2. **多工具**
+   - 网页一次输出多个 `工具 X` 文本块。
+   - 解析成多个 `tool_calls` 一次返回。
+   - 外部客户端逐条回传 `role=tool` 结果，webpilot 合并后一次回灌网页。
+
+3. **工具块仍用老项目行式协议**
+   - `工具 名称` / `Tool 名称`
+   - `key=value` 参数
+   - 支持引号、`\n` 等反转义
+   - 按请求里的 `tools` schema 转换 `integer` / `number` / `boolean` / `array` / `object`
+   - schema 匹配大小写不敏感
+   - 不做 JSON 围栏/自造协议词
+
+4. **流式输出不是真流式**
+   - 当前 `stream:true` 只是 OpenAI SSE 协议兼容壳：
+     - 网页回答完全结束并判稳
+     - 解析工具块/构造完整 response
+     - 再拆成 SSE chunk 返回
+   - 不是逐 token 实时流。
+   - 不实现真流式的原因：
+     - 工具块必须在完整回答后才能可靠解析，提前增量会泄漏原始 `工具 X` 文本
+     - pi 工具调用轮次本质上要等完整回答后执行工具
+     - 当前 DOM 轮询每轮 clone + innerText 整段文本，长回答有开销；再额外做增量提取不划算
+   - 后续如优化 DOM 性能，单独把 `waitAnswer` 换成页面内 `MutationObserver`，与 SSE 解耦。
+
+5. **不做 MCP / 账号池**
+   - 按用户要求明确排除。
+   - profile 管理只做复用现有浏览器 profile，不做账号池调度。
+
+6. **失败策略**
+   - 找不到 tab、找不到续接会话、出现验证码、等待超时、非法配置等全部明确抛错。
+   - 不静默新开 tab，不静默降级，不自动删除用户数据。
+
+## 4. 当前不足 / 已知问题
+
+### 4.1 真机未验证（最高优先级）
+
+- 目前所有浏览器测试都基于本地 `MockChatSite` + 真实 Chrome headless。
+- 只有 `platform.example.json` 里的商汤示例选择器，没有对真实平台跑过：
+  - 登录态页面
+  - 实际输入框/contenteditable
+  - 流式渲染与 `generating_selector`
+  - 回答区 DOM selector
+  - 侧边栏标题续接
+  - 真实验证码/风控
+- 真实平台一跑可能暴露 selector 或输入方式不匹配。
+
+### 4.2 自动续接未接线
+
+- `SessionStateStore` 已保存 `cid/calls`，`PlaywrightChatPage.resume()` 已实现。
+- 但 `TargetSupervisor` 启动/收到请求时不会自动调用 `resume(savedCid)`。
+- 刷新页面、重启浏览器或回到首页后，会话状态仍停留在文件里，但不会自动切回。
+- API 也没有指定/恢复会话的参数。
+
+### 4.3 同平台多 tab 不支持
+
+- 同一平台匹配到多个 tab 时只取最后一个。
+- 没有多 tab 选择、路由、每 tab 独立会话能力。
+- 多平台配置支持，但同平台多 tab 尚不支持。
+
+### 4.4 回答等待的 DOM 开销
+
+- `waitAnswer` 每次轮询都会执行 `assistantTexts()`：
+  - clone 回答节点
+  - 移除 exclude 节点
+  - 取 `innerText`
+  - normalize 整段文本
+- 回答越长，每轮成本越高。
+- 老项目 AIweb2mcp 使用页面内 MutationObserver + debounce；尚未移植。
+- 短回答/Mock 下没问题，真实长回答可感知。
+
+### 4.5 浏览器能力相比 AIweb2mcp 还缺
+
+未移植/未实现的能力：
+
+- 登录态检测 `wait_login_state`
+- 验证码人工处理（当前只检测并抛错，没有等待人工完成/恢复）
+- 文件上传（`upload_payload` / 拖拽上传 / bundler）
+- 反指纹 STEALTH 注入（当前未注入）
+- profile 锁、浏览器启动引导（`serve` 不自动启动 Chrome；需要用户先开带 CDP 的 Chrome）
+- 更完整的登录/profile 隔离流程
+
+### 4.6 OpenAI API 兼容边界
+
+当前实现只覆盖 pi 直连所需的核心路径，仍有限制：
+
+- 只取最后一条 user 文本，或末尾连续 tool 消息
+- 不重放请求里的 system/assistant 历史（依赖网页会话自身上下文）
+- `tools` 只用于解析 schema 类型，不校验外部是否只调用允许工具
+- `tool_choice` / `parallel_tool_calls` 未做语义处理
+- `model` 必须等于平台 key，没有模型别名
+- usage 固定为 0，没有 token 估算
+- 非文本 content parts（图片等）被忽略
+- 错误码映射较粗：除限速 429 外，多数 WebPilotError 映射为 400
+- `stream:true` 是合成 SSE，不是实时增量
+
+### 4.7 Profile 启动未接入 serve
+
+- `ProfileManager.launch()` 和 `launchArgs()` 已有。
+- CLI 仅有 `profiles list/create/inspect`，没有 `profiles launch`。
+- `serve` 不会自动启动 Chrome 或等待 CDP 就绪。
+
+### 4.8 跨进程状态并发
+
+- 限速文件、会话状态文件在同一进程内有锁保护。
+- 多个 `serve` 进程共用同一个 `state_dir` 时没有跨进程文件锁，可能互相覆盖。
+
+## 5. 下一步建议（按优先级）
+
+1. **真实平台联调（商汤优先）**
+   - 用真实 Chrome + 真实账号登录态跑：
+     - 找到现有 tab
+     - 发送文本
+     - 等完整回答
+     - 返回 tool_calls
+     - 回灌 tool 结果
+     - 最终回答
+   - 修正平台配置和真实 selector；把验证结果写入文档。
+
+2. **接入自动 resume**
+   - `TargetSupervisor` reconcile 加载状态后，若配置启用且有 cid，显式调用 `page.resume(cid)`。
+   - 或者提供 `supervisor.resume(platform, cid)` 与 HTTP/CLI 入口。
+   - 保持“cid 为空拒绝续接”的约束。
+
+3. **优化 `waitAnswer` DOM 性能**
+   - 用页面内 MutationObserver + debounce 替代整段轮询。
+   - 只算/返回发生变化后的稳定文本；保留现有 `generating_selector`、验证码、超时语义。
+   - 先不做真流式，先把等待稳定性和性能做好。
+
+4. **补齐失败路径测试**
+   - API 路径下的超时、验证码、SessionLost、未知平台/缺 tab
+   - 多平台并发限速/每日上限
+   - tab 关闭后 reconcile、重新打开后恢复
+   - 跨进程状态文件锁（如需要）
+
+5. **按需补浏览器能力**
+   - 登录态检测
+   - 验证码人工处理/恢复
+   - profile 启动命令与 `serve --profile`
+   - 文件上传（确有平台需要再做）
+   - 反指纹（遵循项目合规边界，不绕过站点风控）
+
+6. **可选的 API 兼容增强**
+   - 明确 `tools` 校验与错误返回
+   - token 估算/usage
+   - 模型别名与多平台映射
+   - 若未来真要做流式，只考虑“无 tools 的普通聊天”路径，并加开关；工具路径继续完整缓冲解析。

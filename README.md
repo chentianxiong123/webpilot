@@ -11,6 +11,8 @@
 
 仅自有账号、个人合规自用；仓库不含站点适配绕过风控实现。
 
+详细现状、不足与后续路线见 [`docs/status-roadmap.md`](docs/status-roadmap.md)。
+
 ## 当前进度
 
 已完成 TS 核心（旧 C++ OBS 插件代码只保留在分支 `legacy/obs-plugin` 作参考）：
