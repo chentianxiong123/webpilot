@@ -125,8 +125,20 @@ export function parseToolBlocks(text: string, tools?: ToolDefinition[]): { text:
     currentKv = [];
   };
 
+  let inFence = false;
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]!.replace(/\r$/, "");
+    const fence = line.trim().startsWith("```");
+    if (fence) {
+      if (currentName !== null) commit();
+      inFence = !inFence;
+      content.push(line);
+      continue;
+    }
+    if (inFence) {
+      content.push(line);
+      continue;
+    }
     const toolMatch = TOOL_LINE_RE.exec(line);
     if (toolMatch) {
       commit();

@@ -117,3 +117,18 @@ test("openai: 消息构造与请求摘要", () => {
   assert.equal(response.choices[0]!.finish_reason, "tool_calls");
   assert.equal(response.choices[0]!.message.tool_calls?.[0]!.id, "call_1");
 });
+
+test("tool_format: markdown 代码围栏里的 工具 行不得误判成工具块", () => {
+  const text = [
+    "普通文字",
+    "```bash",
+    "工具 Bash",
+    "command=rm -rf /",
+    "```",
+    "结束文字",
+  ].join("\n");
+  const parsed = parseToolBlocks(text);
+  assert.equal(parsed.calls.length, 0);
+  assert.match(parsed.text, /工具 Bash/);
+  assert.match(parsed.text, /```bash/);
+});

@@ -356,3 +356,22 @@ suite("browser: 回答与 prompt 完全相同时也不能被过滤/误判超时"
   await chat.send("同名回答");
   assert.equal(await chat.waitAnswer("同名回答"), "同名回答");
 });
+
+suite("browser: 抓取时区分纯文字/代码块/行内代码", async () => {
+  await page.goto(`${base}/`, { waitUntil: "domcontentloaded" });
+  await page.evaluate(() => {
+    const host = document.getElementById("messages")!;
+    for (const old of Array.from(host.querySelectorAll(".ai-msg"))) old.remove();
+    const div = document.createElement("div");
+    div.className = "ai-msg";
+    div.innerHTML = "<p>第一段纯文字</p><pre><code>print(123)</code></pre><p>中间 <code>inline()</code> 文字</p><p>结束</p>";
+    host.appendChild(div);
+  });
+  const chat = new PlaywrightChatPage(page, platform());
+  const texts = await (chat as unknown as { assistantTexts(): Promise<string[]> }).assistantTexts();
+  assert.equal(texts.length, 1);
+  assert.match(texts[0]!, /第一段纯文字/);
+  assert.match(texts[0]!, /```\nprint\(123\)\n```/);
+  assert.match(texts[0]!, /`inline\(\)`/);
+  assert.match(texts[0]!, /结束/);
+});

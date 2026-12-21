@@ -179,6 +179,11 @@
   - B 走 `stream:true` SSE：返回最终文本 + `[DONE]`
   - 验证限制：同一平台多个相同 URL tab 仍不支持（只取最后一个匹配 tab）；多平台需用可区分的 `page_url_contains`（如 query 参数）
   - 该站点回答质量弱且不稳定，只验证链路/路由/会话隔离，不断言语义正确性
+- 已完成 chatjimmy 代码块区域抓取真机验证：
+  - 回答同时含纯文字与 `<pre><code>` 代码块时，`assistantTexts()` 按 markdown 围栏保留，例如：` ```\nprint(466)\n``` ` 与普通文字分开
+  - 行内 `<code>` 保留为反引号
+  - `parseToolBlocks` 忽略 markdown 代码围栏内部的 `工具 ...` 行，避免代码示例被误判成工具调用
+  - 站点回答不稳定：同样的 prompt 有时返回纯文本、有时返回 inline code、有时返回 fenced code block
 - 仍需真机验证工具型平台（商汤等）：
   - 登录态页面
   - 实际输入框/contenteditable

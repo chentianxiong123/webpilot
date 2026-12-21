@@ -6,7 +6,7 @@
   "input_selector": "textarea",
   "send_selector": "button[type=\"submit\"]",
   "message_selector": "p.mb-2",
-  "assistant_selector": ".whitespace-pre-wrap p.mb-2",
+  "assistant_selector": ".whitespace-pre-wrap.break-words",
   "user_selector": "div.flex-col.gap-1 > p.mb-2",
   "conversation_mode": "url",
   "conversation_id_pattern": "/chats/([0-9a-f-]+)",

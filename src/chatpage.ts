@@ -374,14 +374,42 @@ export class PlaywrightChatPage {
         const style = getComputedStyle(el);
         return style.display !== "none" && style.visibility !== "hidden" && (el as HTMLElement).offsetParent !== null;
       };
-      const clean = (el: Element): string => {
-        const clone = el.cloneNode(true) as Element;
-        for (const sel of exclude) clone.querySelectorAll(sel).forEach((node) => node.remove());
-        return ((clone as HTMLElement).innerText || "").trim();
+      const isExcluded = (el: Element): boolean => exclude.some((sel) => {
+        try { return el.matches(sel); } catch { return false; }
+      });
+      const blockTags = new Set(["DIV", "P", "LI", "SECTION", "ARTICLE", "H1", "H2", "H3", "H4", "H5", "H6", "TR"]);
+      const serialize = (root: Element): string => {
+        const walk = (node: Node): string => {
+          if (node.nodeType === Node.TEXT_NODE) return node.textContent || "";
+          if (node.nodeType !== Node.ELEMENT_NODE) return "";
+          const el = node as Element;
+          if (isExcluded(el)) return "";
+          const tag = el.tagName;
+          if (tag === "SCRIPT" || tag === "STYLE") return "";
+          if (tag === "BR") return "\n";
+          // 代码块单独立区：保留为 markdown 围栏，纯文字与代码块可区分，也避免代码里的
+          // 示例文本被误当成工具块。
+          if (tag === "PRE") {
+            const code = ((el as HTMLElement).innerText || el.textContent || "").replace(/\n+$/, "");
+            return "```\n" + code + "\n```";
+          }
+          if (tag === "CODE") {
+            const code = ((el as HTMLElement).innerText || el.textContent || "").trim();
+            return code.includes("`") ? code : "`" + code + "`";
+          }
+          let out = "";
+          for (const child of Array.from(el.childNodes)) out += walk(child);
+          if (blockTags.has(tag)) {
+            out = out.replace(/[ \t]+\n/g, "\n");
+            if (out && !out.endsWith("\n")) out += "\n";
+          }
+          return out;
+        };
+        return walk(root).replace(/\n{3,}/g, "\n\n").trim();
       };
       for (const selector of selectors) {
         const nodes = Array.from(document.querySelectorAll(selector)).filter(visible);
-        if (nodes.length > 0) return nodes.map(clean);
+        if (nodes.length > 0) return nodes.map(serialize);
       }
       return [];
     }, { selectors, exclude }).then((texts) => texts.map((text) => text.trim()));
