@@ -5,6 +5,7 @@ import { buildOpenAiToolCall, parseToolBlocks } from "./tool_format.ts";
 import { OpenAiServer } from "./server.ts";
 import { TargetSupervisor } from "./targets.ts";
 import { ProfileManager } from "./profiles.ts";
+import { waitForCdp } from "./browser.ts";
 
 function usage(): void {
   console.log(`webpilot
@@ -16,6 +17,7 @@ function usage(): void {
   node src/cli.ts profiles list --root <dir>
   node src/cli.ts profiles create --root <dir> <name>
   node src/cli.ts profiles inspect --root <dir> <name>
+  node src/cli.ts profiles launch --root <dir> <name> --port 9222 [--headless]
 
 说明:
   serve 是 OpenAI 兼容网关：网页输出工具块 → assistant tool_calls；
@@ -48,7 +50,13 @@ async function main(): Promise<void> {
     if (!name) throw new Error(`profiles ${sub} 需要 name`);
     if (sub === "create") console.log(JSON.stringify(await manager.create(name), null, 2));
     else if (sub === "inspect") console.log(JSON.stringify(await manager.inspect(name), null, 2));
-    else throw new Error(`未知 profiles 子命令: ${sub}`);
+    else if (sub === "launch") {
+      const port = Number(optionValue(rest, "--port", "9222"));
+      const headless = rest.includes("--headless");
+      const launched = await manager.launch(name, port, { headless });
+      await waitForCdp(launched.cdp_url);
+      console.log(JSON.stringify({ cdp_url: launched.cdp_url, pid: launched.pid, profile: launched.profile }, null, 2));
+    } else throw new Error(`未知 profiles 子命令: ${sub}`);
     return;
   }
   if (command === "serve") {

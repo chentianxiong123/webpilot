@@ -147,6 +147,7 @@ export class TargetSupervisor {
       target.last_error = "";
       try {
         await target.chat.waitReady();
+        await target.chat.ensureLoggedIn();
         await target.chat.send(text);
         const answer = await target.chat.waitAnswer(text);
         const cid = await target.chat.currentCid().catch(() => "");

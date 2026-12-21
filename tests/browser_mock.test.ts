@@ -10,7 +10,7 @@ import { chromium, type Page } from "playwright";
 import { CdpSession } from "../src/browser.ts";
 import { PlaywrightChatPage } from "../src/chatpage.ts";
 import { DEFAULT_PLATFORM, type ChatPlatformConfig } from "../src/config.ts";
-import { BrowserError, CaptchaError, SessionLostError } from "../src/errors.ts";
+import { BrowserError, CaptchaError, LoginExpiredError, SessionLostError } from "../src/errors.ts";
 import { SessionStateStore } from "../src/session_state.ts";
 import { TargetSupervisor } from "../src/targets.ts";
 import { MockChatSite } from "./mock_chat_site.ts";
@@ -305,4 +305,46 @@ suite("browser: 网页 URL 跳转后 reconcile 不重建运行时、不丢 busy"
     await rm(dir, { recursive: true, force: true });
     site.delayMs = 20;
   }
+});
+
+suite("browser: selector 候选/输入兜底/登录态/拖拽上传/完成文本", async () => {
+  site.loggedIn = true;
+  await page.goto(`${base}/`, { waitUntil: "domcontentloaded" });
+  const cfg = platform({
+    ready_selector: ["#missing-ready", "#input"],
+    input_selector: ["#missing-input", "#input"],
+    logged_in_selector: ["#missing-login", "#logged-in"],
+    logged_out_selector: "#logged-out",
+    pick_largest_input: true,
+  });
+  const chat = new PlaywrightChatPage(page, cfg);
+  await chat.waitReady();
+  assert.equal(await chat.checkLoggedIn(), true);
+  await chat.ensureLoggedIn();
+  site.defaultReply = "候选回答";
+  await chat.send("候选输入");
+  assert.equal(await chat.waitAnswer("候选输入"), "候选回答");
+
+  // 拖拽上传：第一次、第二次（第二次会先清掉旧附件卡）
+  await chat.uploadPayloads([{ name: "a.txt", buffer: Buffer.from("hello"), mimeType: "text/plain" }]);
+  assert.deepEqual(await page.evaluate(() => (window as unknown as { __uploaded: string[] }).__uploaded), ["a.txt"]);
+  await chat.uploadPayload("b.txt", Buffer.from("bbb"));
+  assert.deepEqual(await page.evaluate(() => (window as unknown as { __uploaded: string[] }).__uploaded), ["b.txt"]);
+
+  // 掉登录：明确判定 false / LoginExpiredError
+  site.loggedIn = false;
+  await page.goto(`${base}/`, { waitUntil: "domcontentloaded" });
+  await chat.waitReady();
+  assert.equal(await chat.checkLoggedIn(), false);
+  await assert.rejects(() => chat.ensureLoggedIn(), LoginExpiredError);
+  site.loggedIn = true;
+
+  // done_text + answer_max_len
+  await page.goto(`${base}/`, { waitUntil: "domcontentloaded" });
+  site.replies.length = 0;
+  site.replies.push("abcdef完成");
+  const doneCfg = platform({ done_text: "完成", answer_max_len: 5 });
+  const doneChat = new PlaywrightChatPage(page, doneCfg);
+  await doneChat.send("完成测试");
+  assert.equal(await doneChat.waitAnswer("完成测试"), "abcde");
 });

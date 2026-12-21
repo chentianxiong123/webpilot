@@ -1,22 +1,40 @@
 /** 平台/页面配置：参考 AIweb2mcp 的 platforms_data 但只保留浏览器直连必需字段。 */
+export type SelectorValue = string | string[];
+
+/** 把 selector 配置归一化为候选列表：支持字符串、分号分隔串、数组，去重去空。 */
+export function selectorCandidates(value?: SelectorValue | null): string[] {
+  if (!value) return [];
+  const parts = Array.isArray(value) ? value : String(value).split(";");
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of parts) {
+    const s = String(raw).trim();
+    if (s && !seen.has(s)) {
+      seen.add(s);
+      out.push(s);
+    }
+  }
+  return out;
+}
+
 export interface ChatPlatformConfig {
   key: string;
   url: string;
   /** 页面匹配（目标发现时按 URL 包含判断） */
   page_url_contains: string;
-  ready_selector?: string;
-  input_selector: string;
-  send_selector?: string;
-  message_selector: string;
-  assistant_selector?: string;
-  user_selector?: string;
-  generating_selector?: string;
+  ready_selector?: SelectorValue;
+  input_selector: SelectorValue;
+  send_selector?: SelectorValue;
+  message_selector: SelectorValue;
+  assistant_selector?: SelectorValue;
+  user_selector?: SelectorValue;
+  generating_selector?: SelectorValue;
   /** 对话续接模式：url=地址栏 cid；title=侧边栏标题（商汤） */
   conversation_mode?: "url" | "title";
   conversation_id_pattern?: string;
   conversation_url_fmt?: string;
-  sidebar_item_selector?: string;
-  sidebar_active_selector?: string;
+  sidebar_item_selector?: SelectorValue;
+  sidebar_active_selector?: SelectorValue;
   /** 回答判定：稳定轮数/轮询间隔/超时 */
   stable_rounds?: number;
   poll_ms?: number;
@@ -26,6 +44,25 @@ export interface ChatPlatformConfig {
   typing_max_ms?: number;
   /** 超过该长度直接粘贴（fill） */
   paste_threshold?: number;
+  /** 输入框多个匹配时选面积最大的（AIweb2mcp pick_largest_input） */
+  pick_largest_input?: boolean;
+  /** 登录态选择器：只按可见性判断 */
+  logged_in_selector?: SelectorValue;
+  logged_out_selector?: SelectorValue;
+  /** 免登录站直接视为已登录 */
+  login_free?: boolean;
+  /** 回答完成文本信号（如 Kimi「思考已完成」） */
+  done_text?: string;
+  /** 无 generating_selector 时的文本稳定轮数 */
+  fallback_stable_rounds?: number;
+  /** 回答最大长度，超过截断（老项目 answer_max_len） */
+  answer_max_len?: number;
+  /** 空白归一化（老项目 anchor_normalize） */
+  anchor_normalize?: boolean;
+  /** 上传卡片/关闭按钮/进行时文案（老项目拖拽上传） */
+  upload_chip_selector?: string;
+  upload_close_selector?: string;
+  upload_busy_markers?: string[];
   captcha_texts?: string[];
   captcha_css?: string[];
   /** 移除回答区里的噪声节点 */
@@ -37,9 +74,17 @@ export interface BrowserRuntimeConfig {
   state_dir: string;
 }
 
+export const DEFAULT_UPLOAD_CHIP = '[class*="FileDisplay_container" i], [class*="file-item" i], [class*="fileListRow" i], [class*="fileWrap" i]';
+export const DEFAULT_UPLOAD_CLOSE = '[class*="FileDisplay_close" i], [class*="closeIcon" i]';
+export const DEFAULT_UPLOAD_BUSY_MARKERS = [
+  "上传文档中", "上传中", "内容复杂，努力解析中", "努力解析中", "解析中", "理解文档中", "正在解析", "处理中",
+];
+
 export const DEFAULT_PLATFORM: Required<Pick<ChatPlatformConfig,
   "conversation_mode" | "stable_rounds" | "poll_ms" | "answer_timeout_ms" |
-  "typing_min_ms" | "typing_max_ms" | "paste_threshold" | "captcha_texts" | "captcha_css" | "exclude_selectors"
+  "typing_min_ms" | "typing_max_ms" | "paste_threshold" | "captcha_texts" | "captcha_css" | "exclude_selectors" |
+  "pick_largest_input" | "login_free" | "done_text" | "fallback_stable_rounds" | "answer_max_len" |
+  "anchor_normalize" | "upload_chip_selector" | "upload_close_selector" | "upload_busy_markers"
 >> = {
   conversation_mode: "url",
   stable_rounds: 3,
@@ -48,6 +93,15 @@ export const DEFAULT_PLATFORM: Required<Pick<ChatPlatformConfig,
   typing_min_ms: 10,
   typing_max_ms: 30,
   paste_threshold: 120,
+  pick_largest_input: false,
+  login_free: false,
+  done_text: "",
+  fallback_stable_rounds: 0,
+  answer_max_len: 4000,
+  anchor_normalize: true,
+  upload_chip_selector: DEFAULT_UPLOAD_CHIP,
+  upload_close_selector: DEFAULT_UPLOAD_CLOSE,
+  upload_busy_markers: DEFAULT_UPLOAD_BUSY_MARKERS,
   captcha_texts: ["安全验证", "拖动滑块", "请完成验证"],
   captcha_css: ['iframe[src*="captcha" i]', 'iframe[src*="verify" i]', 'iframe[src*="geetest" i]', '[class*="captcha" i]'],
   exclude_selectors: [],
@@ -57,8 +111,8 @@ export function validatePlatformConfig(cfg: ChatPlatformConfig): ChatPlatformCon
   if (!cfg.key || !cfg.key.trim()) throw new Error("平台配置 key 不能为空");
   if (!cfg.url) throw new Error(`平台 ${cfg.key} 缺少 url`);
   if (!cfg.page_url_contains) throw new Error(`平台 ${cfg.key} 缺少 page_url_contains`);
-  if (!cfg.input_selector) throw new Error(`平台 ${cfg.key} 缺少 input_selector`);
-  if (!cfg.message_selector) throw new Error(`平台 ${cfg.key} 缺少 message_selector`);
+  if (selectorCandidates(cfg.input_selector).length === 0) throw new Error(`平台 ${cfg.key} 缺少 input_selector`);
+  if (selectorCandidates(cfg.message_selector).length === 0) throw new Error(`平台 ${cfg.key} 缺少 message_selector`);
   if ((cfg.conversation_mode ?? "url") === "url" && (!cfg.conversation_id_pattern || !cfg.conversation_url_fmt)) {
     throw new Error(`平台 ${cfg.key} url 续接模式必须配置 conversation_id_pattern 和 conversation_url_fmt`);
   }

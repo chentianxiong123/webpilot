@@ -20,11 +20,11 @@
 - `src/tool_format.ts`：移植老项目 `proxy/tool_format.py`；解析 `工具 名称` / `Tool 名称` 块、`key=value` 参数、引号与转义；按工具 schema 转 integer/number/boolean；构造 OpenAI `tool_calls`
 - `src/openai.ts`：OpenAI Chat Completions 消息、`tool_calls`、`role=tool` 回传、响应构造
 - `src/browser.ts`：CDP 连接现有 Chrome，只复用已打开 tab，不新开/不关闭
-- `src/chatpage.ts`：拟人输入、流式回答稳定判定、验证码显式报错、URL 与侧边栏标题两种浏览器续接
+- `src/chatpage.ts`：selector 候选、输入框兜底、浮层关闭、CDP 拟人点击/打字、登录态检查、拖拽上传、回答稳定判定、验证码/掉登录/选择器缺失显式报错、URL 与侧边栏标题两种浏览器续接
 - `src/session_state.ts`：按平台独立持久化浏览器续接状态
 - `src/targets.ts`：按当前打开的 tab 发现目标，不新开；同平台整轮串行，缺 tab 只记录；状态展示 cid/calls 且重启可恢复
 - `src/locks.ts` / `src/rate_limits.ts`：平台队列、错误冷却、每日轮次上限，持久化
-- `src/profiles.ts`：Chrome profile 列出/创建/检查/启动参数（独立 user-data-dir + CDP 端口；拒绝删除用户数据）
+- `src/profiles.ts`：Chrome profile 列出/创建/检查/启动参数/`launch`（独立 user-data-dir + CDP 端口；拒绝删除用户数据）
 - `src/server.ts`：OpenAI 兼容网关（注：`stream:true` 是协议兼容壳，网页回答结束后再分片输出，不是真实时 token 流）（`/v1/models`、`/v1/chat/completions`、SSE 协议兼容输出、token）；网页工具块转 `assistant.tool_calls`，末尾 `role=tool` 结果单条直传/多条按老项目格式合并回灌网页
 - `src/cli.ts`：`parse` / `serve` / `profiles`
 - 配置：单平台 JSON、多平台数组或 `{cdp_url,state_dir,platforms}`；平台 key 重复明确报错
@@ -44,6 +44,7 @@ node src/cli.ts parse <file>
 node src/cli.ts serve --platform platform.example.json --cdp http://127.0.0.1:9222 --port 8787 --token KEY
 node src/cli.ts serve --config config.example.json --port 8787 --token KEY
 node src/cli.ts profiles list --root ./profiles
+node src/cli.ts profiles launch --root ./profiles --port 9222 alice --headless
 npm run test:e2e
 ```
 

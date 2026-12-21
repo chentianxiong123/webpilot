@@ -65,6 +65,21 @@ export class CdpSession {
   }
 }
 
+/** 轮询 CDP /json/version 直到就绪；用于刚启动的 Chrome。 */
+export async function waitForCdp(cdpUrl: string, timeoutMs = 20_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(`${cdpUrl.replace(/\/$/, "")}/json/version`);
+      if (response.ok) return;
+    } catch {
+      // Chrome 还没起来，继续等
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new BrowserError(`CDP 启动超时 (${cdpUrl})`);
+}
+
 export async function openExistingPage(cdpUrl: string, urlContains: string): Promise<{ session: CdpSession; page: Page }> {
   const session = new CdpSession(cdpUrl);
   await session.connect();

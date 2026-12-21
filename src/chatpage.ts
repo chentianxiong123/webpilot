@@ -1,7 +1,23 @@
-/** 真网页聊天页驱动：拟人输入、事件轮询判稳、URL/标题两种浏览器续接。 */
+/** 真网页聊天页驱动：选输入/拟人点击打字、判稳、登录态、拖拽上传、URL/标题续接。 */
+import { readFile } from "node:fs/promises";
+import { basename } from "node:path";
 import type { Locator, Page } from "playwright";
-import { CaptchaError, SessionLostError, WebPilotError } from "./errors.ts";
-import { DEFAULT_PLATFORM, type ChatPlatformConfig } from "./config.ts";
+import {
+  BrowserError,
+  CaptchaError,
+  LoginExpiredError,
+  SelectorError,
+  SessionLostError,
+  UploadError,
+  WebPilotError,
+} from "./errors.ts";
+import {
+  DEFAULT_PLATFORM,
+  selectorCandidates,
+  type ChatPlatformConfig,
+  type SelectorValue,
+} from "./config.ts";
+import { KeyedMutex } from "./locks.ts";
 
 interface AnswerBaseline {
   count: number;
@@ -9,12 +25,26 @@ interface AnswerBaseline {
   prompt: string;
 }
 
+export interface UploadPayload {
+  name: string;
+  buffer: Buffer;
+  mimeType?: string;
+}
+
+const inputGuard = new KeyedMutex();
+
 function norm(text: string): string {
   return (text ?? "").replace(/\s+/g, " ").trim();
 }
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function randInt(min: number, max: number): number {
+  const lo = Math.ceil(min);
+  const hi = Math.floor(max);
+  return Math.floor(Math.random() * Math.max(1, hi - lo + 1)) + lo;
 }
 
 function effective(cfg: ChatPlatformConfig): ChatPlatformConfig & typeof DEFAULT_PLATFORM {
@@ -37,10 +67,85 @@ export class PlaywrightChatPage {
     return effective(this.config);
   }
 
+  /** 逐个候选 selector 找第一个可见元素；timeoutMs=0 表示只查一次。 */
+  private async firstVisible(value: SelectorValue | undefined, timeoutMs = 0): Promise<Locator | null> {
+    const selectors = selectorCandidates(value);
+    if (selectors.length === 0) return null;
+    const deadline = Date.now() + timeoutMs;
+    while (true) {
+      for (const sel of selectors) {
+        const loc = this.page.locator(sel);
+        const count = await loc.count().catch(() => 0);
+        for (let i = 0; i < Math.min(count, 15); i += 1) {
+          const candidate = loc.nth(i);
+          if (await candidate.isVisible().catch(() => false)) return candidate;
+        }
+      }
+      if (Date.now() >= deadline) return null;
+      await sleep(50);
+    }
+  }
+
+  private async visibleLocators(sel: string): Promise<Locator[]> {
+    const loc = this.page.locator(sel);
+    const count = await loc.count().catch(() => 0);
+    const out: Locator[] = [];
+    for (let i = 0; i < Math.min(count, 30); i += 1) {
+      const candidate = loc.nth(i);
+      if (await candidate.isVisible().catch(() => false)) out.push(candidate);
+    }
+    return out;
+  }
+
+  /** 选输入框：配置候选 + contenteditable/role=textbox/textarea 兜底；可按面积取最大。 */
+  private async pickInput(timeoutMs = 15_000): Promise<Locator> {
+    const cfg = this.cfg();
+    const selectors = [
+      ...selectorCandidates(this.config.input_selector),
+      '[contenteditable="true"]',
+      '[role="textbox"]',
+      "textarea",
+    ];
+    const seen = new Set<string>();
+    const unique = selectors.filter((sel) => {
+      if (seen.has(sel)) return false;
+      seen.add(sel);
+      return true;
+    });
+    const deadline = Date.now() + timeoutMs;
+    while (true) {
+      for (const sel of unique) {
+        const visible = await this.visibleLocators(sel);
+        if (visible.length === 0) continue;
+        if (cfg.pick_largest_input && visible.length > 1) {
+          let best = visible[0]!;
+          let area = -1;
+          for (const candidate of visible) {
+            const box = await candidate.boundingBox().catch(() => null);
+            const current = box ? box.width * box.height : 0;
+            if (current > area) {
+              area = current;
+              best = candidate;
+            }
+          }
+          return best;
+        }
+        return visible[0]!;
+      }
+      if (Date.now() >= deadline) {
+        throw new SelectorError(`平台 ${this.config.key} 未找到聊天输入框（selector=${JSON.stringify(this.config.input_selector)}）`);
+      }
+      await sleep(100);
+    }
+  }
+
   async waitReady(): Promise<void> {
-    const selector = this.config.ready_selector;
-    if (!selector) return;
-    await this.page.locator(selector).first().waitFor({ state: "visible", timeout: 20_000 });
+    const selectors = selectorCandidates(this.config.ready_selector);
+    if (selectors.length === 0) return;
+    const loc = await this.firstVisible(this.config.ready_selector, 20_000);
+    if (!loc) {
+      throw new SelectorError(`平台 ${this.config.key} 页面就绪选择器未出现: ${JSON.stringify(this.config.ready_selector)}`);
+    }
   }
 
   async currentCid(): Promise<string> {
@@ -50,17 +155,19 @@ export class PlaywrightChatPage {
       const match = pattern.exec(this.page.url());
       return match?.[1] ?? "";
     }
-    const active = this.config.sidebar_active_selector;
-    if (active) {
-      const text = await this.page.locator(active).first().textContent({ timeout: 2_000 }).catch(() => null);
+    for (const sel of selectorCandidates(this.config.sidebar_active_selector)) {
+      const loc = this.page.locator(sel).first();
+      const text = await loc.textContent({ timeout: 2_000 }).catch(() => null);
       if (text) return norm(text);
     }
-    const items = this.page.locator(this.config.sidebar_item_selector!);
-    const count = await items.count();
-    for (let i = 0; i < count; i += 1) {
-      const item = items.nth(i);
-      if (await item.evaluate((el) => el.classList.contains("active")).catch(() => false)) {
-        return norm((await item.textContent()) ?? "");
+    for (const sel of selectorCandidates(this.config.sidebar_item_selector)) {
+      const items = this.page.locator(sel);
+      const count = await items.count().catch(() => 0);
+      for (let i = 0; i < count; i += 1) {
+        const item = items.nth(i);
+        if (await item.evaluate((el) => el.classList.contains("active")).catch(() => false)) {
+          return norm((await item.textContent()) ?? "");
+        }
       }
     }
     return "";
@@ -81,7 +188,11 @@ export class PlaywrightChatPage {
       if (current !== cid) {
         throw new SessionLostError(`续接后 cid 不一致：期望 ${cid}，当前 ${current || "(空)"}`);
       }
-      const messages = await this.page.locator(this.config.message_selector).count();
+      const messageSelectors = selectorCandidates(this.config.message_selector);
+      let messages = 0;
+      for (const sel of messageSelectors) {
+        messages += await this.page.locator(sel).count().catch(() => 0);
+      }
       if (messages === 0 && this.config.assistant_selector) {
         throw new SessionLostError(`续接后会话无历史内容: ${cid}`);
       }
@@ -92,17 +203,20 @@ export class PlaywrightChatPage {
     await this.waitReady();
     const current = await this.currentCid();
     if (current === cid) return;
-    const items = this.page.locator(this.config.sidebar_item_selector!);
-    const count = await items.count();
     let clicked = false;
-    for (let i = 0; i < count; i += 1) {
-      const item = items.nth(i);
-      const title = norm((await item.textContent().catch(() => "")) ?? "");
-      if (title === cid || title.startsWith(cid) || cid.startsWith(title)) {
-        await item.click({ timeout: 5_000 });
-        clicked = true;
-        break;
+    for (const sel of selectorCandidates(this.config.sidebar_item_selector)) {
+      const items = this.page.locator(sel);
+      const count = await items.count().catch(() => 0);
+      for (let i = 0; i < count; i += 1) {
+        const item = items.nth(i);
+        const title = norm((await item.textContent().catch(() => "")) ?? "");
+        if (title === cid || title.startsWith(cid) || cid.startsWith(title)) {
+          await item.click({ timeout: 5_000 });
+          clicked = true;
+          break;
+        }
       }
+      if (clicked) break;
     }
     if (!clicked) throw new SessionLostError(`侧边栏找不到会话「${cid.slice(0, 30)}」`);
     await this.waitReady();
@@ -116,27 +230,126 @@ export class PlaywrightChatPage {
     throw new SessionLostError(`切换会话后标题不一致：期望「${cid}」当前「${after || "(空)"}」`);
   }
 
+  /** 输入框被下拉/遮罩挡住时按 Escape + 点击空白；3 次仍挡住明确报错。 */
+  private async dismissOverlays(box: Locator): Promise<void> {
+    const bb = await box.boundingBox().catch(() => null);
+    if (!bb) return;
+    const tx = bb.x + bb.width / 2;
+    const ty = bb.y + bb.height / 2;
+    const blockerJs = `([x, y]) => {
+      const el = document.elementFromPoint(x, y);
+      if (!el) return '';
+      const inp = document.querySelector('textarea, input, [contenteditable="true"]');
+      if (inp && (inp === el || inp.contains(el) || el.contains(inp))) return '';
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden') return '';
+      const cls = (el.className && el.className.toString ? el.className.toString() : '');
+      const overlay = /dropdown|modal|overlay|popover|menu|popup|drawer|mask|pop/i.test(cls)
+        || el.getAttribute('role') === 'dialog' || el.getAttribute('role') === 'menu';
+      if (!overlay) return '';
+      return (cls || el.tagName).slice(0, 80);
+    }`;
+    for (let i = 0; i < 3; i += 1) {
+      const blocker = await this.page.evaluate(blockerJs, [tx, ty]);
+      if (!blocker) return;
+      await this.page.keyboard.press("Escape").catch(() => undefined);
+      await this.page.mouse.click(4, 4).catch(() => undefined);
+      await sleep(400);
+    }
+    const still = await this.page.evaluate(blockerJs, [tx, ty]);
+    if (still) throw new BrowserError(`输入框被浮层遮挡且无法关闭: ${JSON.stringify(still)}`);
+  }
+
+  /** 拟人点击：CDP 缓动轨迹 + 普通点击；Playwright click 卡住时用同坐标 CDP 按下/抬起。 */
+  private async humanClick(box: Locator): Promise<void> {
+    await this.page.bringToFront().catch(() => undefined);
+    let cdp: Awaited<ReturnType<typeof this.page.context extends () => infer C ? never : never>> | null = null;
+    try {
+      const bb = await box.boundingBox();
+      if (!bb) {
+        await box.click({ timeout: 8_000 });
+        return;
+      }
+      const tx = bb.x + bb.width / 2;
+      const ty = bb.y + bb.height / 2;
+      const session = await this.page.context().newCDPSession(this.page);
+      cdp = session as any;
+      let x = tx + randInt(-120, 120);
+      let y = ty + randInt(-80, 80);
+      const steps = randInt(12, 22);
+      for (let i = 1; i <= steps; i += 1) {
+        const t = i / steps;
+        const ease = 1 - (1 - t) ** 3;
+        const cx = x + (tx - x) * ease + (Math.random() * 3 - 1.5);
+        const cy = y + (ty - y) * ease + (Math.random() * 3 - 1.5);
+        await session.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: cx, y: cy });
+        await sleep(randInt(8, 20));
+      }
+      await session.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: tx, y: ty });
+    } catch {
+      // 轨迹失败不阻塞；下面仍会尝试点击
+    }
+    try {
+      await box.click({ timeout: 8_000 });
+    } catch {
+      try {
+        await box.scrollIntoViewIfNeeded({ timeout: 3_000 });
+        const bb = await box.boundingBox();
+        if (bb) {
+          const tx = bb.x + bb.width / 2;
+          const ty = bb.y + bb.height / 2;
+          const session = await this.page.context().newCDPSession(this.page);
+          await session.send("Input.dispatchMouseEvent", { type: "mousePressed", x: tx, y: ty, button: "left", clickCount: 1 });
+          await sleep(randInt(30, 80));
+          await session.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: tx, y: ty, button: "left", clickCount: 1 });
+        }
+      } catch (error) {
+        throw new BrowserError(`点击失败: ${(error as Error).message}`);
+      }
+    } finally {
+      const session = cdp as any;
+      if (session && typeof session.detach === "function") {
+        await session.detach().catch(() => undefined);
+      }
+    }
+  }
+
+  /** 拟人打字：逐字随机间隔 + 约 8% 长停顿 + 标点后多停。 */
+  private async humanType(box: Locator, text: string, cfg: ChatPlatformConfig & typeof DEFAULT_PLATFORM): Promise<void> {
+    for (const ch of text) {
+      await box.pressSequentially(ch, { delay: randInt(cfg.typing_min_ms, cfg.typing_max_ms) });
+      const r = Math.random();
+      if (r < 0.08) await sleep(250 + Math.random() * 450);
+      else if (",，。！？、；：.!?;:".includes(ch) && Math.random() < 0.5) await sleep(120 + Math.random() * 230);
+      else if (r < 0.25) await sleep(Math.random() * 30);
+    }
+  }
+
   async send(text: string): Promise<void> {
     if (!text) throw new WebPilotError("INPUT", "发送内容不能为空");
     await this.assertNoCaptcha();
     await this.captureBaseline(text);
 
     const cfg = this.cfg();
-    const box = this.page.locator(this.config.input_selector).first();
-    await box.waitFor({ state: "visible", timeout: 15_000 });
-    await box.click();
-    if (text.length > cfg.paste_threshold || text.includes("\n")) {
-      await box.fill(text);
-    } else {
-      for (const ch of text) {
-        await box.pressSequentially(ch, { delay: cfg.typing_min_ms + Math.floor(Math.random() * Math.max(1, cfg.typing_max_ms - cfg.typing_min_ms + 1)) });
+    const box = await this.pickInput(15_000);
+    await box.waitFor({ state: "visible", timeout: 15_000 }).catch(() => undefined);
+    await inputGuard.run("input", async () => {
+      await this.dismissOverlays(box);
+      await this.humanClick(box);
+      if (text.length > cfg.paste_threshold || text.includes("\n")) {
+        await box.fill(text);
+      } else {
+        await this.humanType(box, text, cfg);
       }
-    }
-    if (this.config.send_selector) {
-      await this.page.locator(this.config.send_selector).first().click();
-    } else {
-      await this.page.keyboard.press("Enter");
-    }
+      const sendSelectors = selectorCandidates(this.config.send_selector);
+      if (sendSelectors.length > 0) {
+        const btn = await this.firstVisible(this.config.send_selector, 5_000);
+        if (!btn) throw new SelectorError(`平台 ${this.config.key} 发送按钮未出现: ${JSON.stringify(this.config.send_selector)}`);
+        await this.humanClick(btn);
+      } else {
+        await this.page.keyboard.press("Enter");
+      }
+    });
   }
 
   private async captureBaseline(prompt: string): Promise<void> {
@@ -144,39 +357,58 @@ export class PlaywrightChatPage {
     this.baseline = { count: texts.length, last: texts.at(-1) ?? "", prompt };
   }
 
+  private normalizeAnswer(text: string, anchorNormalize: boolean): string {
+    // 注意：工具块是行式协议，不能把 \n 折叠成空格；只归一化每行内空白。
+    let out = anchorNormalize
+      ? text.split("\n").map((line) => line.replace(/[ \t]+/g, " ").trim()).join("\n").trim()
+      : text.trim();
+    out = out.replace(/[（(]\s*[)）]/g, "");
+    return out;
+  }
+
   private async assistantTexts(): Promise<string[]> {
-    const selector = this.config.assistant_selector ?? this.config.message_selector;
+    const selectors = selectorCandidates(this.config.assistant_selector ?? this.config.message_selector);
     const exclude = this.cfg().exclude_selectors;
-    return await this.page.evaluate(({ selector, exclude }) => {
+    return await this.page.evaluate(({ selectors, exclude }) => {
+      const visible = (el: Element): boolean => {
+        const style = getComputedStyle(el);
+        return style.display !== "none" && style.visibility !== "hidden" && (el as HTMLElement).offsetParent !== null;
+      };
       const clean = (el: Element): string => {
         const clone = el.cloneNode(true) as Element;
         for (const sel of exclude) clone.querySelectorAll(sel).forEach((node) => node.remove());
         return ((clone as HTMLElement).innerText || "").trim();
       };
-      return Array.from(document.querySelectorAll(selector)).map(clean);
-    }, { selector, exclude }).then((texts) => texts.map((text) => text.trim()));
+      for (const selector of selectors) {
+        const nodes = Array.from(document.querySelectorAll(selector)).filter(visible);
+        if (nodes.length > 0) return nodes.map(clean);
+      }
+      return [];
+    }, { selectors, exclude }).then((texts) => texts.map((text) => text.trim()));
   }
 
   private async promptVisible(prompt: string): Promise<boolean> {
-    if (!this.config.user_selector) return true;
-    return await this.page.evaluate(({ selector, promptNorm }) => {
+    const selectors = selectorCandidates(this.config.user_selector);
+    if (selectors.length === 0) return true;
+    return await this.page.evaluate(({ selectors, promptNorm }) => {
       const norm = (value: string) => (value || "").replace(/\s+/g, " ").trim();
-      return Array.from(document.querySelectorAll(selector)).some((el) => {
+      return selectors.some((sel) => Array.from(document.querySelectorAll(sel)).some((el) => {
         const text = norm((el as HTMLElement).innerText || "");
         return text === promptNorm || text.includes(promptNorm);
-      });
-    }, { selector: this.config.user_selector, promptNorm: norm(prompt) });
+      }));
+    }, { selectors, promptNorm: norm(prompt) });
   }
 
   private async generating(): Promise<boolean> {
-    const selector = this.config.generating_selector;
-    if (!selector) return false;
-    return await this.page.evaluate((selector) => {
-      return Array.from(document.querySelectorAll(selector)).some((el) => {
+    const selectors = selectorCandidates(this.config.generating_selector);
+    if (selectors.length === 0) return false;
+    return await this.page.evaluate((selectors) => {
+      const visible = (el: Element): boolean => {
         const style = getComputedStyle(el);
         return style.display !== "none" && style.visibility !== "hidden" && (el as HTMLElement).offsetParent !== null;
-      });
-    }, selector);
+      };
+      return selectors.some((selector) => Array.from(document.querySelectorAll(selector)).some(visible));
+    }, selectors);
   }
 
   private async assertNoCaptcha(): Promise<void> {
@@ -196,10 +428,178 @@ export class PlaywrightChatPage {
     if (hit) throw new CaptchaError(`平台 ${this.config.key} 出现安全验证：${hit}`);
   }
 
+  /** 等待登录态/未登录态任一可见；超时不抛，交给 checkLoggedIn 明确判定。 */
+  async waitLoginState(timeoutMs = 10_000): Promise<void> {
+    const cfg = this.cfg();
+    const ins = selectorCandidates(this.config.logged_in_selector);
+    const outs = selectorCandidates(this.config.logged_out_selector);
+    if (ins.length === 0 && outs.length === 0) return;
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (await this.firstVisible(this.config.logged_in_selector)) return;
+      if (await this.firstVisible(this.config.logged_out_selector)) return;
+      await sleep(100);
+    }
+  }
+
+  /** 按平台配置明确判断登录态；两个选择器都没配时抛 SelectorError。 */
+  async checkLoggedIn(): Promise<boolean> {
+    const cfg = this.cfg();
+    if (cfg.login_free) return true;
+    const ins = selectorCandidates(this.config.logged_in_selector);
+    const outs = selectorCandidates(this.config.logged_out_selector);
+    if (ins.length > 0) return (await this.firstVisible(this.config.logged_in_selector)) !== null;
+    if (outs.length > 0) return (await this.firstVisible(this.config.logged_out_selector)) === null;
+    throw new SelectorError(`平台 ${this.config.key} 没配任何登录态选择器，无法判断是否掉登录`);
+  }
+
+  /** 有登录态配置才检查（没配则跳过）；掉登录明确抛 LoginExpiredError。 */
+  async ensureLoggedIn(): Promise<void> {
+    const cfg = this.cfg();
+    if (cfg.login_free) return;
+    const configured = selectorCandidates(this.config.logged_in_selector).length > 0
+      || selectorCandidates(this.config.logged_out_selector).length > 0;
+    if (!configured) return;
+    await this.waitLoginState();
+    if (!(await this.checkLoggedIn())) {
+      throw new LoginExpiredError(`平台 ${this.config.key} 登录态已失效`);
+    }
+  }
+
+  private async inputAreaChipTexts(chipSelector: string): Promise<string[]> {
+    return await this.page.evaluate((sel) => {
+      const cards = Array.from(document.querySelectorAll(sel)).filter((e) => (e as HTMLElement).offsetParent !== null);
+      if (cards.length === 0) return [];
+      const boxes = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]'))
+        .filter((e) => (e as HTMLElement).offsetParent !== null);
+      const box = boxes[0];
+      if (!box) return cards.map((e) => ((e as HTMLElement).innerText || "").trim().replace(/\s+/g, " "));
+      const inInputArea = (card: Element): boolean => {
+        let el: Element | null = box;
+        for (let d = 0; d < 8 && el; d += 1) {
+          if (el.contains(card)) return true;
+          el = el.parentElement;
+        }
+        return false;
+      };
+      return cards.filter(inInputArea).map((e) => ((e as HTMLElement).innerText || "").trim().replace(/\s+/g, " "));
+    }, chipSelector);
+  }
+
+  private async clearPendingUploads(): Promise<void> {
+    const cfg = this.cfg();
+    const clicked = await this.page.evaluate(({ chipSel, closeSel }) => {
+      const boxes = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]'))
+        .filter((e) => (e as HTMLElement).offsetParent !== null);
+      const box = boxes[0];
+      if (!box) return 0;
+      const inInputArea = (card: Element): boolean => {
+        let el: Element | null = box;
+        for (let d = 0; d < 8 && el; d += 1) {
+          if (el.contains(card)) return true;
+          el = el.parentElement;
+        }
+        return false;
+      };
+      let n = 0;
+      for (const card of Array.from(document.querySelectorAll(chipSel)).filter((e) => (e as HTMLElement).offsetParent !== null && inInputArea(e))) {
+        const close = card.querySelector(closeSel);
+        if (close) {
+          close.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+          n += 1;
+        }
+      }
+      return n;
+    }, { chipSel: cfg.upload_chip_selector, closeSel: cfg.upload_close_selector });
+    if (clicked > 0) {
+      await sleep(600);
+      const left = await this.inputAreaChipTexts(cfg.upload_chip_selector);
+      if (left.length > 0) {
+        throw new UploadError(`平台 ${this.config.key} 上传前未能清干净输入区旧附件（仍剩 ${JSON.stringify(left)}），拒绝继续上传`);
+      }
+    }
+  }
+
+  private async dropFiles(files: UploadPayload[]): Promise<void> {
+    const payload = files.map((file) => ({
+      name: file.name,
+      mime: file.mimeType ?? "application/octet-stream",
+      b64: file.buffer.toString("base64"),
+    }));
+    const result = await this.page.evaluate(async (items) => {
+      const ce = document.querySelector('textarea, [contenteditable="true"], [role="textbox"]');
+      if (!ce) return "no-input";
+      const box = ce.closest("form")
+        || document.getElementById("composer")
+        || ce.closest('div[class*="rounded"]')
+        || (ce.parentElement && ce.parentElement.parentElement && ce.parentElement.parentElement.parentElement);
+      if (!box) return "no-dropzone";
+      const dt = new DataTransfer();
+      for (const item of items) {
+        const bin = atob(item.b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+        dt.items.add(new File([bytes], item.name, { type: item.mime }));
+      }
+      const opts = { bubbles: true, cancelable: true, dataTransfer: dt };
+      box.dispatchEvent(new DragEvent("dragenter", opts));
+      box.dispatchEvent(new DragEvent("dragover", opts));
+      box.dispatchEvent(new DragEvent("drop", opts));
+      return "dropped:" + items.map((item) => item.name).join(",");
+    }, payload);
+    if (!String(result).startsWith("dropped:")) {
+      throw new UploadError(`平台 ${this.config.key} 拖拽未落地: ${JSON.stringify(result)}（无输入容器/无落点）`);
+    }
+  }
+
+  private async waitUploadReady(names: string[], preExisting: Set<string>): Promise<void> {
+    const cfg = this.cfg();
+    const stem = (name: string): string => (name.includes(".") ? name.slice(0, name.lastIndexOf(".")) : name);
+    const stems = names.map(stem);
+    const hasAny = await this.page.evaluate((sel) => Boolean(document.querySelector(sel)), cfg.upload_chip_selector);
+    if (!hasAny) return;
+    const deadline = Date.now() + 60_000;
+    let lastFresh: string[] = [];
+    while (Date.now() < deadline) {
+      const fresh = (await this.inputAreaChipTexts(cfg.upload_chip_selector)).filter((text) => !preExisting.has(text));
+      lastFresh = fresh;
+      const busy = fresh.some((text) => cfg.upload_busy_markers.some((marker) => text.includes(marker)));
+      const named = stems.every((stemValue) => fresh.some((text) => text.includes(stemValue)));
+      if ((named && !busy) || (fresh.length >= names.length && !busy)) return;
+      await sleep(500);
+    }
+    throw new UploadError(
+      `平台 ${this.config.key} 文件 ${JSON.stringify(names)} 未进入可发送状态（等待超时；最后新卡文本：${JSON.stringify(lastFresh)}）`,
+    );
+  }
+
+  async uploadPayloads(payloads: UploadPayload[]): Promise<void> {
+    if (payloads.length === 0) throw new UploadError("上传文件列表为空");
+    if (payloads.some((file) => !file.name)) throw new UploadError("上传文件名不能为空");
+    await this.assertNoCaptcha();
+    const cfg = this.cfg();
+    await this.clearPendingUploads();
+    const preExisting = new Set(await this.inputAreaChipTexts(cfg.upload_chip_selector));
+    await this.dropFiles(payloads);
+    await this.waitUploadReady(payloads.map((file) => file.name), preExisting);
+  }
+
+  async uploadPayload(name: string, buffer: Buffer, mimeType = "text/plain"): Promise<void> {
+    await this.uploadPayloads([{ name, buffer, mimeType }]);
+  }
+
+  async uploadFile(path: string): Promise<void> {
+    const buffer = await readFile(path);
+    await this.uploadPayloads([{ name: basename(path), buffer, mimeType: "application/octet-stream" }]);
+  }
+
   async waitAnswer(prompt: string, timeoutMs?: number): Promise<string> {
     if (!this.baseline) await this.captureBaseline(prompt);
     const cfg = this.cfg();
     const timeout = timeoutMs ?? cfg.answer_timeout_ms;
+    const needStable = cfg.generating_selector
+      ? cfg.stable_rounds
+      : (cfg.fallback_stable_rounds > 0 ? cfg.fallback_stable_rounds : cfg.stable_rounds);
     const deadline = Date.now() + timeout;
     let stable = 0;
     let last = "";
@@ -212,16 +612,19 @@ export class PlaywrightChatPage {
       }
 
       const texts = (await this.assistantTexts()).filter((text) => text !== "" && norm(text) !== norm(prompt));
-      const candidate = texts.length > this.baseline!.count
+      const rawCandidate = texts.length > this.baseline!.count
         ? texts[texts.length - 1]!
         : (texts.at(-1) !== this.baseline!.last ? texts.at(-1) ?? "" : "");
+      const candidate = rawCandidate ? this.normalizeAnswer(rawCandidate, cfg.anchor_normalize) : "";
+      const doneHit = Boolean(cfg.done_text) && candidate.includes(cfg.done_text);
 
-      if (!candidate || /^(思考中|正在思考|正在执行|生成中)/.test(candidate) || await this.generating()) {
+      if (!candidate || (!doneHit && (/^(思考中|正在思考|正在执行|生成中)/.test(candidate) || await this.generating()))) {
         stable = 0;
         last = candidate;
         await sleep(cfg.poll_ms);
         continue;
       }
+      if (doneHit) return cfg.answer_max_len > 0 ? candidate.slice(0, cfg.answer_max_len) : candidate;
 
       const comparable = norm(candidate);
       if (comparable === norm(last)) stable += 1;
@@ -229,7 +632,9 @@ export class PlaywrightChatPage {
         stable = 0;
         last = candidate;
       }
-      if (stable >= cfg.stable_rounds) return candidate;
+      if (stable >= needStable) {
+        return cfg.answer_max_len > 0 ? candidate.slice(0, cfg.answer_max_len) : candidate;
+      }
       await sleep(cfg.poll_ms);
     }
     throw new WebPilotError("TIMEOUT", `等待回答超时（${timeout}ms，平台 ${this.config.key}）`);
@@ -240,6 +645,7 @@ export class PlaywrightChatPage {
   }
 }
 
-export async function findInput(page: Page, selector: string): Promise<Locator> {
-  return page.locator(selector).first();
+export async function findInput(page: Page, selector: SelectorValue): Promise<Locator> {
+  const first = selectorCandidates(selector)[0] ?? "";
+  return page.locator(first).first();
 }

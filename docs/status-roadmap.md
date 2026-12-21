@@ -55,9 +55,14 @@
 
 - `chromium.connectOverCDP` 连接现有 Chrome
 - 只查找/复用已打开 tab，找不到明确报 `BrowserError`，绝不新开 tab
-- 网页输入：短文本逐字输入（带随机延迟），长文本或换行内容直接 `fill`
-- 回答等待：轮询答案区文本，连续稳定 `stable_rounds` 次后返回
+- selector 候选：所有选择器支持单字符串、分号分隔串、数组，逐个试第一个可见命中并去重
+- 输入框：配置候选 + `[contenteditable="true"]` / `[role="textbox"]` / `textarea` 兜底；`pick_largest_input` 多匹配取面积最大
+- 浮层处理：点击前检测输入框中心是否被 dropdown/modal/menu 等浮层遮挡，Escape + 点击空白最多 3 次，仍遮挡明确抛错
+- 拟人输入：全局输入锁串行；CDP 缓动鼠标轨迹点击；空格则 fallback 同坐标 CDP 按下/抬起；逐字随机延迟 + 约 8% 长停顿 + 标点后多停；长文本/换行仍 `fill`
+- 回答等待：轮询可见答案区文本，连续稳定后返回；支持 `done_text` 完成信号、`fallback_stable_rounds`、`answer_max_len` 截断、`anchor_normalize`
+- 登录态：`waitLoginState()` / `checkLoggedIn()` / `ensureLoggedIn()`；支持 `logged_in_selector`、`logged_out_selector`、`login_free`；掉登录抛 `LoginExpiredError`
 - 验证码检测：CSS selector + 页面文本，命中抛 `CaptchaError`
+- 拖拽上传：`uploadFile()` / `uploadPayload()` / `uploadPayloads()`；DataTransfer 合成 drop，清理输入区旧附件卡，等待附件卡进入完成态（`upload_chip_selector` / `upload_close_selector` / `upload_busy_markers`）；失败抛 `UploadError`
 - 续接：
   - `url` 模式：按 `conversation_url_fmt` 跳转并复核 `conversation_id_pattern`
   - `title` 模式：按侧边栏标题匹配点击并复核当前标题
@@ -110,12 +115,12 @@
 - `tests/tool_format_more.test.ts`：工具块边界/参数组合
 - `tests/openai_more.test.ts`：OpenAI 响应/SSE chunk 构造
 - `tests/server_mock.test.ts`：OpenAI HTTP、tool_calls 返回、tool 结果合并、鉴权、错误码
-- `tests/browser_mock.test.ts`：真实 Chrome headless + 本地 mock 聊天站，验证 CDP、tab 复用、发送判稳、URL/标题续接、验证码、多工具块原文、Supervisor 串行/恢复/reconcile
+- `tests/browser_mock.test.ts`：真实 Chrome headless + 本地 mock 聊天站，验证 CDP、tab 复用、发送判稳、URL/标题续接、验证码、多工具块原文、selector 候选、登录态、拖拽上传、done_text/answer_max_len、Supervisor 串行/恢复/reconcile
 - `tests/infra_mock.test.ts`：锁、限速、profile
 - `tests/config_profiles_more.test.ts`：多平台配置、profile 启动参数
 - `tests/e2e_mock.test.ts`：真实 Chrome headless + mock 网页 + 真实 HTTP/SSE 网关 + 模拟 pi 外部执行工具/回灌
 
-最近一次全量结果：**444 passed，0 failed，typecheck 0 错**。
+最近一次全量结果：**446 passed，0 failed，typecheck 0 错**。
 
 ## 3. 关键决策记录
 
@@ -196,14 +201,17 @@
 
 ### 4.5 浏览器能力相比 AIweb2mcp 还缺
 
-未移植/未实现的能力：
+已从老项目补入：selector 候选、输入框兜底/最大面积选择、浮层关闭、CDP 拟人点击、全局输入锁、拟人打字抖动、登录态等待/检查、`done_text`/`answer_max_len`/`fallback_stable_rounds`/`anchor_normalize`、拖拽上传（含清旧附件/等完成态）、`profiles launch` 启动并等待 CDP。
 
-- 登录态检测 `wait_login_state`
+仍未移植/未实现：
+
+- 页面内 MutationObserver 等待（当前仍是 Node 轮询整段答案文本；长回答有 DOM 开销）
 - 验证码人工处理（当前只检测并抛错，没有等待人工完成/恢复）
-- 文件上传（`upload_payload` / 拖拽上传 / bundler）
-- 反指纹 STEALTH 注入（当前未注入）
-- profile 锁、浏览器启动引导（`serve` 不自动启动 Chrome；需要用户先开带 CDP 的 Chrome）
-- 更完整的登录/profile 隔离流程
+- 反指纹 STEALTH 注入（按此前红线不改 navigator，未注入）
+- profile 文件锁（多进程共用同一 profile 时没有互斥）
+- `new_chat` / 平台模型/搜索选项切换
+- 文件上传只做到浏览器层方法；OpenAI API 尚未接收客户端附件/bundler
+- `serve` 不会自动启动 Chrome；需要先 `profiles launch` 或用户自己开带 CDP 的 Chrome
 
 ### 4.6 OpenAI API 兼容边界
 

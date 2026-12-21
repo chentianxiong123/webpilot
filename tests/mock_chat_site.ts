@@ -21,6 +21,7 @@ export class MockChatSite {
   active = 0;
   maxActive = 0;
   requests = 0;
+  loggedIn = true;
 
   async start(): Promise<string> {
     this.server = createServer((req, res) => void this.handle(req, res));
@@ -39,9 +40,10 @@ export class MockChatSite {
       #loading{display:none}.ai-msg{white-space:pre-wrap}.session-item{cursor:pointer}
     </style></head><body>
     <aside id="sessions">${[...this.sessions.values()].map((s) => `<div class="session-item${s.cid === this.currentPathCid ? "" : ""}" data-cid="${s.cid}">${escapeHtml(s.title)}</div>`).join("")}</aside>
+    <div id="login-state">${this.loggedIn ? '<span id="logged-in">已登录</span>' : '<button id="logged-out">登录</button>'}</div>
     <main><div id="messages"></div><div id="loading">正在思考…</div>
       ${captcha ? '<div class="captcha">安全验证：请拖动滑块</div>' : ""}
-      <textarea id="input"></textarea><button id="send-btn">发送</button>
+      <form id="composer"><textarea id="input"></textarea><button id="send-btn" type="button">发送</button><div id="chips"></div></form>
     </main>
     <script>
       const BASE = ${JSON.stringify(base)};
@@ -99,6 +101,26 @@ export class MockChatSite {
       }
       document.getElementById("send-btn").onclick = send;
       input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
+      window.__uploaded = [];
+      const composer = document.getElementById("composer");
+      composer.addEventListener("dragover", (e) => e.preventDefault());
+      composer.addEventListener("drop", (e) => {
+        e.preventDefault();
+        const dt = e.dataTransfer;
+        const files = dt && dt.files ? Array.from(dt.files) : [];
+        window.__uploaded = files.map((f) => f.name);
+        for (const f of files) {
+          const chip = document.createElement("div");
+          chip.className = "file-item";
+          chip.textContent = f.name;
+          const close = document.createElement("span");
+          close.className = "closeIcon";
+          close.textContent = "x";
+          close.onclick = () => chip.remove();
+          chip.appendChild(close);
+          document.getElementById("chips").appendChild(chip);
+        }
+      });
       load();
     </script></body></html>`;
   }

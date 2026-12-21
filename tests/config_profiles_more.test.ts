@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { loadAppConfigFile, loadPlatformConfigFile, parseAppConfig } from "../src/config.ts";
+import { loadAppConfigFile, loadPlatformConfigFile, parseAppConfig, selectorCandidates } from "../src/config.ts";
 import { buildChromeLaunchArgs, ProfileManager } from "../src/profiles.ts";
 import { BrowserError } from "../src/errors.ts";
 
@@ -84,4 +84,11 @@ test("profiles: 启动参数包含独立 user-data-dir 与 CDP 端口", async ()
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("config: selectorCandidates 支持字符串/分号/数组并去重去空", () => {
+  assert.deepEqual(selectorCandidates("#a;#b; #a ;  "), ["#a", "#b"]);
+  assert.deepEqual(selectorCandidates(["#x", " #y ", "#x"]), ["#x", "#y"]);
+  assert.deepEqual(selectorCandidates(""), []);
+  assert.deepEqual(selectorCandidates(undefined), []);
 });

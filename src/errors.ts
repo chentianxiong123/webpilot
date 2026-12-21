@@ -48,3 +48,24 @@ export class RateLimitError extends WebPilotError {
     this.name = "RateLimitError";
   }
 }
+
+export class SelectorError extends WebPilotError {
+  constructor(message: string) {
+    super("SELECTOR_MISS", message);
+    this.name = "SelectorError";
+  }
+}
+
+export class LoginExpiredError extends WebPilotError {
+  constructor(message: string) {
+    super("NOT_LOGGED_IN", message);
+    this.name = "LoginExpiredError";
+  }
+}
+
+export class UploadError extends WebPilotError {
+  constructor(message: string) {
+    super("UPLOAD_FAILED", message);
+    this.name = "UploadError";
+  }
+}
