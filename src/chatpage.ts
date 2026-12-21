@@ -611,7 +611,8 @@ export class PlaywrightChatPage {
         continue;
       }
 
-      const texts = (await this.assistantTexts()).filter((text) => text !== "" && norm(text) !== norm(prompt));
+      // 不要按 prompt 过滤答案：模型可能原样回复用户输入（如“你好”→“你好”）。
+      const texts = (await this.assistantTexts()).filter((text) => text !== "");
       const rawCandidate = texts.length > this.baseline!.count
         ? texts[texts.length - 1]!
         : (texts.at(-1) !== this.baseline!.last ? texts.at(-1) ?? "" : "");
