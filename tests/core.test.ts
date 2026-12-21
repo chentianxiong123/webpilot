@@ -154,3 +154,15 @@ test("executor: bash 返回退出码与输出，支持超时", async () => {
     assert.match(await runTool("bash", { command: "sleep 3", timeout: 1 }, ctx), /Command timed out after 1 seconds/);
   });
 });
+
+test("toolDefinitions: 网页工具块按 schema 转换 integer/array", async () => {
+  const { toolDefinitions } = await import("../src/executor.ts");
+  const { parseToolBlocks } = await import("../src/tool_format.ts");
+  const definitions = toolDefinitions();
+  const read = parseToolBlocks("工具 Read\npath=a.txt\noffset=2\nlimit=3", definitions);
+  assert.deepEqual(read.calls[0]!.arguments, { path: "a.txt", offset: 2, limit: 3 });
+  const edit = parseToolBlocks('工具 Edit\npath=a.txt\nedits=[{"oldText":"a","newText":"b"}]', definitions);
+  assert.deepEqual(edit.calls[0]!.arguments, { path: "a.txt", edits: [{ oldText: "a", newText: "b" }] });
+  const multiline = parseToolBlocks('工具 Edit\npath=a.txt\nedits=[{"oldText":"a\\nb","newText":"c\\nd"}]', definitions);
+  assert.deepEqual(multiline.calls[0]!.arguments, { path: "a.txt", edits: [{ oldText: "a\nb", newText: "c\nd" }] });
+});

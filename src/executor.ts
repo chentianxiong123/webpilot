@@ -4,6 +4,7 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { ToolError } from "./errors.ts";
+import type { ToolDefinition } from "./tool_format.ts";
 
 export interface ToolContext {
   workdir: string;
@@ -28,6 +29,62 @@ const TOOL_SCHEMAS = {
   edit: "edit({path, edits: [{oldText, newText}]})",
   write: "write({path, content})",
 } as const;
+
+const TOOL_DEFINITIONS: ToolDefinition[] = [
+  {
+    type: "function",
+    function: {
+      name: "read",
+      description: "读取工作目录内文件",
+      parameters: {
+        properties: {
+          path: { type: "string" },
+          offset: { type: "integer" },
+          limit: { type: "integer" },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "bash",
+      description: "在工作目录执行 bash 命令",
+      parameters: {
+        properties: {
+          command: { type: "string" },
+          timeout: { type: "integer" },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "edit",
+      description: "按 oldText/newText 修改文件",
+      parameters: {
+        properties: {
+          path: { type: "string" },
+          edits: { type: "array" },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "write",
+      description: "写入文件",
+      parameters: {
+        properties: {
+          path: { type: "string" },
+          content: { type: "string" },
+        },
+      },
+    },
+  },
+];
 
 function requireString(args: Record<string, unknown>, key: string): string {
   const value = args[key];
@@ -217,6 +274,11 @@ export function toolNames(): string[] {
 
 export function toolSchemas(): Record<string, string> {
   return { ...TOOL_SCHEMAS };
+}
+
+/** 工具参数类型声明：供网页工具块按 schema 转 integer/array 等。 */
+export function toolDefinitions(): ToolDefinition[] {
+  return TOOL_DEFINITIONS;
 }
 
 export async function runTool(

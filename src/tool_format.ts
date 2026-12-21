@@ -59,34 +59,40 @@ function unescapeString(value: string): string {
 }
 
 function findSchema(name: string, tools?: ToolDefinition[]): ToolDefinition | undefined {
-  return tools?.find((tool) => tool.function.name === name);
+  const lower = name.toLowerCase();
+  return tools?.find((tool) => tool.function.name.toLowerCase() === lower);
 }
 
 function coerceValue(value: string, type: ToolParameterType | undefined): unknown {
+  if (type === "array" || type === "object") {
+    // 先按原始 JSON 解析（保留字符串内 \n 等转义），失败再按旧文本协议反转义。
+    for (const candidate of [value, unescapeString(value)]) {
+      try {
+        const parsed: unknown = JSON.parse(candidate);
+        if (type === "array" ? Array.isArray(parsed) : (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed))) {
+          return parsed;
+        }
+      } catch {
+        // 尝试下一个候选
+      }
+    }
+    return unescapeString(value);
+  }
+  const text = unescapeString(value);
   if (type === "integer") {
-    const n = Number.parseInt(value, 10);
-    return Number.isNaN(n) ? value : n;
+    const n = Number.parseInt(text, 10);
+    return Number.isNaN(n) ? text : n;
   }
   if (type === "number") {
-    const n = Number(value);
-    return Number.isNaN(n) ? value : n;
+    const n = Number(text);
+    return Number.isNaN(n) ? text : n;
   }
   if (type === "boolean") {
-    if (value === "true") return true;
-    if (value === "false") return false;
-    return value;
+    if (text === "true") return true;
+    if (text === "false") return false;
+    return text;
   }
-  if (type === "array" || type === "object") {
-    try {
-      const parsed: unknown = JSON.parse(value);
-      if (type === "array" ? Array.isArray(parsed) : (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed))) {
-        return parsed;
-      }
-    } catch {
-      // 保持字符串，交给工具自己报参数错误
-    }
-  }
-  return value;
+  return text;
 }
 
 function applyTypes(args: Record<string, string>, schema?: ToolDefinition): Record<string, unknown> {
@@ -110,7 +116,7 @@ export function parseToolBlocks(text: string, tools?: ToolDefinition[]): { text:
     const pairs: Record<string, string> = {};
     for (const line of currentKv) {
       const kv = parseKvLine(line);
-      if (kv) pairs[kv[0]] = unescapeString(kv[1]);
+      if (kv) pairs[kv[0]] = kv[1];
     }
     if (Object.keys(pairs).length > 0) {
       calls.push({ name: currentName, arguments: applyTypes(pairs, findSchema(currentName, tools)) });

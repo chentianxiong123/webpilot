@@ -87,8 +87,12 @@ export class TargetSupervisor {
       this.missing.delete(platform.key);
       const page = matching[matching.length - 1]!;
       const id = `${platform.key}:${page.url()}`;
-      const existing = this.targets.get(id);
-      if (existing && existing.page === page) {
+      const existing = [...this.targets.values()].find(
+        (item) => item.platform === platform.key && item.page === page,
+      );
+      if (existing) {
+        // 同一 tab 的 URL 可能从首页跳到 /chat/<cid>；复用运行时，不清 busy/loop/状态
+        existing.id = id;
         next.set(id, existing);
         continue;
       }
@@ -110,12 +114,6 @@ export class TargetSupervisor {
       });
     }
 
-    for (const [id, target] of next) {
-      const previous = this.targets.get(id);
-      if (previous && previous.page !== target.page) {
-        // 页面已被替换；旧 loop 不可继续使用，直接丢弃引用
-      }
-    }
     this.targets = next;
   }
 

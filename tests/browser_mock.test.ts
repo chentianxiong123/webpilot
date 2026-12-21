@@ -177,11 +177,12 @@ suite("browser: 验证码明确抛 CaptchaError", async () => {
 
 suite("browser: 工具块闭环执行并回灌", async () => {
   site.replies.length = 0;
-  site.replies.push("工具 Bash\ncommand=printf hi", "最终回答：做完了");
+  site.replies.push("工具 Bash\ncommand=printf hi\ntimeout=5", "最终回答：做完了");
   const chat = new PlaywrightChatPage(page, platform());
   const executed: string[] = [];
   const loop = new ChatAgentLoop(chat, {
     execute: async (name, args) => {
+      assert.equal(args.timeout, 5);
       executed.push(`${name}:${String(args.command)}`);
       return "hi";
     },
@@ -292,5 +293,40 @@ suite("browser: TargetSupervisor 缺 tab 明确记录，不新开", async () => 
   } finally {
     await supervisor.stop();
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+suite("browser: 网页 URL 跳转后 reconcile 不重建运行时、不丢 busy", async () => {
+  await page.goto(`${base}/`, { waitUntil: "domcontentloaded" });
+  site.replies.length = 0;
+  site.defaultReply = "慢回答";
+  site.delayMs = 300;
+  const dir = await mkdtemp(join(tmpdir(), "webpilot-sup-reconcile-"));
+  const supervisor = new TargetSupervisor({
+    cdpUrl,
+    platforms: [platform()],
+    stateDir: dir,
+    agent: { execute: async () => "ok" },
+    pollIntervalMs: 60_000,
+  });
+  try {
+    await supervisor.start();
+    const pending = supervisor.prompt("mock", "慢任务");
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      const current = supervisor.status()[0];
+      if (current?.busy && current.url.includes("/chat/")) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(supervisor.status()[0]!.busy, true);
+    await supervisor.reconcile();
+    const after = supervisor.status();
+    assert.equal(after.length, 1);
+    assert.equal(after[0]!.busy, true);
+    assert.equal((await pending).answer, "慢回答");
+  } finally {
+    await supervisor.stop();
+    await rm(dir, { recursive: true, force: true });
+    site.delayMs = 20;
   }
 });

@@ -94,3 +94,20 @@ test("ProfileManager: 创建/列出/检查/大小；拒绝删除", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("RateLimiter: 不同平台并发记录不丢更新", async () => {
+  const dir = await tmp();
+  try {
+    const limiter = new PlatformRateLimiter(dir, () => 1_000_000);
+    await Promise.all([
+      limiter.recordSuccess("a"),
+      limiter.recordSuccess("b"),
+      limiter.recordSuccess("c"),
+      limiter.recordSuccess("d"),
+    ]);
+    const status = await limiter.status();
+    assert.deepEqual(status.daily, { a: 1, b: 1, c: 1, d: 1 });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

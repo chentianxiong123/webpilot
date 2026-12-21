@@ -4,6 +4,7 @@ import { PlaywrightChatPage } from "./chatpage.ts";
 import { buildOpenAiToolCall, parseOpenAiToolArguments, parseToolBlocks, type OpenAiToolCall } from "./tool_format.ts";
 import { executeToolCalls, type ToolExecutionResult, type ToolExecutor } from "./tool_calls.ts";
 import { WebPilotError } from "./errors.ts";
+import { toolDefinitions } from "./executor.ts";
 
 export interface ChatAgentOptions {
   execute: ToolExecutor;
@@ -49,7 +50,7 @@ export class ChatAgentLoop {
     let rounds = 0;
 
     while (true) {
-      const parsed = parseToolBlocks(answer);
+      const parsed = parseToolBlocks(answer, toolDefinitions());
       if (parsed.calls.length === 0) break;
       if (rounds >= this.maxToolRounds) {
         throw new WebPilotError("MAX_ROUNDS", `工具轮次超过上限 ${this.maxToolRounds}`);
