@@ -21,11 +21,16 @@
 - `src/chatpage.ts`：拟人输入、流式回答稳定判定、验证码显式报错、URL 与侧边栏标题两种浏览器续接
 - `src/chat_agent.ts`：网页回答 → 工具块 → 本地执行 → 回灌 → 继续，多工具结果按老项目格式合并
 - `src/session_state.ts`：按平台独立持久化浏览器续接状态
+- `src/targets.ts`：按当前打开的 tab 发现目标，不新开；同平台整轮串行，缺 tab 只记录
+- `src/locks.ts` / `src/rate_limits.ts`：平台队列、错误冷却、每日轮次上限，持久化
+- `src/profiles.ts`：Chrome profile 列出/创建/检查（拒绝删除用户数据）
+- `src/server.ts`：OpenAI 兼容 HTTP 入口（`/v1/models`、`/v1/chat/completions`、SSE、token）
 - `src/executor.ts`：与 pi 默认集对齐的 4 个工具：`read`、`bash`、`edit`、`write`；工作目录限制、超时、输出截断
-- `src/cli.ts`：`parse` 把工具块转成 OpenAI tool_calls；`run` 执行
-- `tests/browser_mock.test.ts`：真实 Chrome headless + 本地 mock 聊天站，验证 CDP、发送/判稳、URL/标题续接、验证码、工具闭环、多工具合并
+- `src/cli.ts`：`parse` / `run` / `serve`
+- `tests/browser_mock.test.ts`：真实 Chrome headless + 本地 mock 聊天站，验证 CDP、发送/判稳、URL/标题续接、验证码、工具闭环、多工具合并、TargetSupervisor
+- `tests/infra_mock.test.ts` / `tests/server_mock.test.ts`：锁、限速、profile、OpenAI HTTP/SSE 全 mock
 
-未实现：OpenAI HTTP 层、MCP 网关、账号池、平台 FIFO 整轮锁/冷却、真实平台选择器配置。
+未实现：账号池；多平台选择器真机联调；MCP 明确不做。
 
 ## 运行
 
@@ -35,6 +40,7 @@ npm run typecheck
 npm test
 node src/cli.ts parse <file>
 node src/cli.ts run <file> --workdir .
+node src/cli.ts serve --platform platform.example.json --cdp http://127.0.0.1:9222 --port 8787 --token KEY
 ```
 
 ## 协议

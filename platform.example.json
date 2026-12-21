@@ -1,0 +1,16 @@
+{
+  "key": "sensetime",
+  "url": "https://chat.sensetime.com/",
+  "page_url_contains": "chat.sensetime.com",
+  "ready_selector": "textarea",
+  "input_selector": "textarea",
+  "message_selector": "[class*=\"content_msg-container\"]",
+  "assistant_selector": "[class*=\"MarkdownTextV2_markdownTextV2\"]",
+  "user_selector": "[class*=\"PopUser_question-text\"]",
+  "generating_selector": "[class*=\"Stop_container\"]",
+  "conversation_mode": "title",
+  "sidebar_item_selector": "[class*=\"chat-history-item\"]",
+  "stable_rounds": 3,
+  "poll_ms": 100,
+  "answer_timeout_ms": 90000
+}

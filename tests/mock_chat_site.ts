@@ -18,6 +18,9 @@ export class MockChatSite {
   readonly replies: string[] = [];
   defaultReply = "已收到。";
   delayMs = 20;
+  active = 0;
+  maxActive = 0;
+  requests = 0;
 
   async start(): Promise<string> {
     this.server = createServer((req, res) => void this.handle(req, res));
@@ -126,6 +129,9 @@ export class MockChatSite {
     }
     if (req.method === "POST" && url.pathname === "/api/send") {
       const body = await readBody(req);
+      this.requests += 1;
+      this.active += 1;
+      this.maxActive = Math.max(this.maxActive, this.active);
       const parsed = JSON.parse(body) as { cid?: string; text?: string };
       const text = parsed.text ?? "";
       let session = parsed.cid ? this.sessions.get(parsed.cid) : undefined;
@@ -138,6 +144,7 @@ export class MockChatSite {
       await new Promise((r) => setTimeout(r, this.delayMs));
       const answer = this.replies.length > 0 ? this.replies.shift()! : this.defaultReply;
       session.messages.push({ role: "assistant", text: answer });
+      this.active -= 1;
       respondJson(res, 200, {
         cid: session.cid,
         answer,

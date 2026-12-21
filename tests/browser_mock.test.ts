@@ -13,6 +13,7 @@ import { PlaywrightChatPage } from "../src/chatpage.ts";
 import { DEFAULT_PLATFORM, type ChatPlatformConfig } from "../src/config.ts";
 import { BrowserError, CaptchaError, SessionLostError } from "../src/errors.ts";
 import { SessionStateStore } from "../src/session_state.ts";
+import { TargetSupervisor } from "../src/targets.ts";
 import { MockChatSite } from "./mock_chat_site.ts";
 
 const CHROME = process.env.CHROME_PATH || "/usr/bin/google-chrome";
@@ -216,6 +217,60 @@ suite("browser: 续接状态按平台独立持久化", async () => {
     assert.equal(await other.load(), null);
     await assert.rejects(() => store.save({ cid: "", url: "", calls: 0 }), /cid 为空/);
   } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+suite("browser: TargetSupervisor 发现现有 tab，同平台整轮串行", async () => {
+  site.replies.length = 0;
+  site.defaultReply = "串行回答";
+  site.active = 0;
+  site.maxActive = 0;
+  site.delayMs = 50;
+  const dir = await mkdtemp(join(tmpdir(), "webpilot-sup-"));
+  const supervisor = new TargetSupervisor({
+    cdpUrl,
+    platforms: [platform()],
+    stateDir: dir,
+    agent: { execute: async () => "ok" },
+    pollIntervalMs: 60_000,
+  });
+  try {
+    await supervisor.start();
+    assert.deepEqual(supervisor.missingTargets(), []);
+    const [a, b] = await Promise.all([
+      supervisor.prompt("mock", "串行一"),
+      supervisor.prompt("mock", "串行二"),
+    ]);
+    assert.equal(a.answer, "串行回答");
+    assert.equal(b.answer, "串行回答");
+    assert.equal(site.maxActive, 1);
+  } finally {
+    await supervisor.stop();
+    await rm(dir, { recursive: true, force: true });
+    site.delayMs = 20;
+  }
+});
+
+suite("browser: TargetSupervisor 缺 tab 明确记录，不新开", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "webpilot-sup-"));
+  const missing = platform({ key: "absent", page_url_contains: "https://absent.example" });
+  const supervisor = new TargetSupervisor({
+    cdpUrl,
+    platforms: [missing],
+    stateDir: dir,
+    agent: { execute: async () => "ok" },
+    pollIntervalMs: 60_000,
+  });
+  try {
+    const before = cdp!.pages().length;
+    await supervisor.start();
+    assert.deepEqual(supervisor.missingTargets(), ["absent"]);
+    assert.equal(supervisor.status().length, 0);
+    assert.equal(cdp!.pages().length, before);
+    await assert.rejects(() => supervisor.prompt("absent", "x"), BrowserError);
+  } finally {
+    await supervisor.stop();
     await rm(dir, { recursive: true, force: true });
   }
 });

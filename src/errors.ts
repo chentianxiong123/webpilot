@@ -41,3 +41,10 @@ export class CaptchaError extends WebPilotError {
     this.name = "CaptchaError";
   }
 }
+
+export class RateLimitError extends WebPilotError {
+  constructor(message: string) {
+    super("RATE_LIMIT", message);
+    this.name = "RateLimitError";
+  }
+}
