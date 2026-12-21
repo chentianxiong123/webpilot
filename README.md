@@ -23,12 +23,12 @@
 - `src/targets.ts`：按当前打开的 tab 发现目标，不新开；同平台整轮串行，缺 tab 只记录；状态展示 cid/calls 且重启可恢复
 - `src/locks.ts` / `src/rate_limits.ts`：平台队列、错误冷却、每日轮次上限，持久化
 - `src/profiles.ts`：Chrome profile 列出/创建/检查/启动参数（独立 user-data-dir + CDP 端口；拒绝删除用户数据）
-- `src/server.ts`：OpenAI 兼容网关（`/v1/models`、`/v1/chat/completions`、SSE、token）；网页工具块转 `assistant.tool_calls`，末尾 `role=tool` 结果单条直传/多条按老项目格式合并回灌网页
+- `src/server.ts`：OpenAI 兼容网关（注：`stream:true` 是协议兼容壳，网页回答结束后再分片输出，不是真实时 token 流）（`/v1/models`、`/v1/chat/completions`、SSE 协议兼容输出、token）；网页工具块转 `assistant.tool_calls`，末尾 `role=tool` 结果单条直传/多条按老项目格式合并回灌网页
 - `src/cli.ts`：`parse` / `serve` / `profiles`
 - 配置：单平台 JSON、多平台数组或 `{cdp_url,state_dir,platforms}`；平台 key 重复明确报错
 - `tests/browser_mock.test.ts`：真实 Chrome headless + 本地 mock 聊天站，验证 CDP、发送/判稳、URL/标题续接、验证码、多工具块原样返回、TargetSupervisor
 - `tests/infra_mock.test.ts` / `tests/server_mock.test.ts` / `tests/config_profiles_more.test.ts`：锁、限速、profile、多平台配置、OpenAI HTTP/SSE 全 mock
-- `tests/e2e_mock.test.ts`：全链路 e2e（mock 网页 + 真实 Chrome headless + 真实 OpenAI HTTP/SSE + 模拟 pi 外部执行工具 + tool 回灌）
+- `tests/e2e_mock.test.ts`：全链路 e2e（mock 网页 + 真实 Chrome headless + 真实 OpenAI HTTP/SSE 兼容输出 + 模拟 pi 外部执行工具 + tool 回灌）
 
 未实现：多平台选择器真机联调；自动 resume；多 tab 路由；账号池与 MCP 明确不做。
 
