@@ -49,6 +49,7 @@ node src/cli.ts profiles list --root ./profiles
 node src/cli.ts profiles launch --root ./profiles --port 9222 alice --headless
 npm run test:e2e
 npm run smoke:jimmy   # 真实 chatjimmy.ai 纯对话冒烟（不测工具，需外网）
+npm run smoke:jimmy:multi  # 真实 chatjimmy.ai 双 tab/双平台/多轮/SSE 冒烟
 ```
 
 ## 协议

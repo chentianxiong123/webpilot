@@ -172,6 +172,13 @@
   - 结果：`/v1/models` 正常；非流式 `/v1/chat/completions` 200，`content = "你好"`，`finish_reason = stop`；`stream:true` SSE 200，增量最终文本 = `"收到"`，`[DONE]` 正常。
   - 站点首屏可能长时间停在 `Checking system status...`，因此该配置 `ready_timeout_ms = 60000`。
   - 当前站点地址栏不跳 `/chats/<uuid>`，`currentCid()` 为空，不落续接状态。
+- 已完成 chatjimmy 多 tab / 多平台实战（`npm run smoke:jimmy:multi`，`scripts/smoke_jimmy_multi.ts`）：
+  - 同一站点开两个 tab：`?slot=a` 和 `?slot=b`，分别映射平台 `jimmy-a` / `jimmy-b`
+  - 并发请求两个平台：均 HTTP 200，两个 tab 各自只收到自己的 prompt，互不串会话
+  - A 再发第二轮多轮对话：A 历史含两轮，B 不受影响
+  - B 走 `stream:true` SSE：返回最终文本 + `[DONE]`
+  - 验证限制：同一平台多个相同 URL tab 仍不支持（只取最后一个匹配 tab）；多平台需用可区分的 `page_url_contains`（如 query 参数）
+  - 该站点回答质量弱且不稳定，只验证链路/路由/会话隔离，不断言语义正确性
 - 仍需真机验证工具型平台（商汤等）：
   - 登录态页面
   - 实际输入框/contenteditable

@@ -348,3 +348,11 @@ suite("browser: selector 候选/输入兜底/登录态/拖拽上传/完成文本
   await doneChat.send("完成测试");
   assert.equal(await doneChat.waitAnswer("完成测试"), "abcde");
 });
+
+suite("browser: 回答与 prompt 完全相同时也不能被过滤/误判超时", async () => {
+  site.replies.length = 0;
+  site.replies.push("同名回答");
+  const chat = new PlaywrightChatPage(page, platform());
+  await chat.send("同名回答");
+  assert.equal(await chat.waitAnswer("同名回答"), "同名回答");
+});
