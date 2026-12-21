@@ -30,6 +30,7 @@
 - 配置：单平台 JSON、多平台数组或 `{cdp_url,state_dir,platforms}`；平台 key 重复明确报错
 - `tests/browser_mock.test.ts`：真实 Chrome headless + 本地 mock 聊天站，验证 CDP、发送/判稳、URL/标题续接、验证码、工具闭环、多工具合并、TargetSupervisor
 - `tests/infra_mock.test.ts` / `tests/server_mock.test.ts` / `tests/config_profiles_more.test.ts`：锁、限速、profile、多平台配置、OpenAI HTTP/SSE 全 mock
+- `tests/e2e_mock.test.ts`：全链路 e2e（mock 网页 + 真实 Chrome headless + 真实 OpenAI HTTP/SSE + 真实本地工具执行/回灌）
 
 未实现：多平台选择器真机联调；账号池与 MCP 明确不做。
 
@@ -44,6 +45,7 @@ node src/cli.ts run <file> --workdir .
 node src/cli.ts serve --platform platform.example.json --cdp http://127.0.0.1:9222 --port 8787 --token KEY
 node src/cli.ts serve --config config.example.json --port 8787 --token KEY
 node src/cli.ts profiles list --root ./profiles
+npm run test:e2e
 ```
 
 ## 协议
