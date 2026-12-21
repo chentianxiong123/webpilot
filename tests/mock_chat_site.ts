@@ -1,0 +1,166 @@
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+
+export interface MockReply {
+  answer: (prompt: string, round: number) => string;
+}
+
+interface Session {
+  cid: string;
+  title: string;
+  messages: Array<{ role: "user" | "assistant"; text: string }>;
+}
+
+export class MockChatSite {
+  private server: Server | null = null;
+  private sessions = new Map<string, Session>();
+  private seq = 0;
+  readonly replies: string[] = [];
+  defaultReply = "已收到。";
+  delayMs = 20;
+
+  async start(): Promise<string> {
+    this.server = createServer((req, res) => void this.handle(req, res));
+    await new Promise<void>((resolve) => this.server!.listen(0, "127.0.0.1", resolve));
+    const port = (this.server.address() as AddressInfo).port;
+    return `http://127.0.0.1:${port}`;
+  }
+
+  async stop(): Promise<void> {
+    if (this.server) await new Promise<void>((resolve) => this.server!.close(() => resolve()));
+    this.server = null;
+  }
+
+  private html(base: string, captcha = false): string {
+    return `<!doctype html><html><head><meta charset="utf-8"><style>
+      #loading{display:none}.ai-msg{white-space:pre-wrap}.session-item{cursor:pointer}
+    </style></head><body>
+    <aside id="sessions">${[...this.sessions.values()].map((s) => `<div class="session-item${s.cid === this.currentPathCid ? "" : ""}" data-cid="${s.cid}">${escapeHtml(s.title)}</div>`).join("")}</aside>
+    <main><div id="messages"></div><div id="loading">正在思考…</div>
+      ${captcha ? '<div class="captcha">安全验证：请拖动滑块</div>' : ""}
+      <textarea id="input"></textarea><button id="send-btn">发送</button>
+    </main>
+    <script>
+      const BASE = ${JSON.stringify(base)};
+      let cid = (location.pathname.match(/\\/chat\\/([a-f0-9]+)/) || [])[1] || "";
+      const messages = document.getElementById("messages");
+      const loading = document.getElementById("loading");
+      const input = document.getElementById("input");
+      const sessions = document.getElementById("sessions");
+      function add(role, text) {
+        const div = document.createElement("div");
+        div.className = role === "user" ? "user-msg" : "ai-msg";
+        div.textContent = text;
+        messages.appendChild(div);
+        return div;
+      }
+      async function load() {
+        const res = await fetch(BASE + "/api/history?cid=" + encodeURIComponent(cid));
+        if (!res.ok) return;
+        const data = await res.json();
+        messages.innerHTML = "";
+        for (const m of data.messages) add(m.role, m.text);
+        renderSessions(data.sessions, cid);
+      }
+      function renderSessions(list, active) {
+        sessions.innerHTML = "";
+        for (const s of list) {
+          const div = document.createElement("div");
+          div.className = "session-item" + (s.cid === active ? " active" : "");
+          div.dataset.cid = s.cid;
+          div.textContent = s.title;
+          div.onclick = () => { location.href = BASE + "/chat/" + s.cid; };
+          sessions.appendChild(div);
+        }
+      }
+      async function send() {
+        const text = input.value.trim();
+        if (!text) return;
+        input.value = "";
+        add("user", text);
+        loading.style.display = "block";
+        const res = await fetch(BASE + "/api/send", {
+          method: "POST", headers: {"content-type": "application/json"},
+          body: JSON.stringify({ cid, text }),
+        });
+        const data = await res.json();
+        cid = data.cid;
+        history.pushState({}, "", BASE + "/chat/" + cid);
+        const bubble = add("assistant", "");
+        for (let i = 0; i < data.answer.length; i += 3) {
+          bubble.textContent += data.answer.slice(i, i + 3);
+          await new Promise((r) => setTimeout(r, 4));
+        }
+        loading.style.display = "none";
+        renderSessions(data.sessions, cid);
+      }
+      document.getElementById("send-btn").onclick = send;
+      input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
+      load();
+    </script></body></html>`;
+  }
+
+  private currentPathCid = "";
+
+  private async handle(req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (req.method === "GET" && (url.pathname === "/" || url.pathname.startsWith("/chat/"))) {
+      this.currentPathCid = url.pathname.startsWith("/chat/") ? url.pathname.slice(6) : "";
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(this.html(`http://${req.headers.host}`));
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/captcha") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(this.html(`http://${req.headers.host}`, true));
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/history") {
+      const cid = url.searchParams.get("cid") ?? "";
+      const session = this.sessions.get(cid);
+      respondJson(res, 200, {
+        messages: session?.messages ?? [],
+        sessions: [...this.sessions.values()].map((s) => ({ cid: s.cid, title: s.title })),
+      });
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/api/send") {
+      const body = await readBody(req);
+      const parsed = JSON.parse(body) as { cid?: string; text?: string };
+      const text = parsed.text ?? "";
+      let session = parsed.cid ? this.sessions.get(parsed.cid) : undefined;
+      if (!session) {
+        this.seq += 1;
+        session = { cid: `c${this.seq.toString(16).padStart(8, "0")}`, title: text.slice(0, 30), messages: [] };
+        this.sessions.set(session.cid, session);
+      }
+      session.messages.push({ role: "user", text });
+      await new Promise((r) => setTimeout(r, this.delayMs));
+      const answer = this.replies.length > 0 ? this.replies.shift()! : this.defaultReply;
+      session.messages.push({ role: "assistant", text: answer });
+      respondJson(res, 200, {
+        cid: session.cid,
+        answer,
+        sessions: [...this.sessions.values()].map((s) => ({ cid: s.cid, title: s.title })),
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end("not found");
+  }
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]!));
+}
+
+function respondJson(res: import("node:http").ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify(body));
+}
+
+async function readBody(req: import("node:http").IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(Buffer.from(chunk));
+  return Buffer.concat(chunks).toString("utf8");
+}

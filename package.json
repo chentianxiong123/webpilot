@@ -3,8 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "真实网页大模型直控电脑：OpenAI 兼容入口 + MCP 网关 + 账号池 + DAG 执行",
-  "engines": { "node": ">=22.6" },
+  "description": "真实网页大模型直控电脑：OpenAI 兼容入口 + MCP 网关 + 账号池 + 浏览器自动化",
+  "engines": {
+    "node": ">=22.6"
+  },
   "scripts": {
     "test": "node --test tests/*.test.ts",
     "typecheck": "tsc --noEmit",
@@ -12,7 +14,10 @@
     "run": "node src/cli.ts run"
   },
   "devDependencies": {
-    "typescript": "^5.7.0",
-    "@types/node": "^22.10.0"
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0"
+  },
+  "dependencies": {
+    "playwright": "^1.66.1"
   }
 }

@@ -20,3 +20,24 @@ export class ToolError extends WebPilotError {
     this.name = "ToolError";
   }
 }
+
+export class BrowserError extends WebPilotError {
+  constructor(message: string) {
+    super("BROWSER", message);
+    this.name = "BrowserError";
+  }
+}
+
+export class SessionLostError extends WebPilotError {
+  constructor(message: string) {
+    super("SESSION_LOST", message);
+    this.name = "SessionLostError";
+  }
+}
+
+export class CaptchaError extends WebPilotError {
+  constructor(message: string) {
+    super("CAPTCHA", message);
+    this.name = "CaptchaError";
+  }
+}

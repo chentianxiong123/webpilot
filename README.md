@@ -17,11 +17,15 @@
 
 - `src/tool_format.ts`：移植老项目 `proxy/tool_format.py`；解析 `工具 名称` / `Tool 名称` 块、`key=value` 参数、引号与转义；按工具 schema 转 integer/number/boolean；构造 OpenAI `tool_calls`
 - `src/openai.ts`：OpenAI Chat Completions 消息、`tool_calls`、`role=tool` 回传、响应构造
+- `src/browser.ts`：CDP 连接现有 Chrome，只复用已打开 tab，不新开/不关闭
+- `src/chatpage.ts`：拟人输入、流式回答稳定判定、验证码显式报错、URL 与侧边栏标题两种浏览器续接
+- `src/chat_agent.ts`：网页回答 → 工具块 → 本地执行 → 回灌 → 继续，多工具结果按老项目格式合并
+- `src/session_state.ts`：按平台独立持久化浏览器续接状态
 - `src/executor.ts`：与 pi 默认集对齐的 4 个工具：`read`、`bash`、`edit`、`write`；工作目录限制、超时、输出截断
 - `src/cli.ts`：`parse` 把工具块转成 OpenAI tool_calls；`run` 执行
-- `tests/core.test.ts`：10 个全离线测试
+- `tests/browser_mock.test.ts`：真实 Chrome headless + 本地 mock 聊天站，验证 CDP、发送/判稳、URL/标题续接、验证码、工具闭环、多工具合并
 
-未实现：浏览器控制、OpenAI HTTP 层、MCP 网关、账号池、真实网页闭环。
+未实现：OpenAI HTTP 层、MCP 网关、账号池、平台 FIFO 整轮锁/冷却、真实平台选择器配置。
 
 ## 运行
 

@@ -1,0 +1,221 @@
+import assert from "node:assert/strict";
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { existsSync } from "node:fs";
+import test, { after, before } from "node:test";
+import { chromium, type Page } from "playwright";
+import { CdpSession } from "../src/browser.ts";
+import { ChatAgentLoop } from "../src/chat_agent.ts";
+import { PlaywrightChatPage } from "../src/chatpage.ts";
+import { DEFAULT_PLATFORM, type ChatPlatformConfig } from "../src/config.ts";
+import { BrowserError, CaptchaError, SessionLostError } from "../src/errors.ts";
+import { SessionStateStore } from "../src/session_state.ts";
+import { MockChatSite } from "./mock_chat_site.ts";
+
+const CHROME = process.env.CHROME_PATH || "/usr/bin/google-chrome";
+const hasChrome = existsSync(CHROME);
+const suite = hasChrome ? test : test.skip;
+
+let site: MockChatSite;
+let base = "";
+let chrome: ChildProcess | null = null;
+let userDataDir = "";
+let cdpUrl = "";
+let cdp: CdpSession | null = null;
+let page: Page;
+
+async function freePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  return port;
+}
+
+async function waitForCdp(url: string): Promise<void> {
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(`${url}/json/version`);
+      if (response.ok) return;
+    } catch {
+      // Chrome 还没起来，继续等
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error("Chrome CDP 启动超时");
+}
+
+function platform(overrides: Partial<ChatPlatformConfig> = {}): ChatPlatformConfig {
+  return {
+    ...DEFAULT_PLATFORM,
+    key: "mock",
+    url: `${base}/`,
+    page_url_contains: base,
+    ready_selector: "#input",
+    input_selector: "#input",
+    send_selector: "#send-btn",
+    message_selector: ".ai-msg",
+    assistant_selector: ".ai-msg",
+    user_selector: ".user-msg",
+    generating_selector: "#loading",
+    conversation_mode: "url",
+    conversation_id_pattern: "/chat/([a-f0-9]+)",
+    conversation_url_fmt: "{base}/chat/{id}",
+    sidebar_item_selector: ".session-item",
+    sidebar_active_selector: ".session-item.active",
+    stable_rounds: 2,
+    poll_ms: 20,
+    answer_timeout_ms: 10_000,
+    ...overrides,
+  };
+}
+
+before(async () => {
+  if (!hasChrome) return;
+  site = new MockChatSite();
+  base = await site.start();
+  userDataDir = await mkdtemp(join(tmpdir(), "webpilot-chrome-"));
+  const port = await freePort();
+  cdpUrl = `http://127.0.0.1:${port}`;
+  chrome = spawn(CHROME, [
+    "--headless=new",
+    "--no-sandbox",
+    "--disable-gpu",
+    "--no-first-run",
+    "--no-default-browser-check",
+    `--remote-debugging-port=${port}`,
+    `--user-data-dir=${userDataDir}`,
+    "about:blank",
+  ], { stdio: "ignore" });
+  await waitForCdp(cdpUrl);
+  cdp = new CdpSession(cdpUrl);
+  await cdp.connect();
+  page = await cdp.getContext().newPage();
+  await page.goto(`${base}/`, { waitUntil: "domcontentloaded" });
+});
+
+after(async () => {
+  if (!hasChrome) return;
+  cdp?.disconnect();
+  await site?.stop();
+  if (chrome) {
+    chrome.kill("SIGKILL");
+    chrome = null;
+  }
+  if (userDataDir) await rm(userDataDir, { recursive: true, force: true });
+});
+
+suite("browser: 只连接现有 tab，缺页面明确报错且不新开", async () => {
+  const beforeCount = cdp!.pages().length;
+  const found = cdp!.findPage(base);
+  assert.equal(found, page);
+  assert.equal(cdp!.pages().length, beforeCount);
+  assert.throws(() => cdp!.findPage("https://not-open.example"), BrowserError);
+  assert.equal(cdp!.pages().length, beforeCount);
+});
+
+suite("browser: 输入、等待流式回答完成", async () => {
+  site.defaultReply = "第一轮回答";
+  const chat = new PlaywrightChatPage(page, platform());
+  await chat.waitReady();
+  await chat.send("你好");
+  const answer = await chat.waitAnswer("你好");
+  assert.equal(answer, "第一轮回答");
+  assert.match(await chat.currentCid(), /^c[0-9a-f]{8}$/);
+});
+
+suite("browser: URL 续接恢复历史并继续同一会话", async () => {
+  site.defaultReply = "续接前";
+  const chat = new PlaywrightChatPage(page, platform());
+  await chat.send("会话一");
+  const first = await chat.waitAnswer("会话一");
+  const cid = await chat.currentCid();
+  assert.equal(first, "续接前");
+  assert.ok(cid);
+
+  site.defaultReply = "续接后";
+  await chat.resume(cid);
+  assert.equal(await chat.currentCid(), cid);
+  await chat.send("会话二");
+  assert.equal(await chat.waitAnswer("会话二"), "续接后");
+  assert.equal(await chat.currentCid(), cid);
+});
+
+suite("browser: 标题模式续接（侧边栏点击）", async () => {
+  site.defaultReply = "标题模式回答";
+  const titleConfig = platform({ conversation_mode: "title" });
+  const chat = new PlaywrightChatPage(page, titleConfig);
+  await chat.send("标题会话");
+  assert.equal(await chat.waitAnswer("标题会话"), "标题模式回答");
+  const cid = await chat.currentCid();
+  assert.ok(cid.length > 0);
+  await page.goto(`${base}/`, { waitUntil: "domcontentloaded" });
+  await chat.waitReady();
+  await chat.resume(cid);
+  assert.ok((await chat.currentCid()).startsWith(cid.slice(0, 10)));
+});
+
+suite("browser: 找不到续接会话抛 SessionLostError", async () => {
+  const chat = new PlaywrightChatPage(page, platform());
+  await page.goto(`${base}/`, { waitUntil: "domcontentloaded" });
+  await chat.waitReady();
+  await assert.rejects(() => chat.resume("deadbeef"), SessionLostError);
+});
+
+suite("browser: 验证码明确抛 CaptchaError", async () => {
+  await page.goto(`${base}/captcha`, { waitUntil: "domcontentloaded" });
+  const chat = new PlaywrightChatPage(page, platform());
+  await assert.rejects(() => chat.send("验证码测试"), CaptchaError);
+  await page.goto(`${base}/`, { waitUntil: "domcontentloaded" });
+});
+
+suite("browser: 工具块闭环执行并回灌", async () => {
+  site.replies.length = 0;
+  site.replies.push("工具 Bash\ncommand=printf hi", "最终回答：做完了");
+  const chat = new PlaywrightChatPage(page, platform());
+  const executed: string[] = [];
+  const loop = new ChatAgentLoop(chat, {
+    execute: async (name, args) => {
+      executed.push(`${name}:${String(args.command)}`);
+      return "hi";
+    },
+  });
+  const result = await loop.run("请执行工具");
+  assert.deepEqual(executed, ["Bash:printf hi"]);
+  assert.equal(result.rounds, 1);
+  assert.equal(result.answer, "最终回答：做完了");
+  assert.equal(result.tool_results.length, 1);
+});
+
+suite("browser: 多个工具块按组执行并合并回灌", async () => {
+  site.replies.length = 0;
+  site.replies.push("工具 Read\npath=a\n\n工具 Read\npath=b", "最终回答：读完两个");
+  const chat = new PlaywrightChatPage(page, platform());
+  const loop = new ChatAgentLoop(chat, {
+    execute: async (_name, args) => `content:${String(args.path)}`,
+  });
+  const result = await loop.run("读两个文件");
+  assert.equal(result.rounds, 1);
+  assert.equal(result.tool_results.length, 2);
+  assert.equal(result.answer, "最终回答：读完两个");
+});
+
+suite("browser: 续接状态按平台独立持久化", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "webpilot-state-"));
+  try {
+    const store = new SessionStateStore(dir, "mock");
+    const saved = await store.save({ cid: "c00000001", url: `${base}/chat/c00000001`, calls: 2 });
+    assert.equal(saved.platform, "mock");
+    assert.equal((await store.load())?.cid, "c00000001");
+    const other = new SessionStateStore(dir, "other");
+    assert.equal(await other.load(), null);
+    await assert.rejects(() => store.save({ cid: "", url: "", calls: 0 }), /cid 为空/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
