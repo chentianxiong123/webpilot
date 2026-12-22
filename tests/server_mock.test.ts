@@ -82,13 +82,19 @@ test("server: 网页工具块 → assistant tool_calls 交给外部客户端，�
     assert.equal(call.type, "function");
     assert.equal(call.function.name, "Bash");
     assert.deepEqual(JSON.parse(call.function.arguments), { command: "echo hi", timeout: 5 });
-    // 带 tools 的首轮会前置中文自然语言工具说明（网页模型不知道 OpenAI schema）
-    assert.equal(prompts.length, 1);
-    assert.match(prompts[0]!.text, /^你是一个 coding assistant/);
-    assert.match(prompts[0]!.text, /Bash：/);
-    assert.match(prompts[0]!.text, /command（/);
-    assert.doesNotMatch(prompts[0]!.text, /工具 Bash|key=value|"command"/);
-    assert.match(prompts[0]!.text, /执行命令$/);
+    // 渐进式暴露：第 1 轮只发用户的话 + 身份/深度思考提示（不带工具），
+    // 第 2 轮自动发工具清单 + 只认 markdown 的提醒（网页模型不知道 OpenAI schema）
+    assert.equal(prompts.length, 2);
+    assert.match(prompts[0]!.text, /^执行命令\n\n你是这个平台上的编程助手/);
+    assert.match(prompts[0]!.text, /这一轮还没有给你工具/);
+    assert.match(prompts[0]!.text, /想清楚/);
+    assert.doesNotMatch(prompts[0]!.text, /\bpi\b/i);
+    assert.doesNotMatch(prompts[0]!.text, /Bash：/);
+    assert.match(prompts[1]!.text, /^你是一个 coding assistant/);
+    assert.match(prompts[1]!.text, /Bash：/);
+    assert.match(prompts[1]!.text, /command（/);
+    assert.match(prompts[1]!.text, /只认 markdown 代码块/);
+    assert.doesNotMatch(prompts[1]!.text, /工具 Bash|key=value|"command"/);
   } finally {
     await server.close();
   }

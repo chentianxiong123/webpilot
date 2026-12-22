@@ -159,6 +159,7 @@ suite("e2e: OpenAI HTTP 网关 → 网页多工具块 → 外部 pi 执行 → t
     await waitForCdp(cdpUrl, base);
 
     site.replies.push(
+      "好的，我记下了，下一轮把工具给我。",
       '```Write\n{"path":"proof.txt","content":"e2e-ok"}\n```\n\n```Read\n{"path":"proof.txt","limit":1}\n```',
       "最终回答：已写入并读取 e2e-ok",
     );
@@ -230,11 +231,11 @@ suite("e2e: OpenAI HTTP 网关 → 网页多工具块 → 外部 pi 执行 → t
     assert.equal(body2.choices[0].finish_reason, "stop");
     assert.equal(body2.choices[0].message.content, "最终回答：已写入并读取 e2e-ok");
     assert.equal(await readFile(join(workdir, "proof.txt"), "utf8"), "e2e-ok");
-    // 初始用户消息 + 工具结果回灌 = 网页收到 2 次请求
-    assert.equal(site.requests, 2);
+    // 首轮背景提示 + 首轮工具清单 + 工具结果回灌 = 网页收到 3 次请求
+    assert.equal(site.requests, 3);
     const status = supervisor.status()[0]!;
     assert.match(status.cid, /^c[0-9a-f]{8}$/);
-    assert.equal(status.calls, 2);
+    assert.equal(status.calls, 3);
     console.log("[e2e] 外部客户端写入 proof.txt =", await readFile(join(workdir, "proof.txt"), "utf8"));
     console.log("[e2e] mock 网页收到请求数:", site.requests);
   } finally {
@@ -274,6 +275,7 @@ suite("e2e: SSE 流式 tool_calls + 外部 Bash 执行 + SSE 最终回答", asyn
     await waitForCdp(cdpUrl, base);
 
     site.replies.push(
+      "好的，我记下了，下一轮把工具给我。",
       '```Bash\n{"command":"echo e2e-ok > proof.txt && cat proof.txt"}\n```',
       "最终回答：SSE 验证 e2e-ok",
     );

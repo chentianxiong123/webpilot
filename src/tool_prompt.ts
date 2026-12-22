@@ -43,6 +43,32 @@ function describeTool(tool: ToolDefinition): string {
   return `${head}参数有 ${params.join("、")}。`;
 }
 
+/**
+ * 首轮身份 + 深度思考提示（模板来自 pi 的 system prompt，但身份说成这个平台自己的助手，
+ * 绝不出现 pi 字样）。首轮不带工具：先让模型想清楚、复述任务，下一轮才给工具。
+ */
+export function buildIdentityPrompt(): string {
+  return [
+    "你是这个平台上的编程助手，帮用户检查文件、执行命令、修改代码。",
+    "",
+    "回答之前先在心里认真想清楚：用户真正想要什么、需要先了解哪些信息、打算分几步做、做完怎么验证。想清楚再说话，不要把思考过程写出来，也不要编造你没看到的结果。",
+    "",
+    "这一轮还没有给你工具。先简短复述你理解的任务，并说明接下来需要什么工具；下一轮会把可用的工具给你。",
+  ].join("\n");
+}
+
+/** 首轮发给网页的内容：用户的话在前（平台标题取用户的话，每次不一样），身份提示在后。 */
+export function buildFirstRoundPrompt(userText: string): string {
+  return `${userText}\n\n${buildIdentityPrompt()}`;
+}
+
+/** 第二轮：工具清单 + 强调只认 markdown 代码块。 */
+export function buildToolsMessage(tools: ToolDefinition[] | undefined): string {
+  const instruction = buildToolInstruction(tools);
+  if (!instruction) return "";
+  return `${instruction}\n\n现在开始处理上面的任务。记住：只认 markdown 代码块这一种写法。`;
+}
+
 /** 生成要前置给网页模型的中文工具说明；无工具时返回空串。 */
 export function buildToolInstruction(tools: ToolDefinition[] | undefined): string {
   if (!tools || tools.length === 0) return "";

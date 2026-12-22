@@ -15,7 +15,7 @@ import {
   type ChatMessage,
 } from "./openai.ts";
 import { buildOpenAiToolCall, parseToolBlocks, type ToolDefinition } from "./tool_format.ts";
-import { buildToolInstruction } from "./tool_prompt.ts";
+import { buildFirstRoundPrompt, buildToolsMessage } from "./tool_prompt.ts";
 
 export interface ChatBackend {
   models(): string[];
@@ -33,7 +33,7 @@ export interface ServerOptions {
 
 const MAX_BODY = 1024 * 1024;
 
-const TOOL_RESULT_TAIL = "请根据上面的结果继续。还需要更多信息就继续调用工具，不需要就直接给出最终回答。";
+const TOOL_RESULT_TAIL = "请根据上面的结果继续。还需要更多信息就继续调用工具，不需要就直接给出最终回答。记得仍然只用 markdown 代码块调用工具。";
 
 /** 结果用 markdown 代码块包起来；内容里本来就有围栏时加长围栏，避免被提前闭合。 */
 function fenceOutput(content: string): string {
@@ -76,9 +76,7 @@ export function buildPagePrompt(
     const hasTools = Array.isArray(tools) && tools.length > 0;
     return hasTools ? `${body}\n\n${TOOL_RESULT_TAIL}` : body;
   }
-  const userText = lastUserText(messages);
-  const instruction = toolChoice === "none" ? "" : buildToolInstruction(tools);
-  return instruction ? `${instruction}\n\n${userText}` : userText;
+  return lastUserText(messages);
 }
 
 export class OpenAiServer {
@@ -134,18 +132,31 @@ export class OpenAiServer {
       if (!this.opts.backend.models().includes(platform)) {
         return json(res, 404, makeOpenAiError(`未知模型: ${platform}`));
       }
-      const pagePrompt = buildPagePrompt(
-        body.messages as ChatMessage[],
-        Array.isArray(body.tools) ? body.tools : undefined,
-        body.tool_choice,
-      );
-      if (!pagePrompt) {
-        const hasTools = lastToolMessages(body.messages as ChatMessage[]).length > 0;
-        return json(res, 400, makeOpenAiError(hasTools ? "tool 消息内容为空" : "缺少 user 消息"));
+      const messages = body.messages as ChatMessage[];
+      const tools = Array.isArray(body.tools) ? body.tools : undefined;
+      const toolMessages = lastToolMessages(messages);
+      const pagePrompt = buildPagePrompt(messages, tools, body.tool_choice);
+      if (toolMessages.length > 0 && !pagePrompt) {
+        return json(res, 400, makeOpenAiError("tool 消息内容为空"));
+      }
+      if (toolMessages.length === 0 && !pagePrompt) {
+        return json(res, 400, makeOpenAiError("缺少 user 消息"));
       }
 
       // 外部客户端（如 pi）执行工具；webpilot 只把网页输出转成 tool_calls。
-      const result = await this.opts.backend.ask(platform, pagePrompt);
+      // 渐进式暴露：首轮工具存在时先发用户的话 + 身份/深度思考提示（不带工具），
+      // 收到复述后再自动发第二轮工具清单（只认 markdown 代码块），取第二轮回答。
+      let result;
+      if (toolMessages.length === 0 && body.tool_choice !== "none" && tools && tools.length > 0) {
+        await this.opts.backend.ask(platform, buildFirstRoundPrompt(pagePrompt));
+        const toolsMessage = buildToolsMessage(tools);
+        if (!toolsMessage) {
+          return json(res, 400, makeOpenAiError("tools 里没有可用的工具名"));
+        }
+        result = await this.opts.backend.ask(platform, toolsMessage);
+      } else {
+        result = await this.opts.backend.ask(platform, pagePrompt);
+      }
       const parsed = parseToolBlocks(result.answer, Array.isArray(body.tools) ? body.tools : undefined);
       const toolCalls = parsed.calls.map((call) => buildOpenAiToolCall(call));
       const message: ChatMessage = toolCalls.length > 0
