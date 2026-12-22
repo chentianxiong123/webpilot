@@ -33,14 +33,6 @@ export interface ServerOptions {
 
 const MAX_BODY = 1024 * 1024;
 
-const TOOL_RESULT_TAIL = "请根据上面的结果继续。还需要更多信息就继续调用工具，不需要就直接给出最终回答。记得仍然只用 markdown 代码块调用工具。";
-
-/** 结果用 markdown 代码块包起来；内容里本来就有围栏时加长围栏，避免被提前闭合。 */
-function fenceOutput(content: string): string {
-  const fence = content.includes("```") ? "````" : "```";
-  return `${fence}\n${content.replace(/\n+$/, "")}\n${fence}`;
-}
-
 function toolNamesById(messages: ChatMessage[]): Map<string, string> {
   const map = new Map<string, string>();
   for (const message of messages) {
@@ -52,29 +44,27 @@ function toolNamesById(messages: ChatMessage[]): Map<string, string> {
 }
 
 /**
- * 客户端回传的末尾 tool 消息，用自然语言 + markdown 代码块回灌给网页模型：
- * 说清「哪个工具、结果是什么」，不用任何方括号标记词。
- * 首轮带 tools 时前置工具说明（网页模型不知道 OpenAI 的 tools），tool_choice=none 不注入。
+ * 客户端回传的末尾 tool 消息，直接简单地回灌给网页模型：
+ * 说清「哪个工具、结果是什么」，不包 markdown、不加任何反复提示语。
+ * 首轮带 tools 时由调用方走渐进式暴露，tool_choice=none 不注入。
  */
 export function buildPagePrompt(
   messages: ChatMessage[],
   tools?: ToolDefinition[],
   toolChoice?: ChatCompletionRequest["tool_choice"],
 ): string {
+  void tools;
+  void toolChoice;
   const toolMessages = lastToolMessages(messages);
   if (toolMessages.length > 0) {
     const names = toolNamesById(messages);
-    const blocks = toolMessages.map((message) => {
-      const content = typeof message.content === "string" ? message.content : contentToString(message.content);
-      const name = names.get(message.tool_call_id ?? "");
-      const head = name ? `${name} 的结果：` : "一个工具的结果：";
-      return `${head}\n\n${fenceOutput(content)}`;
-    });
-    const count = toolMessages.length;
-    const lead = count === 1 ? "刚才你调用了一次工具，下面是它的结果。" : `刚才你调用了 ${count} 次工具，下面是它们各自的结果。`;
-    const body = `${lead}\n\n${blocks.join("\n\n")}`;
-    const hasTools = Array.isArray(tools) && tools.length > 0;
-    return hasTools ? `${body}\n\n${TOOL_RESULT_TAIL}` : body;
+    return toolMessages
+      .map((message) => {
+        const content = typeof message.content === "string" ? message.content : contentToString(message.content);
+        const name = names.get(message.tool_call_id ?? "");
+        return name ? `${name} 的结果：\n${content}` : `一个工具的结果：\n${content}`;
+      })
+      .join("\n\n");
   }
   return lastUserText(messages);
 }

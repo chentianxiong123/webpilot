@@ -121,11 +121,7 @@ test("server: 单一 tool 结果用自然语言 + 代码块回灌网页", async 
     const body = await res.json() as any;
     assert.equal(body.choices[0].finish_reason, "stop");
     assert.equal(body.choices[0].message.content, "最终回答");
-    assert.equal(prompts.length, 1);
-    assert.match(prompts[0]!.text, /^刚才你调用了一次工具，下面是它的结果。/);
-    assert.match(prompts[0]!.text, /Bash 的结果：/);
-    assert.match(prompts[0]!.text, /```\nfile\.txt\n```/);
-    assert.doesNotMatch(prompts[0]!.text, /\[工具结果|id=call_1/);
+    assert.deepEqual(prompts, [{ platform: "mock", text: "Bash 的结果：\nfile.txt" }]);
   } finally {
     await server.close();
   }
@@ -137,10 +133,8 @@ test("server: 多 tool 结果用自然语言合并回灌", async () => {
     { role: "tool", tool_call_id: "call_1", content: "one" },
     { role: "tool", tool_call_id: "call_2", content: [{ type: "text", text: "two" }] },
   ]);
-  assert.match(multi, /^刚才你调用了 2 次工具，下面是它们各自的结果。/);
-  assert.match(multi, /一个工具的结果：\n\n```\none\n```/);
-  assert.match(multi, /一个工具的结果：\n\n```\ntwo\n```/);
-  assert.doesNotMatch(multi, /\[工具结果|id=/);
+  assert.equal(multi, "一个工具的结果：\none\n\n一个工具的结果：\ntwo");
+  assert.doesNotMatch(multi, /```|\[工具结果|id=/);
   const { base, server, prompts } = await start({ answer: "合并完成" });
   try {
     const res = await fetch(`${base}/v1/chat/completions`, {
@@ -162,11 +156,7 @@ test("server: 多 tool 结果用自然语言合并回灌", async () => {
     assert.equal(res.status, 200);
     const body = await res.json() as any;
     assert.equal(body.choices[0].message.content, "合并完成");
-    assert.match(prompts[0]!.text, /^刚才你调用了 2 次工具/);
-    assert.match(prompts[0]!.text, /Read 的结果：/);
-    assert.match(prompts[0]!.text, /```\none\n```/);
-    assert.match(prompts[0]!.text, /```\ntwo\n```/);
-    assert.doesNotMatch(prompts[0]!.text, /\[工具结果|id=call/);
+    assert.equal(prompts[0]!.text, "Read 的结果：\none\n\nRead 的结果：\ntwo");
   } finally {
     await server.close();
   }
