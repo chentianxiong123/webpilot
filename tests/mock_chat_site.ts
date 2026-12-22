@@ -17,6 +17,8 @@ export class MockChatSite {
   private seq = 0;
   readonly replies: string[] = [];
   defaultReply = "已收到。";
+  /** 模拟站点 markdown 改写用户消息：把纯数字行吃掉（真实站点会这样） */
+  mangleUser = false;
   delayMs = 20;
   active = 0;
   maxActive = 0;
@@ -47,6 +49,7 @@ export class MockChatSite {
     </main>
     <script>
       const BASE = ${JSON.stringify(base)};
+      const MANGLE = ${this.mangleUser ? "true" : "false"};
       let cid = (location.pathname.match(/\\/chat\\/([a-f0-9]+)/) || [])[1] || "";
       const messages = document.getElementById("messages");
       const loading = document.getElementById("loading");
@@ -55,7 +58,10 @@ export class MockChatSite {
       function add(role, text) {
         const div = document.createElement("div");
         div.className = role === "user" ? "user-msg" : "ai-msg";
-        div.textContent = text;
+        const shown = MANGLE && role === "user"
+          ? text.split("\\n").filter((line) => !/^[ \t]*[0-9]+[ \t]*$/.test(line)).join("\\n")
+          : text;
+        div.textContent = shown;
         messages.appendChild(div);
         return div;
       }

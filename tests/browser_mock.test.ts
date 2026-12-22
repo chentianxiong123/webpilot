@@ -375,3 +375,22 @@ suite("browser: 抓取时区分纯文字/代码块/行内代码", async () => {
   assert.match(texts[0]!, /`inline\(\)`/);
   assert.match(texts[0]!, /结束/);
 });
+
+suite("chatpage: 用户消息被站点 markdown 改写（吃掉数字行）时仍能判定已发送", async () => {
+  // 真实站点（New API 游乐场）会把纯数字行渲染掉，文本永远不等于原文。
+  // 若把整段文本当发送判据就会死等 answer_timeout_ms —— 这里必须立刻返回。
+  site.mangleUser = true;
+  site.defaultReply = "数字行收到";
+  try {
+    const chat = new PlaywrightChatPage(page, platform({ answer_timeout_ms: 3000 }));
+    await chat.waitReady();
+    const prompt = "[工具结果 1/1] (id=abc)\n1\n\n以上是工具执行结果。请继续。";
+    await chat.send(prompt);
+    const started = Date.now();
+    const answer = await chat.waitAnswer(prompt);
+    assert.equal(answer, "数字行收到");
+    assert.ok(Date.now() - started < 2500, "不应等到超时");
+  } finally {
+    site.mangleUser = false;
+  }
+});

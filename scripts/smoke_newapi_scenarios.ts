@@ -126,8 +126,11 @@ async function reset(ctx: Ctx): Promise<void> {
 
 
 const results: Array<{ name: string; ok: boolean; detail: string }> = [];
+/** 只跑指定场景：SCENARIO=S4 npm run test:browser */
+const ONLY = process.env.SCENARIO ?? "";
 
 async function scenario(name: string, ctx: Ctx, fn: () => Promise<string>): Promise<void> {
+  if (ONLY && !name.startsWith(ONLY)) return;
   process.stdout.write(`\n=== ${name}\n`);
   try {
     await reset(ctx);
@@ -176,7 +179,10 @@ try {
     assert.equal(second.status, 200, JSON.stringify(second.json));
     const answer2 = String(second.json.choices[0].message.content);
     assert.ok(answer2.length > 0, "第二轮无内容");
-    return `轮1=${JSON.stringify(answer1)} 轮2含原文=${answer2.includes("第一轮完成")}`;
+    console.log(`  [S1] 轮1=${JSON.stringify(answer1)} 轮2=${JSON.stringify(answer2)}`);
+    // 网页会话自己带上下文：第二轮必须能引用第一轮原话，否则说明续接没接上
+    assert.ok(answer2.includes("第一轮完成"), `第二轮没能引用上一句话：${JSON.stringify(answer2)}`);
+    return `轮1=${JSON.stringify(answer1)} 轮2引用原话=true`;
   });
 
   // 2. 单工具闭环
@@ -218,10 +224,13 @@ try {
     const seen: string[] = [];
     for (let round = 1; round <= 3; round += 1) {
       const res = await post(ctx.api, { model: platform.key, tools: TOOLS, messages });
+      const fr = res.json?.choices?.[0]?.finish_reason;
+      const names = (res.json?.choices?.[0]?.message?.tool_calls ?? []).map((c: any) => c.function.name);
+      console.log(`  [S4] 轮${round} status=${res.status} finish=${fr} tools=${JSON.stringify(names)} 已有消息=${messages.length}`);
       assert.equal(res.status, 200, JSON.stringify(res.json));
       const message = res.json.choices[0].message;
       const calls = message.tool_calls ?? [];
-      assert.ok(calls.length >= 1, `第 ${round} 轮没有 tool_calls（finish=${res.json.choices[0].finish_reason}）`);
+      assert.ok(calls.length >= 1, `第 ${round} 轮没有 tool_calls（finish=${fr}）`);
       messages.push(message);
       for (const call of calls) {
         const out = await execTool(call.function.name, JSON.parse(call.function.arguments));

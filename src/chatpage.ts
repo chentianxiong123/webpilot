@@ -23,6 +23,8 @@ interface AnswerBaseline {
   count: number;
   last: string;
   prompt: string;
+  /** 发送前已有的用户消息条数：用户行数量增长比文本比对可靠得多（markdown 会改写文本） */
+  users: number;
 }
 
 export interface UploadPayload {
@@ -382,7 +384,19 @@ export class PlaywrightChatPage {
 
   private async captureBaseline(prompt: string): Promise<void> {
     const texts = await this.assistantTexts();
-    this.baseline = { count: texts.length, last: texts.at(-1) ?? "", prompt };
+    const users = await this.userRowCount();
+    this.baseline = { count: texts.length, last: texts.at(-1) ?? "", prompt, users };
+  }
+
+  /** 当前页面上的用户消息条数（无 user_selector 时返回 0）。 */
+  private async userRowCount(): Promise<number> {
+    const selectors = selectorCandidates(this.config.user_selector);
+    if (selectors.length === 0) return 0;
+    return this.page.evaluate((selectors) => {
+      let n = 0;
+      for (const sel of selectors) n += document.querySelectorAll(sel).length;
+      return n;
+    }, selectors);
   }
 
   private normalizeAnswer(text: string, anchorNormalize: boolean): string {
@@ -446,6 +460,10 @@ export class PlaywrightChatPage {
   private async promptVisible(prompt: string): Promise<boolean> {
     const selectors = selectorCandidates(this.config.user_selector);
     if (selectors.length === 0) return true;
+    // 1) 用户行数量增长 = 消息确实发出去了。文本会被站点 markdown 改写（丢行、合并空白、
+    //    把纯数字行吃掉），拿它当唯一判据会把正常的发送误判成没发出去 → 死等超时。
+    if (this.baseline && (await this.userRowCount()) > this.baseline.users) return true;
+    // 2) 文本比对作为兜底（行数没变但内容变了，例如站点复用同一行渲染）。
     const texts = await this.page.evaluate((selectors) => {
       const out: string[] = [];
       for (const sel of selectors) {
