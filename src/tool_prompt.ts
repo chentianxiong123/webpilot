@@ -27,7 +27,7 @@ export function buildFirstRoundPrompt(userText: string): string {
 export const BASH_TOOL_PROMPT = [
   "好的，给你工具：bash 是在当前工作目录执行 shell 命令的，参数有 command（要执行的命令）和 timeout（超时秒数）。读写文件、搜索文件都用 bash 做。",
   "",
-  "要调用 bash 就直接输出 markdown 代码块，语言标记写 bash，代码块里放一行 JSON 参数对象。按刚才的任务继续。",
+  "要调用 bash 就直接输出 markdown 代码块，语言标记写 bash，代码块里放一行 JSON 参数对象；一次要做几件事，就写几个 bash 代码块，或者把命令用 && 连起来。按刚才的任务继续。",
 ].join("\n");
 
 function hasBash(tools: ToolDefinition[] | undefined): boolean {
