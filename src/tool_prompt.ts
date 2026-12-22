@@ -20,13 +20,14 @@ export function buildFirstRoundPrompt(userText: string): string {
   return `${userText}\n\n${buildIdentityPrompt()}`;
 }
 
-/** 写死的 bash-only 说明。 */
+/**
+ * 写死的 bash-only 说明。用用户接话的口吻写：第二句是接着助手「需要工具」那句往下聊，
+ * 不是凭空插进来的系统提示，这样整段对话里每条都是人在说话。
+ */
 export const BASH_TOOL_PROMPT = [
-  "现在把工具给你。",
+  "好的，给你工具：bash 是在当前工作目录执行 shell 命令的，参数有 command（要执行的命令）和 timeout（超时秒数）。读写文件、搜索文件都用 bash 做。",
   "",
-  "bash：在当前工作目录执行 shell 命令。参数有 command（要执行的命令）和 timeout（超时秒数）。读写文件、搜索文件都用 bash 做。",
-  "",
-  "要调用 bash，就输出一个 markdown 代码块，语言标记写 bash，代码块里放一行 JSON 参数对象。",
+  "要调用 bash 就直接输出 markdown 代码块，语言标记写 bash，代码块里放一行 JSON 参数对象。按刚才的任务继续。",
 ].join("\n");
 
 function hasBash(tools: ToolDefinition[] | undefined): boolean {
@@ -45,18 +46,15 @@ export function buildToolsMessage(tools: ToolDefinition[] | undefined): string {
     return `${fn.name}：${(fn.description ?? "").trim()}${params.length > 0 ? ` 参数有 ${params.join("、")}。` : ""}`;
   });
   return [
-    "现在把工具给你。",
+    "好的，给你工具：",
     "",
     ...lines,
     "",
-    "要调用工具，就输出一个 markdown 代码块，语言标记写工具名，代码块里放一行 JSON 参数对象。",
-    "",
-    "现在开始处理上面的任务。",
+    "要调用工具就直接输出 markdown 代码块，语言标记写工具名，代码块里放一行 JSON 参数对象。按刚才的任务继续。",
   ].join("\n");
 }
 
 /** 兼容旧调用点：返回第二轮的工具说明（无「现在开始」尾巴）。 */
 export function buildToolInstruction(tools: ToolDefinition[] | undefined): string {
-  const full = buildToolsMessage(tools);
-  return full.replace(/\n\n现在开始处理上面的任务。$/, "");
+  return buildToolsMessage(tools);
 }

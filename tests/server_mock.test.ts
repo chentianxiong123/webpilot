@@ -91,9 +91,10 @@ test("server: 网页工具块 → assistant tool_calls 交给外部客户端，�
     assert.doesNotMatch(prompts[0]!.text, /\bpi\b/i);
     assert.doesNotMatch(prompts[0]!.text, /Bash：/);
     assert.doesNotMatch(prompts[0]!.text, /cat 或 sed/);
-    assert.match(prompts[1]!.text, /^现在把工具给你。/);
-    assert.match(prompts[1]!.text, /bash：在当前工作目录执行 shell 命令/);
+    assert.match(prompts[1]!.text, /^好的，给你工具：bash/);
+    assert.match(prompts[1]!.text, /bash 是在当前工作目录执行 shell 命令的/);
     assert.match(prompts[1]!.text, /语言标记写 bash/);
+    assert.match(prompts[1]!.text, /按刚才的任务继续/);
     assert.doesNotMatch(prompts[1]!.text, /Read：|Write：|Edit：|Bash：/);
     assert.doesNotMatch(prompts[1]!.text, /coding assistant/);
     assert.doesNotMatch(prompts[1]!.text, /一律不算|工具 Bash|key=value/);
