@@ -213,6 +213,40 @@ function parseArguments(body: string, tool: ToolDefinition): Record<string, unkn
   return out;
 }
 
+/**
+ * 模型偶尔把工具名写进 JSON 里（```json {"tool":"read","arguments":{...}} ```），
+ * 这里把这种包套结构还原成普通的工具调用；工具名必须命中已声明的工具，参数必须是对象。
+ */
+function parseEnvelopeCall(body: string, tools: ToolDefinition[]): ParsedToolCall | null {
+  const raw = tryParseJson(body.trim());
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  let name: unknown = obj.tool ?? obj.name;
+  let args: unknown = obj.arguments ?? obj.args ?? obj.parameters ?? obj.input;
+  const fn = obj.function;
+  if (typeof fn === "object" && fn !== null && !Array.isArray(fn)) {
+    const f = fn as Record<string, unknown>;
+    name = name ?? f.name;
+    args = args ?? f.arguments;
+  }
+  if (typeof name !== "string") return null;
+  const tool = findTool(name, tools);
+  if (!tool) return null;
+  if (args === undefined) args = {};
+  if (typeof args === "string") {
+    const parsed = tryParseJson(straightQuotes(args));
+    if (parsed === null) return null;
+    args = parsed;
+  }
+  if (typeof args !== "object" || args === null || Array.isArray(args)) return null;
+  const props = tool.function.parameters?.properties ?? {};
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(args as Record<string, unknown>)) out[key] = coerceJson(value, props[key]?.type);
+  return { name: tool.function.name, arguments: out };
+}
+
+const ENVELOPE_LANGS = new Set(["json", "jsonc", "json5"]);
+
 /** 切出 markdown 代码块形式的工具调用，返回剩余正文与调用列表。 */
 export function parseToolBlocks(text: string, tools?: ToolDefinition[]): { text: string; calls: ParsedToolCall[] } {
   if (!text) return { text: "", calls: [] };
@@ -236,11 +270,18 @@ export function parseToolBlocks(text: string, tools?: ToolDefinition[]): { text:
     }
     const info = (open[1] ?? "").toLowerCase();
     const tool = findTool(info, tools);
+    const body = lines.slice(i + 1, close).map((line) => line.replace(/\r$/, "")).join("\n");
     if (tool) {
-      const body = lines.slice(i + 1, close).map((line) => line.replace(/\r$/, "")).join("\n");
       const args = parseArguments(body, tool);
       if (args) {
         calls.push({ name: tool.function.name, arguments: args });
+        i = close + 1;
+        continue;
+      }
+    } else if (ENVELOPE_LANGS.has(info) && tools && tools.length > 0) {
+      const recovered = parseEnvelopeCall(body, tools);
+      if (recovered) {
+        calls.push(recovered);
         i = close + 1;
         continue;
       }

@@ -33,6 +33,17 @@ export interface ServerOptions {
 
 const MAX_BODY = 1024 * 1024;
 
+/** 从客户端 system 消息里取 <cwd>…</cwd>（pi 的系统提示词带这个）；读不到返回 undefined。 */
+export function extractCwd(messages: ChatMessage[]): string | undefined {
+  for (const message of messages) {
+    if (message.role !== "system") continue;
+    const text = typeof message.content === "string" ? message.content : contentToString(message.content);
+    const match = /<cwd>\s*([^<]*?)\s*<\/cwd>/.exec(text);
+    if (match && match[1]) return match[1];
+  }
+  return undefined;
+}
+
 function toolNamesById(messages: ChatMessage[]): Map<string, string> {
   const map = new Map<string, string>();
   for (const message of messages) {
@@ -138,7 +149,7 @@ export class OpenAiServer {
       // 收到复述后再自动发第二轮工具清单（只认 markdown 代码块），取第二轮回答。
       let result;
       if (toolMessages.length === 0 && body.tool_choice !== "none" && tools && tools.length > 0) {
-        await this.opts.backend.ask(platform, buildFirstRoundPrompt(pagePrompt));
+        await this.opts.backend.ask(platform, buildFirstRoundPrompt(pagePrompt, extractCwd(messages)));
         const toolsMessage = buildToolsMessage(tools);
         if (!toolsMessage) {
           return json(res, 400, makeOpenAiError("tools 里没有可用的工具名"));

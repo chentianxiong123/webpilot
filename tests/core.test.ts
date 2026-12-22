@@ -172,3 +172,20 @@ test("promptVariants: 站点折叠换行（保留 1.）与渲染成列表（丢�
   assert.equal(hit(siteB), true);
   assert.equal(hit("完全无关的文本"), false);
 });
+
+test("tool_format: 模型把工具名写进 json 代码块时也能还原（包套形状）", () => {
+  const tools2 = tools;
+  const a = parseToolBlocks('```json\n{"tool": "Read", "arguments": {"path": "a.txt", "offset": "2"}}\n```', tools2);
+  assert.deepEqual(a.calls, [{ name: "Read", arguments: { path: "a.txt", offset: 2 } }]);
+  assert.equal(a.text, "");
+  const b = parseToolBlocks('```JSON\n{"name": "Read", "args": {"path": "b.txt"}}\n```', tools2);
+  assert.deepEqual(b.calls, [{ name: "Read", arguments: { path: "b.txt" } }]);
+  const c = parseToolBlocks('```json\n{"function": {"name": "Read", "arguments": "{\\"path\\":\\"c.txt\\"}"}}\n```', tools2);
+  assert.deepEqual(c.calls, [{ name: "Read", arguments: { path: "c.txt" } }]);
+  // 不是已声明工具 / 参数不是对象 → 当普通代码块原样留着
+  const d = parseToolBlocks('```json\n{"tool": "nope", "arguments": {}}\n```', tools2);
+  assert.equal(d.calls.length, 0);
+  assert.match(d.text, /```json/);
+  const e = parseToolBlocks('```json\n{"tool": "Read", "arguments": [1]}\n```', tools2);
+  assert.equal(e.calls.length, 0);
+});
