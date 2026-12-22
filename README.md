@@ -7,7 +7,7 @@
 - **执行**：外部客户端（如 pi）执行工具；webpilot 不执行本地工具
 - **对外**：OpenAI Chat Completions 兼容（`/v1/models`、`/v1/chat/completions`、SSE）
 - **调度**：平台 FIFO 整轮锁、错误冷却、每日轮次上限、Chrome profile 管理
-- **协议**：沿用老项目 AIweb2mcp：`工具 名称` + `key=value`，转 OpenAI `tool_calls`
+- **协议**：对话全中文自然语言，唯一标记是 markdown 代码块（语言标记=工具名，正文=参数 JSON）；转 OpenAI `tool_calls`。详见 [`docs/对话格式.md`](docs/对话格式.md)
 
 仅自有账号、个人合规自用；仓库不含站点适配绕过风控实现。
 
@@ -17,7 +17,7 @@
 
 已完成 TS 核心（旧 C++ OBS 插件代码只保留在分支 `legacy/obs-plugin` 作参考）：
 
-- `src/tool_format.ts`：移植老项目 `proxy/tool_format.py`；解析 `工具 名称` / `Tool 名称` 块、`key=value` 参数、引号与转义；按工具 schema 转 integer/number/boolean；构造 OpenAI `tool_calls`
+- `src/tool_format.ts`：只认 markdown 代码块工具调用（围栏语言标记命中已声明工具名、正文是 JSON 对象）；弯引号还原；按工具 schema 补正类型；构造 OpenAI `tool_calls`。旧协议 `工具 名称` + `key=value` 已废弃
 - `src/openai.ts`：OpenAI Chat Completions 消息、`tool_calls`、`role=tool` 回传、响应构造
 - `src/browser.ts`：CDP 连接现有 Chrome，只复用已打开 tab，不新开/不关闭
 - `src/chatpage.ts`：selector 候选、输入框兜底、浮层关闭、CDP 拟人点击/打字、登录态检查、拖拽上传、回答稳定判定、验证码/掉登录/选择器缺失显式报错、URL 与侧边栏标题两种浏览器续接
@@ -25,7 +25,7 @@
 - `src/targets.ts`：按当前打开的 tab 发现目标，不新开；同平台整轮串行，缺 tab 只记录；状态展示 cid/calls 且重启可恢复
 - `src/locks.ts` / `src/rate_limits.ts`：平台队列、错误冷却、每日轮次上限，持久化
 - `src/profiles.ts`：Chrome profile 列出/创建/检查/启动参数/`launch`（独立 user-data-dir + CDP 端口；拒绝删除用户数据）
-- `src/server.ts`：OpenAI 兼容网关（注：`stream:true` 是协议兼容壳，网页回答结束后再分片输出，不是真实时 token 流）（`/v1/models`、`/v1/chat/completions`、SSE 协议兼容输出、token）；网页工具块转 `assistant.tool_calls`，末尾 `role=tool` 结果单条直传/多条按老项目格式合并回灌网页
+- `src/server.ts`：OpenAI 兼容网关（注：`stream:true` 是协议兼容壳，网页回答结束后再分片输出，不是真实时 token 流）（`/v1/models`、`/v1/chat/completions`、SSE 协议兼容输出、token）；网页工具块转 `assistant.tool_calls`，末尾 `role=tool` 结果用自然语言 + 代码块合并回灌网页
 - `src/cli.ts`：`parse` / `serve` / `profiles`
 - 配置：单平台 JSON、多平台数组或 `{cdp_url,state_dir,platforms}`；平台 key 重复明确报错
 - `tests/browser_mock.test.ts`：真实 Chrome headless + 本地 mock 聊天站，验证 CDP、发送/判稳、URL/标题续接、验证码、多工具块原样返回、TargetSupervisor

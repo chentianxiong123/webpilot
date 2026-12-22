@@ -176,14 +176,17 @@ suite("browser: 验证码明确抛 CaptchaError", async () => {
 
 suite("browser: 网页回答原样保留，多工具块交给外部解析", async () => {
   site.replies.length = 0;
-  site.replies.push("工具 Write\npath=a.txt\ncontent=hi\n\n工具 Read\npath=b.txt");
+  site.replies.push('```Write\n{"path":"a.txt","content":"hi"}\n```\n\n```Read\n{"path":"b.txt"}\n```');
   const chat = new PlaywrightChatPage(page, platform());
   await chat.send("请写并读");
   const answer = await chat.waitAnswer("请写并读");
-  assert.match(answer, /工具 Write/);
-  assert.match(answer, /工具 Read/);
+  assert.match(answer, /```Write/);
+  assert.match(answer, /```Read/);
   const { parseToolBlocks } = await import("../src/tool_format.ts");
-  const parsed = parseToolBlocks(answer);
+  const parsed = parseToolBlocks(answer, [
+    { type: "function", function: { name: "Write" } },
+    { type: "function", function: { name: "Read" } },
+  ]);
   assert.deepEqual(parsed.calls.map((c) => c.name), ["Write", "Read"]);
 });
 
@@ -384,7 +387,7 @@ suite("chatpage: 用户消息被站点 markdown 改写（吃掉数字行）时�
   try {
     const chat = new PlaywrightChatPage(page, platform({ answer_timeout_ms: 3000 }));
     await chat.waitReady();
-    const prompt = "[工具结果 1/1] (id=abc)\n1\n\n以上是工具执行结果。请继续。";
+    const prompt = "刚才你调用了一次工具，下面是它的结果。\n\n1\n\n请根据上面的结果继续。";
     await chat.send(prompt);
     const started = Date.now();
     const answer = await chat.waitAnswer(prompt);
@@ -392,5 +395,24 @@ suite("chatpage: 用户消息被站点 markdown 改写（吃掉数字行）时�
     assert.ok(Date.now() - started < 2500, "不应等到超时");
   } finally {
     site.mangleUser = false;
+  }
+});
+
+suite("chatpage: 编辑器型代码块（行号栏/语言标签/复制按钮）不混进抓取文本", async () => {
+  // 真实站点（New API 游乐场）用 CodeMirror 渲染代码块：有行号栏、语言标签栏、复制按钮。
+  // 整块 textContent 抓回来就是“带行号的假代码”，必须只取 .cm-content 的 .cm-line。
+  site.codeMirror = true;
+  site.defaultReply = "结果如下：\n```bash\nuname -s\nLinux\n```\n完";
+  try {
+    const chat = new PlaywrightChatPage(page, platform());
+    await chat.waitReady();
+    await chat.send("贴一段代码");
+    const answer = await chat.waitAnswer("贴一段代码");
+    assert.ok(answer.includes("```bash\nuname -s\nLinux\n```"), `围栏与正文不对: ${answer}`);
+    assert.ok(!answer.includes("复制代码"), `混入按钮文案: ${answer}`);
+    assert.ok(!answer.includes("plaintext"), `混入语言标签栏: ${answer}`);
+    assert.ok(!/^\s*[0-9]+\s*$/m.test(answer), `混入行号栏: ${answer}`);
+  } finally {
+    site.codeMirror = false;
   }
 });

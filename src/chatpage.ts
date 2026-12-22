@@ -420,6 +420,47 @@ export class PlaywrightChatPage {
         try { return el.matches(sel); } catch { return false; }
       });
       const blockTags = new Set(["DIV", "P", "LI", "SECTION", "ARTICLE", "H1", "H2", "H3", "H4", "H5", "H6", "TR"]);
+      /** 代码正文节点：CodeMirror 的 .cm-content、或 pre。 */
+      const findCodeBody = (el: Element): Element | null => {
+        if (el.matches(".cm-content")) return el;
+        const cm = el.querySelector(".cm-content");
+        if (cm) return cm;
+        if (el.matches("pre")) return el;
+        return el.querySelector("pre");
+      };
+      /**
+       * 把一个元素当成代码块来序列化；不是代码块返回 null。
+       * 判据是结构性的：元素除代码正文外几乎没有别的文字（最多语言标签几个字符），
+       * 正文外的长文本说明这是“正文里夹代码”，交给常规遍历。
+       */
+      const codeBlockOf = (el: Element): { lang: string; text: string } | null => {
+        const body = findCodeBody(el);
+        if (!body) return null;
+        // 正文外只能有语言标签这种短叶子文字；夹着散文（哪怕只有一行）说明外层是正文容器。
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (body.contains(node)) continue;
+          const value = (node.textContent || "").trim();
+          if (!value) continue;
+          const parent = node.parentElement;
+          const isLabel = value.length <= 16 && /^[A-Za-z0-9+#._-]+$/.test(value) && (parent?.children.length ?? 0) === 0;
+          if (isLabel) continue;
+          if (value.length > 0) return null;
+        }
+        const text = body.matches(".cm-content")
+          ? Array.from(body.querySelectorAll(".cm-line")).map((l) => (l.textContent || "").replace(/\u200b/g, "")).join("\n")
+          : (((body as HTMLElement).innerText || body.textContent || "").replace(/\u200b/g, "")).replace(/\n+$/, "");
+        let lang = "";
+        for (const node of Array.from(el.querySelectorAll("*"))) {
+          if (node === body || body.contains(node) || node.contains(body)) continue;
+          const label = (node.textContent || "").trim();
+          if (label && label.length <= 16 && /^[A-Za-z0-9+#._-]+$/.test(label) && node.children.length === 0) {
+            lang = label.toLowerCase();
+            break;
+          }
+        }
+        return { lang, text };
+      };
       const serialize = (root: Element): string => {
         const walk = (node: Node): string => {
           if (node.nodeType === Node.TEXT_NODE) return node.textContent || "";
@@ -430,10 +471,11 @@ export class PlaywrightChatPage {
           if (tag === "SCRIPT" || tag === "STYLE") return "";
           if (tag === "BR") return "\n";
           // 代码块单独立区：保留为 markdown 围栏，纯文字与代码块可区分，也避免代码里的
-          // 示例文本被误当成工具块。
-          if (tag === "PRE") {
-            const code = ((el as HTMLElement).innerText || el.textContent || "").replace(/\n+$/, "");
-            return "```\n" + code + "\n```";
+          // 示例文本被误当成工具块。编辑器类代码块（CodeMirror）要把行号栏、语言标签栏、
+          // 复制按钮全部丢掉，否则抓回来的“代码”是带行号的假代码。
+          if (tag !== "CODE") {
+            const block = codeBlockOf(el);
+            if (block) return "```" + block.lang + "\n" + block.text + "\n```";
           }
           if (tag === "CODE") {
             const code = ((el as HTMLElement).innerText || el.textContent || "").trim();

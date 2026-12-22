@@ -33,14 +33,28 @@ export interface ServerOptions {
 
 const MAX_BODY = 1024 * 1024;
 
-const TOOL_RESULT_TAIL = "以上是工具执行结果。请继续：需要更多信息可继续调用工具，否则直接给出最终回答。";
+const TOOL_RESULT_TAIL = "请根据上面的结果继续。还需要更多信息就继续调用工具，不需要就直接给出最终回答。";
+
+/** 结果用 markdown 代码块包起来；内容里本来就有围栏时加长围栏，避免被提前闭合。 */
+function fenceOutput(content: string): string {
+  const fence = content.includes("```") ? "````" : "```";
+  return `${fence}\n${content.replace(/\n+$/, "")}\n${fence}`;
+}
+
+function toolNamesById(messages: ChatMessage[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const message of messages) {
+    for (const call of message.tool_calls ?? []) {
+      if (call?.id && call?.function?.name) map.set(call.id, call.function.name);
+    }
+  }
+  return map;
+}
 
 /**
- * 外部客户端回传的末尾 tool 消息：统一按老项目 `[工具结果 i/n] (id=...)` 格式回灌。
- * 首轮带 tools 时前置工具说明（网页模型不知道 OpenAI schema），tool_choice=none 不注入。
- *
- * 单条结果也带 `1/1` 头：真实站点（New API 游乐场 + agnes-3.0-flash）实测只发裸内容时，
- * 模型认不出这是工具结果，会重复发起同一个工具调用。
+ * 客户端回传的末尾 tool 消息，用自然语言 + markdown 代码块回灌给网页模型：
+ * 说清「哪个工具、结果是什么」，不用任何方括号标记词。
+ * 首轮带 tools 时前置工具说明（网页模型不知道 OpenAI 的 tools），tool_choice=none 不注入。
  */
 export function buildPagePrompt(
   messages: ChatMessage[],
@@ -49,13 +63,16 @@ export function buildPagePrompt(
 ): string {
   const toolMessages = lastToolMessages(messages);
   if (toolMessages.length > 0) {
-    const results = toolMessages.map((message) => ({
-      id: message.tool_call_id ?? "",
-      content: typeof message.content === "string" ? message.content : contentToString(message.content),
-    }));
-    const body = results
-      .map((result, index) => `[工具结果 ${index + 1}/${results.length}] (id=${result.id})\n${result.content}`)
-      .join("\n\n");
+    const names = toolNamesById(messages);
+    const blocks = toolMessages.map((message) => {
+      const content = typeof message.content === "string" ? message.content : contentToString(message.content);
+      const name = names.get(message.tool_call_id ?? "");
+      const head = name ? `${name} 的结果：` : "一个工具的结果：";
+      return `${head}\n\n${fenceOutput(content)}`;
+    });
+    const count = toolMessages.length;
+    const lead = count === 1 ? "刚才你调用了一次工具，下面是它的结果。" : `刚才你调用了 ${count} 次工具，下面是它们各自的结果。`;
+    const body = `${lead}\n\n${blocks.join("\n\n")}`;
     const hasTools = Array.isArray(tools) && tools.length > 0;
     return hasTools ? `${body}\n\n${TOOL_RESULT_TAIL}` : body;
   }

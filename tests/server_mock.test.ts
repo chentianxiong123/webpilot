@@ -65,7 +65,7 @@ test("server: 非流式最终回答", async () => {
 
 test("server: 网页工具块 → assistant tool_calls 交给外部客户端，不写回内容", async () => {
   const { base, server, prompts } = await start({
-    answer: "先执行\n工具 Bash\ncommand=echo hi\ntimeout=5\n\n说明",
+    answer: "先执行\n```Bash\n{\"command\":\"echo hi\",\"timeout\":5}\n```\n\n说明",
   });
   try {
     const res = await fetch(`${base}/v1/chat/completions`, {
@@ -82,18 +82,19 @@ test("server: 网页工具块 → assistant tool_calls 交给外部客户端，�
     assert.equal(call.type, "function");
     assert.equal(call.function.name, "Bash");
     assert.deepEqual(JSON.parse(call.function.arguments), { command: "echo hi", timeout: 5 });
-    // 带 tools 的首轮会前置工具说明（网页模型不知道 OpenAI schema）
+    // 带 tools 的首轮会前置中文自然语言工具说明（网页模型不知道 OpenAI schema）
     assert.equal(prompts.length, 1);
-    assert.match(prompts[0]!.text, /^可用工具：/);
-    assert.match(prompts[0]!.text, /工具调用格式：/);
-    assert.match(prompts[0]!.text, /工具 bash\ncommand=echo hello world/);
+    assert.match(prompts[0]!.text, /^你是一个 coding assistant/);
+    assert.match(prompts[0]!.text, /Bash：/);
+    assert.match(prompts[0]!.text, /command（/);
+    assert.doesNotMatch(prompts[0]!.text, /工具 Bash|key=value|"command"/);
     assert.match(prompts[0]!.text, /执行命令$/);
   } finally {
     await server.close();
   }
 });
 
-test("server: 单一 tool 结果按 1/1 头回灌网页", async () => {
+test("server: 单一 tool 结果用自然语言 + 代码块回灌网页", async () => {
   const { base, server, prompts } = await start({ answer: "最终回答" });
   try {
     const res = await fetch(`${base}/v1/chat/completions`, {
@@ -114,18 +115,26 @@ test("server: 单一 tool 结果按 1/1 头回灌网页", async () => {
     const body = await res.json() as any;
     assert.equal(body.choices[0].finish_reason, "stop");
     assert.equal(body.choices[0].message.content, "最终回答");
-    assert.deepEqual(prompts, [{ platform: "mock", text: "[工具结果 1/1] (id=call_1)\nfile.txt" }]);
+    assert.equal(prompts.length, 1);
+    assert.match(prompts[0]!.text, /^刚才你调用了一次工具，下面是它的结果。/);
+    assert.match(prompts[0]!.text, /Bash 的结果：/);
+    assert.match(prompts[0]!.text, /```\nfile\.txt\n```/);
+    assert.doesNotMatch(prompts[0]!.text, /\[工具结果|id=call_1/);
   } finally {
     await server.close();
   }
 });
 
-test("server: 多 tool 结果按老项目格式合并回灌", async () => {
-  assert.equal(buildPagePrompt([
+test("server: 多 tool 结果用自然语言合并回灌", async () => {
+  const multi = buildPagePrompt([
     { role: "user", content: "初始" },
     { role: "tool", tool_call_id: "call_1", content: "one" },
     { role: "tool", tool_call_id: "call_2", content: [{ type: "text", text: "two" }] },
-  ]), "[工具结果 1/2] (id=call_1)\none\n\n[工具结果 2/2] (id=call_2)\ntwo");
+  ]);
+  assert.match(multi, /^刚才你调用了 2 次工具，下面是它们各自的结果。/);
+  assert.match(multi, /一个工具的结果：\n\n```\none\n```/);
+  assert.match(multi, /一个工具的结果：\n\n```\ntwo\n```/);
+  assert.doesNotMatch(multi, /\[工具结果|id=/);
   const { base, server, prompts } = await start({ answer: "合并完成" });
   try {
     const res = await fetch(`${base}/v1/chat/completions`, {
@@ -147,14 +156,18 @@ test("server: 多 tool 结果按老项目格式合并回灌", async () => {
     assert.equal(res.status, 200);
     const body = await res.json() as any;
     assert.equal(body.choices[0].message.content, "合并完成");
-    assert.equal(prompts[0]!.text, "[工具结果 1/2] (id=call_1)\none\n\n[工具结果 2/2] (id=call_2)\ntwo");
+    assert.match(prompts[0]!.text, /^刚才你调用了 2 次工具/);
+    assert.match(prompts[0]!.text, /Read 的结果：/);
+    assert.match(prompts[0]!.text, /```\none\n```/);
+    assert.match(prompts[0]!.text, /```\ntwo\n```/);
+    assert.doesNotMatch(prompts[0]!.text, /\[工具结果|id=call/);
   } finally {
     await server.close();
   }
 });
 
 test("server: SSE 流式 + tool_calls 增量 + include_usage + [DONE]", async () => {
-  const { base, server } = await start({ answer: "工具 Bash\ncommand=echo hi" });
+  const { base, server } = await start({ answer: "```Bash\n{\"command\":\"echo hi\"}\n```" });
   try {
     const res = await fetch(`${base}/v1/chat/completions`, {
       method: "POST",

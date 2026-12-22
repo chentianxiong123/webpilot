@@ -19,6 +19,8 @@ export class MockChatSite {
   defaultReply = "已收到。";
   /** 模拟站点 markdown 改写用户消息：把纯数字行吃掉（真实站点会这样） */
   mangleUser = false;
+  /** 模拟 CodeMirror 代码块：带行号栏和语言标签栏（真实站点会这样） */
+  codeMirror = false;
   delayMs = 20;
   active = 0;
   maxActive = 0;
@@ -50,18 +52,70 @@ export class MockChatSite {
     <script>
       const BASE = ${JSON.stringify(base)};
       const MANGLE = ${this.mangleUser ? "true" : "false"};
+      const CODEMIRROR = ${this.codeMirror ? "true" : "false"};
       let cid = (location.pathname.match(/\\/chat\\/([a-f0-9]+)/) || [])[1] || "";
       const messages = document.getElementById("messages");
       const loading = document.getElementById("loading");
       const input = document.getElementById("input");
       const sessions = document.getElementById("sessions");
+      const FENCE = String.fromCharCode(96).repeat(3);
+      function renderCodeBlocks(root, text) {
+        const parts = text.split(FENCE);
+        parts.forEach((part, index) => {
+          if (index % 2 === 0) {
+            const prose = part.trim();
+            if (prose) {
+              const p = document.createElement("p");
+              p.textContent = prose;
+              root.appendChild(p);
+            }
+            return;
+          }
+          const nl = part.indexOf("\\n");
+          const lang = (nl >= 0 ? part.slice(0, nl) : "").trim() || "plaintext";
+          const body = (nl >= 0 ? part.slice(nl + 1) : part).replace(/\\n+$/, "");
+          const block = document.createElement("div");
+          block.className = "cm-block";
+          const header = document.createElement("div");
+          header.className = "cm-header";
+          const label = document.createElement("div");
+          label.className = "cm-lang";
+          label.textContent = lang;
+          const copy = document.createElement("button");
+          copy.textContent = "复制代码";
+          header.appendChild(label);
+          header.appendChild(copy);
+          block.appendChild(header);
+          const editor = document.createElement("div");
+          editor.className = "cm-editor";
+          const gutters = document.createElement("div");
+          gutters.className = "cm-gutters";
+          const content = document.createElement("div");
+          content.className = "cm-content";
+          body.split("\\n").forEach((line, n) => {
+            const gutter = document.createElement("div");
+            gutter.className = "cm-line-number";
+            gutter.textContent = String(n + 1);
+            gutters.appendChild(gutter);
+            const row = document.createElement("div");
+            row.className = "cm-line";
+            row.textContent = line;
+            content.appendChild(row);
+          });
+          editor.appendChild(gutters);
+          editor.appendChild(content);
+          block.appendChild(editor);
+          root.appendChild(block);
+        });
+      }
       function add(role, text) {
         const div = document.createElement("div");
         div.className = role === "user" ? "user-msg" : "ai-msg";
         const shown = MANGLE && role === "user"
           ? text.split("\\n").filter((line) => !/^[ \t]*[0-9]+[ \t]*$/.test(line)).join("\\n")
           : text;
-        div.textContent = shown;
+        if (CODEMIRROR && role === "assistant" && shown.includes(FENCE)) renderCodeBlocks(div, shown);
+        else div.textContent = shown;
         messages.appendChild(div);
         return div;
       }

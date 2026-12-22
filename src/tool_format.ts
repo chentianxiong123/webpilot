@@ -1,4 +1,16 @@
-/** 工具块解析：移植自 AIweb2mcp python-legacy/proxy/tool_format.py。 */
+/**
+ * 工具块解析。
+ *
+ * 协议只有一种标记：markdown 代码块。网页模型把工具名写进代码块的语言标记，
+ * 代码块正文是 JSON 参数对象，除此之外不加任何标记词：
+ *
+ * ```read
+ * {"path": "/tmp/a.txt", "limit": 20}
+ * ```
+ *
+ * 判定严格：语言标记必须命中客户端声明的工具名（大小写不敏感），正文必须是 JSON 对象。
+ * 任何一条不满足就当成普通代码块，留在正文里，不会被误当成工具调用。
+ */
 import { randomUUID } from "node:crypto";
 import { ToolError } from "./errors.ts";
 
@@ -37,153 +49,206 @@ export interface ToolDefinition {
   function: { name: string; description?: string; parameters?: ToolParameters };
 }
 
-const TOOL_LINE_RE = /^(?:工具|Tool)\s+([A-Za-z0-9_-]{1,64})\s*$/;
-const KV_RE = /^[ \t]*([A-Za-z_]\w*)[ \t]*=[ \t]*(.*)[ \t]*$/;
+const OPEN_FENCE_RE = /^[ \t]*```+[ \t]*([A-Za-z0-9_+.#-]*)[ \t]*$/;
+const CLOSE_FENCE_RE = /^[ \t]*```+[ \t]*$/;
 
-function parseKvLine(line: string): [string, string] | null {
-  const match = KV_RE.exec(line);
-  if (!match) return null;
-  const key = match[1]!;
-  let raw = match[2]!.trim();
-  if (raw.length >= 2 && raw[0] === '"' && raw.at(-1) === '"') raw = raw.slice(1, -1);
-  else if (raw.length >= 2 && raw[0] === '"' && !raw.slice(1).includes('"')) raw = raw.slice(1);
-  return [key, raw];
-}
-
-function unescapeString(value: string): string {
-  const out: string[] = [];
-  let i = 0;
-  while (i < value.length) {
-    if (value[i] === "\\" && i + 1 < value.length) {
-      const ch = value[i + 1];
-      if (ch === "n") out.push("\n");
-      else if (ch === "t") out.push("\t");
-      else if (ch === '"') out.push('"');
-      else if (ch === "'") out.push("'");
-      else if (ch === "\\") out.push("\\");
-      else out.push(value[i]!, ch!);
-      i += 2;
-    } else {
-      out.push(value[i]!);
-      i += 1;
-    }
-  }
-  return out.join("");
-}
-
-function findSchema(name: string, tools?: ToolDefinition[]): ToolDefinition | undefined {
-  const lower = name.toLowerCase();
-  return tools?.find((tool) => tool.function.name.toLowerCase() === lower);
-}
-
-/** 网页 markdown 排版会把直引号替换成弯引号（U+201C/201D），JSON 解析前必须还原。 */
-function straightQuotes(value: string): string {
+/** 网页 markdown 排版会把直引号替换成弯引号（U+201C/201D），解析 JSON 前必须还原。 */
+export function straightQuotes(value: string): string {
   return value.replace(/[\u201C\u201D\u2033]/g, '"').replace(/[\u2018\u2019]/g, "'");
 }
 
-function coerceValue(value: string, type: ToolParameterType | undefined): unknown {
-  if (type === "array" || type === "object") {
-    // 先按原始 JSON 解析（保留字符串内 \n 等转义），失败再按旧文本协议反转义。
-    for (const candidate of [value, straightQuotes(value), unescapeString(value)]) {
-      try {
-        const parsed: unknown = JSON.parse(candidate);
-        if (type === "array" ? Array.isArray(parsed) : (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed))) {
-          return parsed;
-        }
-      } catch {
-        // 尝试下一个候选
-      }
-    }
-    return straightQuotes(unescapeString(value));
-  }
-  // 网页排版会把直引号变成弯引号，写文件/传代码时会造成真实的数据损坏，统一还原。
-  const text = straightQuotes(unescapeString(value));
-  if (type === "integer") {
-    const n = Number.parseInt(text, 10);
-    return Number.isNaN(n) ? text : n;
-  }
-  if (type === "number") {
-    const n = Number(text);
-    return Number.isNaN(n) ? text : n;
-  }
-  if (type === "boolean") {
-    if (text === "true") return true;
-    if (text === "false") return false;
-    return text;
-  }
-  return text;
+function findTool(name: string, tools?: ToolDefinition[]): ToolDefinition | undefined {
+  const lower = name.toLowerCase();
+  return tools?.find((tool) => typeof tool?.function?.name === "string" && tool.function.name.toLowerCase() === lower);
 }
 
-function applyTypes(args: Record<string, string>, schema?: ToolDefinition): Record<string, unknown> {
-  const props = schema?.function.parameters?.properties;
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(args)) out[key] = coerceValue(value, props?.[key]?.type);
+/** JSON 里的值已经带类型，这里只按 schema 补正模型常见的类型漂移（"20" → 20）。 */
+function coerceJson(value: unknown, type: ToolParameterType | undefined): unknown {
+  if (type === "integer" || type === "number") {
+    if (typeof value === "string") {
+      const n = Number(value.trim());
+      if (value.trim() !== "" && !Number.isNaN(n)) return type === "integer" ? Math.trunc(n) : n;
+    }
+    return value;
+  }
+  if (type === "boolean") {
+    if (typeof value === "string") {
+      if (value === "true") return true;
+      if (value === "false") return false;
+    }
+    return value;
+  }
+  if (type === "array" || type === "object") {
+    if (typeof value === "string") {
+      try {
+        return JSON.parse(straightQuotes(value));
+      } catch {
+        return straightQuotes(value);
+      }
+    }
+    return value;
+  }
+  return typeof value === "string" ? straightQuotes(value) : value;
+}
+
+/** 字符串值里出现未转义的直引号（例如写入的代码里带 "）时，补成 \\" 再解析。 */
+function escapeInnerQuotes(text: string): string {
+  let out = "";
+  let inString = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (ch === "\\") {
+      out += ch + (text[i + 1] ?? "");
+      i += 1;
+      continue;
+    }
+    if (ch !== '"') {
+      out += ch;
+      continue;
+    }
+    if (!inString) {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    let j = i + 1;
+    while (j < text.length && /\s/.test(text[j]!)) j += 1;
+    const next = text[j];
+    if (next === undefined || next === "," || next === ":" || next === "}" || next === "]") {
+      inString = false;
+      out += ch;
+    } else {
+      out += '\\"';
+    }
+  }
   return out;
 }
 
-/** 从模型输出中切出 `工具 名称` + `key=value` 工具块，返回剩余正文与调用列表。 */
+/** 把弯引号排版的 JSON 还原成可解析 JSON：字符串值里排成的引号要转义，不能当闭合。 */
+function curlyAwareQuotes(text: string): string {
+  let out = "";
+  let inString = false;
+  let isKeyString = false;
+  const stack: string[] = [];
+  let lastSig = "";
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (ch === "\\") {
+      out += ch + (text[i + 1] ?? "");
+      i += 1;
+      continue;
+    }
+    if (!inString) {
+      if (ch === "{" || ch === "[") {
+        stack.push(ch);
+        lastSig = ch;
+        out += ch;
+        continue;
+      }
+      if (ch === "}" || ch === "]") {
+        stack.pop();
+        lastSig = ch;
+        out += ch;
+        continue;
+      }
+      if (ch === '"' || ch === "\u201C") {
+        inString = true;
+        isKeyString = lastSig === "{" || (lastSig === "," && stack[stack.length - 1] === "{");
+        out += '"';
+        continue;
+      }
+      if (!/\s/.test(ch)) lastSig = ch;
+      out += ch;
+      continue;
+    }
+    const closeCandidate = ch === '"' || ch === "\u201D";
+    if (!closeCandidate) {
+      if (ch === "\u201C") out += '\\"';
+      else out += ch;
+      continue;
+    }
+    if (isKeyString) {
+      inString = false;
+      out += '"';
+      lastSig = '"';
+      continue;
+    }
+    let j = i + 1;
+    while (j < text.length && /\s/.test(text[j]!)) j += 1;
+    const next = text[j];
+    if (next === undefined || next === "," || next === "}" || next === "]") {
+      inString = false;
+      out += '"';
+      lastSig = '"';
+    } else {
+      out += '\\"';
+    }
+  }
+  return out;
+}
+
+function tryParseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    try {
+      return JSON.parse(curlyAwareQuotes(text));
+    } catch {
+      try {
+        return JSON.parse(escapeInnerQuotes(straightQuotes(text)));
+      } catch {
+        return null;
+      }
+    }
+  }
+}
+
+function parseArguments(body: string, tool: ToolDefinition): Record<string, unknown> | null {
+  const raw = tryParseJson(body.trim());
+  if (raw === null) return null;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const props = tool.function.parameters?.properties ?? {};
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(raw)) out[key] = coerceJson(value, props[key]?.type);
+  return out;
+}
+
+/** 切出 markdown 代码块形式的工具调用，返回剩余正文与调用列表。 */
 export function parseToolBlocks(text: string, tools?: ToolDefinition[]): { text: string; calls: ParsedToolCall[] } {
   if (!text) return { text: "", calls: [] };
   const lines = text.split("\n");
   const calls: ParsedToolCall[] = [];
   const content: string[] = [];
-  let currentName: string | null = null;
-  let currentKv: string[] = [];
-
-  const commit = (): void => {
-    if (currentName === null) return;
-    const pairs: Record<string, string> = {};
-    for (const line of currentKv) {
-      const kv = parseKvLine(line);
-      if (kv) pairs[kv[0]] = kv[1];
-    }
-    if (Object.keys(pairs).length > 0) {
-      calls.push({ name: currentName, arguments: applyTypes(pairs, findSchema(currentName, tools)) });
-    }
-    currentName = null;
-    currentKv = [];
-  };
-
-  let inFence = false;
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i]!.replace(/\r$/, "");
-    const fence = line.trim().startsWith("```");
-    if (fence) {
-      if (currentName !== null) commit();
-      inFence = !inFence;
-      content.push(line);
+  let i = 0;
+  while (i < lines.length) {
+    const open = OPEN_FENCE_RE.exec(lines[i]!.replace(/\r$/, ""));
+    if (!open) {
+      content.push(lines[i]!);
+      i += 1;
       continue;
     }
-    if (inFence) {
-      content.push(line);
-      continue;
+    let close = i + 1;
+    while (close < lines.length && !CLOSE_FENCE_RE.test(lines[close]!.replace(/\r$/, ""))) close += 1;
+    if (close >= lines.length) {
+      // 没有闭合围栏：整段当正文，不当工具调用
+      content.push(...lines.slice(i));
+      break;
     }
-    const toolMatch = TOOL_LINE_RE.exec(line);
-    if (toolMatch) {
-      commit();
-      currentName = toolMatch[1]!;
-      currentKv = [];
-      continue;
-    }
-    if (currentName !== null) {
-      if (parseKvLine(line)) {
-        currentKv.push(line);
+    const info = (open[1] ?? "").toLowerCase();
+    const tool = findTool(info, tools);
+    if (tool) {
+      const body = lines.slice(i + 1, close).map((line) => line.replace(/\r$/, "")).join("\n");
+      const args = parseArguments(body, tool);
+      if (args) {
+        calls.push({ name: tool.function.name, arguments: args });
+        i = close + 1;
         continue;
       }
-      if (line.trim() === "") {
-        const next = (lines[i + 1] ?? "").replace(/\r$/, "");
-        if (parseKvLine(next) || TOOL_LINE_RE.exec(next)) continue;
-        commit();
-      } else {
-        commit();
-      }
     }
-    content.push(line);
+    content.push(...lines.slice(i, close + 1));
+    i = close + 1;
   }
-  commit();
-
-  const remaining = content.join("\n").replace(/\n{3,}/g, "\n\n").trim();
-  return { text: remaining, calls };
+  return { text: content.join("\n").replace(/\n{3,}/g, "\n\n").trim(), calls };
 }
 
 export function buildOpenAiToolCall(call: ParsedToolCall, id = `call_${randomUUID().replace(/-/g, "").slice(0, 24)}`): OpenAiToolCall {

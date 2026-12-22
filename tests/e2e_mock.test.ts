@@ -159,7 +159,7 @@ suite("e2e: OpenAI HTTP 网关 → 网页多工具块 → 外部 pi 执行 → t
     await waitForCdp(cdpUrl, base);
 
     site.replies.push(
-      "工具 Write\npath=proof.txt\ncontent=e2e-ok\n\n工具 Read\npath=proof.txt\nlimit=1",
+      '```Write\n{"path":"proof.txt","content":"e2e-ok"}\n```\n\n```Read\n{"path":"proof.txt","limit":1}\n```',
       "最终回答：已写入并读取 e2e-ok",
     );
     console.log("[e2e] mock 网页已启动:", base);
@@ -193,8 +193,8 @@ suite("e2e: OpenAI HTTP 网关 → 网页多工具块 → 外部 pi 执行 → t
     console.log("[e2e] HTTP 返回 tool_calls:", JSON.stringify(assistant.tool_calls));
     assert.equal(body1.choices[0].finish_reason, "tool_calls");
     assert.equal(assistant.tool_calls.length, 2);
-    assert.equal(assistant.tool_calls[0].function.name, "Write");
-    assert.equal(assistant.tool_calls[1].function.name, "Read");
+    assert.equal(assistant.tool_calls[0].function.name, "write");
+    assert.equal(assistant.tool_calls[1].function.name, "read");
     assert.deepEqual(JSON.parse(assistant.tool_calls[0].function.arguments), { path: "proof.txt", content: "e2e-ok" });
     assert.deepEqual(JSON.parse(assistant.tool_calls[1].function.arguments), { path: "proof.txt", limit: 1 });
     // 外部客户端还没执行工具，webpilot 不能自己写文件
@@ -274,7 +274,7 @@ suite("e2e: SSE 流式 tool_calls + 外部 Bash 执行 + SSE 最终回答", asyn
     await waitForCdp(cdpUrl, base);
 
     site.replies.push(
-      "工具 Bash\ncommand=echo e2e-ok > proof.txt && cat proof.txt",
+      '```Bash\n{"command":"echo e2e-ok > proof.txt && cat proof.txt"}\n```',
       "最终回答：SSE 验证 e2e-ok",
     );
     supervisor = new TargetSupervisor({ cdpUrl, platforms: [testPlatform(base)], stateDir });
@@ -305,7 +305,7 @@ suite("e2e: SSE 流式 tool_calls + 外部 Bash 执行 + SSE 最终回答", asyn
     console.log("[e2e-sse] 第 1 次流式 tool_calls:", JSON.stringify(sse1.toolCalls));
     assert.equal(sse1.role, true);
     assert.equal(sse1.toolCalls.length, 1);
-    assert.equal(sse1.toolCalls[0]!.name, "Bash");
+    assert.equal(sse1.toolCalls[0]!.name, "bash");
     assert.deepEqual(JSON.parse(sse1.toolCalls[0]!.arguments), { command: "echo e2e-ok > proof.txt && cat proof.txt" });
     assert.ok(sse1.finishReasons.includes("tool_calls"));
     assert.equal(sse1.hasUsage, true);

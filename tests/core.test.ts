@@ -34,33 +34,41 @@ const tools: ToolDefinition[] = [
   {
     type: "function",
     function: {
+      name: "Write",
+      parameters: { properties: { file_path: { type: "string" }, content: { type: "string" } } },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "Edit",
       parameters: { properties: { path: { type: "string" }, edits: { type: "array" } } },
     },
   },
 ];
 
-test("tool_format: 中文/英文工具行 + key=value", () => {
-  const a = parseToolBlocks("工具 Bash\ncommand=echo hello");
+test("tool_format: 只认 markdown 代码块工具调用，旧协议不再识别", () => {
+  const a = parseToolBlocks('```Bash\n{"command": "echo hello"}\n```', tools);
   assert.deepEqual(a.calls, [{ name: "Bash", arguments: { command: "echo hello" } }]);
   assert.equal(a.text, "");
-  const b = parseToolBlocks("Tool Bash\ncommand=echo hello");
-  assert.deepEqual(b.calls, [{ name: "Bash", arguments: { command: "echo hello" } }]);
+  const old = parseToolBlocks("工具 Bash\ncommand=echo hello");
+  assert.deepEqual(old.calls, []);
+  assert.match(old.text, /工具 Bash/);
 });
 
-test("tool_format: 引号、转义、正文与多工具", () => {
+test("tool_format: 正文与多工具块", () => {
   const text = [
     "先说一句",
-    "工具 Write",
-    'file_path="C:/tmp/a.txt"',
-    "content=line1\\nline2",
+    "```Write",
+    '{"file_path": "C:/tmp/a.txt", "content": "line1\\nline2"}',
+    "```",
     "",
-    "工具 Bash",
-    "command=echo 2",
-    "",
+    "```bash",
+    '{"command": "echo 2"}',
+    "```",
     "结束后正文",
   ].join("\n");
-  const parsed = parseToolBlocks(text);
+  const parsed = parseToolBlocks(text, tools);
   assert.equal(parsed.calls.length, 2);
   assert.equal(parsed.calls[0]!.name, "Write");
   assert.deepEqual(parsed.calls[0]!.arguments, { file_path: "C:/tmp/a.txt", content: "line1\nline2" });
@@ -69,23 +77,28 @@ test("tool_format: 引号、转义、正文与多工具", () => {
   assert.match(parsed.text, /结束后正文/);
 });
 
-test("tool_format: 按 schema 转 integer/number/boolean", () => {
-  const parsed = parseToolBlocks("工具 Bash\ntimeout=30\ndry=true\ncommand=echo hi", tools);
+test("tool_format: 按 schema 补正 integer/boolean", () => {
+  const parsed = parseToolBlocks('```Bash\n{"timeout": "30", "dry": "true", "command": "echo hi"}\n```', tools);
   assert.deepEqual(parsed.calls[0]!.arguments, { timeout: 30, dry: true, command: "echo hi" });
 });
 
-test("tool_format: 大小写不敏感匹配 schema，转换 integer/array", () => {
-  const read = parseToolBlocks("工具 Read\npath=a.txt\noffset=2\nlimit=3", tools);
+test("tool_format: 大小写不敏感匹配 schema，数组参数按 schema 还原", () => {
+  const read = parseToolBlocks('```Read\n{"path": "a.txt", "offset": 2, "limit": 3}\n```', tools);
   assert.deepEqual(read.calls[0]!.arguments, { path: "a.txt", offset: 2, limit: 3 });
-  const edit = parseToolBlocks('工具 Edit\npath=a.txt\nedits=[{"oldText":"a","newText":"b"}]', tools);
+  const edit = parseToolBlocks('```edit\n{"path": "a.txt", "edits": [{"oldText": "a", "newText": "b"}]}\n```', tools);
   assert.deepEqual(edit.calls[0]!.arguments, { path: "a.txt", edits: [{ oldText: "a", newText: "b" }] });
-  const multiline = parseToolBlocks('工具 Edit\npath=a.txt\nedits=[{"oldText":"a\\nb","newText":"c\\nd"}]', tools);
+  const multiline = parseToolBlocks('```Edit\n{"path": "a.txt", "edits": [{"oldText": "a\\nb", "newText": "c\\nd"}]}\n```', tools);
   assert.deepEqual(multiline.calls[0]!.arguments, { path: "a.txt", edits: [{ oldText: "a\nb", newText: "c\nd" }] });
 });
 
-test("tool_format: 空值、无工具、正文里的工具关键词", () => {
-  assert.deepEqual(parseToolBlocks("工具 Write\nfile_path=x\ncontent=").calls[0]!.arguments, { file_path: "x", content: "" });
-  assert.deepEqual(parseToolBlocks("没有工具"), { text: "没有工具", calls: [] });
+test("tool_format: 非工具围栏、破损围栏和正文里的旧关键词都不误判", () => {
+  assert.equal(parseToolBlocks('```python\n{"path": "x"}\n```', tools).calls.length, 0);
+  assert.equal(parseToolBlocks('```bash\n{"command": "ls"}\n```', tools).calls[0]!.arguments.command, "ls");
+  const broken = parseToolBlocks('```bash\n{"command": "ls"}', tools);
+  assert.equal(broken.calls.length, 0);
+  assert.match(broken.text, /```bash/);
+  const notObject = parseToolBlocks('```bash\n["ls"]\n```', tools);
+  assert.equal(notObject.calls.length, 0);
   const mixed = parseToolBlocks("正文提到 工具 Bash 但不是工具块");
   assert.equal(mixed.calls.length, 0);
   assert.match(mixed.text, /工具 Bash/);
@@ -119,7 +132,7 @@ test("openai: 消息构造与请求摘要", () => {
   assert.equal(response.choices[0]!.message.tool_calls?.[0]!.id, "call_1");
 });
 
-test("tool_format: markdown 代码围栏里的 工具 行不得误判成工具块", () => {
+test("tool_format: 语言标记不是工具名时整个代码块原样保留", () => {
   const text = [
     "普通文字",
     "```bash",
@@ -128,7 +141,7 @@ test("tool_format: markdown 代码围栏里的 工具 行不得误判成工具�
     "```",
     "结束文字",
   ].join("\n");
-  const parsed = parseToolBlocks(text);
+  const parsed = parseToolBlocks(text, tools);
   assert.equal(parsed.calls.length, 0);
   assert.match(parsed.text, /工具 Bash/);
   assert.match(parsed.text, /```bash/);

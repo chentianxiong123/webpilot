@@ -1,60 +1,58 @@
 /**
- * 工具说明注入：网页模型不知道 OpenAI 的 tools schema，必须用文本告诉它可用工具与
- * 输出格式（沿用 AIweb2mcp 的 `工具 名称` + `key=value` 行式协议，不自造协议词）。
+ * 工具说明：全中文自然语言，不贴 schema、不贴 JSON 示例。
+ *
+ * 唯一的标记是 markdown 代码块（语言标记 = 工具名，正文 = 参数）。工具名与参数名保留
+ * 客户端 schema 原名（read/bash/edit/write、path/command/edits…），其余解释一律中文。
  */
 import type { ToolDefinition, ToolParameterProperty } from "./tool_format.ts";
 
-const FORMAT_RULES = [
-  "工具调用格式：",
-  "- 每个工具调用以「工具 名称」开头，独占一行",
-  "- 参数写成 key=value，一行一个，不要加引号",
-  "- 参数值里的换行用 \\n 表示，不要输出真实换行符",
-  '- 参数类型是 array 或 object 时，值必须写成单行 JSON：键和字符串都用双引号，不要用等号或省略引号',
-  '  例：edits=[{"oldText":"foo","newText":"bar"}]', 
-  "- 一次需要多个工具时依次列出，每个工具独立成块",
-  "- 只调用工具时不要输出多余解释文字",
-].join("\n");
+const TOOL_DESC_ZH: Record<string, string> = {
+  read: "读取文件内容",
+  bash: "在当前工作目录执行 shell 命令",
+  edit: "对文件做精确文本替换",
+  write: "写文件，不存在就新建，存在就覆盖",
+};
 
-const FORMAT_EXAMPLE = [
-  "示例（普通参数）：",
-  "工具 bash",
-  "command=echo hello world",
-  "",
-  "示例（数组参数，必须是单行 JSON）：",
-  "工具 edit",
-  "path=/tmp/a.txt",
-  'edits=[{"oldText":"foo","newText":"bar"}]',
-].join("\n");
+const PARAM_DESC_ZH: Record<string, string> = {
+  path: "文件路径",
+  offset: "从第几行开始读，从 1 数",
+  limit: "最多读多少行",
+  command: "要执行的命令",
+  timeout: "超时秒数",
+  content: "文件内容",
+  edits: "要替换的改动列表，每项有 oldText（原文）和 newText（替换后的内容）",
+  oldText: "原文",
+  newText: "替换后的内容",
+};
 
-/** 参数说明：array/object 要写清元素字段，否则模型只会瞎猜 JSON 形状。 */
-function describeProp(name: string, prop: ToolParameterProperty | undefined): string {
-  const type = prop?.type ?? "string";
-  const fields = prop?.items?.properties ? Object.keys(prop.items.properties) : Object.keys(prop?.properties ?? {});
-  if (fields.length > 0 && (type === "array" || type === "object")) {
-    return `${name} (${type}<{${fields.join(",")}}>)`;
-  }
-  return `${name} (${type})`;
+function describeParam(name: string, prop: ToolParameterProperty | undefined, required: boolean): string {
+  const need = required ? "必填" : "可选";
+  const meaning = PARAM_DESC_ZH[name] ?? prop?.description ?? "";
+  const desc = meaning ? `，${meaning}` : "";
+  return `${name}（${need}${desc}）`;
 }
 
-function toolLines(tools: ToolDefinition[]): string[] {
-  const lines = ["可用工具："];
-  tools.forEach((tool, index) => {
-    const fn = tool.function;
-    const description = (fn.description ?? "").trim();
-    lines.push("", `${index + 1}. ${fn.name}${description ? ` - ${description}` : ""}`);
-    const props = fn.parameters?.properties ?? {};
-    const names = Object.keys(props);
-    if (names.length > 0) {
-      lines.push(`   参数：${names.map((name) => describeProp(name, props[name])).join(", ")}`);
-    }
-  });
-  return lines;
+function describeTool(tool: ToolDefinition): string {
+  const fn = tool.function;
+  const desc = TOOL_DESC_ZH[fn.name.toLowerCase()] ?? fn.description?.trim() ?? "";
+  const required = new Set(fn.parameters?.required ?? []);
+  const entries = Object.entries(fn.parameters?.properties ?? {});
+  const head = desc ? `${fn.name}：${desc}。` : `${fn.name} 这个工具可以用。`;
+  if (entries.length === 0) return head;
+  const params = entries.map(([name, prop]) => describeParam(name, prop, required.has(name)));
+  return `${head}参数有 ${params.join("、")}。`;
 }
 
-/** 生成要前置给网页模型的工具说明；无工具时返回空串。 */
+/** 生成要前置给网页模型的中文工具说明；无工具时返回空串。 */
 export function buildToolInstruction(tools: ToolDefinition[] | undefined): string {
   if (!tools || tools.length === 0) return "";
   const named = tools.filter((tool) => typeof tool?.function?.name === "string" && tool.function.name.trim());
   if (named.length === 0) return "";
-  return [...toolLines(named), "", FORMAT_RULES, "", FORMAT_EXAMPLE].join("\n");
+  return [
+    "你是一个 coding assistant，正在通过网页帮用户处理他电脑上的文件。你看不到他的电脑，只能通过下面这些工具来读文件、执行命令、改文件：",
+    "",
+    named.map((tool) => describeTool(tool)).join("\n"),
+    "",
+    "要调用工具时，直接输出一个 markdown 代码块：代码块开头写工具名，代码块里面写参数（用 JSON 对象，键是参数名）。一次要用多个工具就依次写多个代码块。代码块外面不要写解释。我会把每个工具的执行结果发给你，你看完再决定继续调用工具还是直接回答。同一条回复里不要重复调用同一个工具。",
+  ].join("\n");
 }
