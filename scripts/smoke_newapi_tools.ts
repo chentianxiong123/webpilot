@@ -5,21 +5,19 @@
  */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
-import { createServer } from "node:net";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { chromium } from "playwright";
 import { waitForCdp } from "../src/browser.ts";
-import { ensurePlayground, selectModel } from "./newapi_page.ts";
+import { ensurePlayground, findPlaygroundPage, selectModel, NEWAPI_CDP } from "./newapi_page.ts";
 import { loadPlatformConfigFile } from "../src/config.ts";
 import { OpenAiServer } from "../src/server.ts";
 import { TargetSupervisor } from "../src/targets.ts";
 import type { ToolDefinition } from "../src/tool_format.ts";
 
 const run = promisify(execFile);
-const SITE = process.env.NEWAPI_URL ?? "http://192.168.31.213:3000/playground";
 const MODEL = process.env.NEWAPI_MODEL ?? "agnes/agnes-3.0-flash";
 
 const TOOLS: ToolDefinition[] = [
@@ -41,37 +39,15 @@ const TOOLS: ToolDefinition[] = [
   },
 ];
 
-async function freePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  const port = typeof address === "object" && address ? address.port : 0;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return port;
-}
-
-// 复用固定 profile：New API 登录有限速，每次新建 profile 都会重复登录。
-const profile = process.env.NEWAPI_PROFILE ?? join(tmpdir(), "webpilot-newapi-profile");
-await mkdir(profile, { recursive: true });
 const stateDir = await mkdtemp(join(tmpdir(), "webpilot-newapi-state-"));
-const port = await freePort();
-const cdpUrl = `http://127.0.0.1:${port}`;
+const cdpUrl = NEWAPI_CDP;
 const platform = await loadPlatformConfigFile("platform.newapi.json");
 let supervisor: TargetSupervisor | null = null;
 let server: OpenAiServer | null = null;
 let page: import("playwright").Page | null = null;
-// 一个 Chrome 实例同时用于登录和 CDP 复用（避免 profile 锁与多实例抢登录态）。
-const ctx = await chromium.launchPersistentContext(profile, {
-  headless: true,
-  executablePath: process.env.CHROME_PATH || "/usr/bin/google-chrome",
-  viewport: { width: 1440, height: 1000 },
-  args: ["--no-sandbox", `--remote-debugging-port=${port}`],
-});
 try {
-  await waitForCdp(cdpUrl);
-  // 登录（profile 复用；登录态由 New API 自身负责，webpilot 不碰账号）
-  page = ctx.pages()[0] ?? await ctx.newPage();
-  await page.goto(SITE, { waitUntil: "domcontentloaded", timeout: 60_000 });
+  const browser = await chromium.connectOverCDP(NEWAPI_CDP);
+  page = await findPlaygroundPage(browser.contexts()[0]!);
   await ensurePlayground(page);
   await selectModel(page, MODEL);
   console.log("PAGE:", page.url());
@@ -157,7 +133,6 @@ try {
 } finally {
   await server?.close();
   await supervisor?.stop();
-  await ctx.close().catch(() => undefined);
-  // profile 保留（登录态复用）；stateDir 是临时调度状态，用完删。
+  // 只断开 CDP，不关用户的 Chrome
   await rm(stateDir, { recursive: true, force: true });
 }

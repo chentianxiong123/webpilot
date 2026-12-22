@@ -50,7 +50,28 @@ node src/cli.ts profiles launch --root ./profiles --port 9222 alice --headless
 npm run test:e2e
 npm run smoke:jimmy   # 真实 chatjimmy.ai 纯对话冒烟（不测工具，需外网）
 npm run smoke:jimmy:multi  # 真实 chatjimmy.ai 双 tab/双平台/多轮/SSE 冒烟
+npm run smoke:newapi      # New API 游乐场真机工具闭环（需你自己开着 CDP 的 Chrome）
+npm run test:browser      # New API 游乐场真机多场景（同上，等价老项目 pytest -m browser）
 ```
+
+### 真机测试约定（对齐 AIweb2mcp）
+
+真机测试**不自己起浏览器、不自己登录**，只接管你已经登录好的那一个 Chrome，一个浏览器干到底：
+
+```bash
+google-chrome --remote-debugging-port=9222 \
+  --user-data-dir=$HOME/.config/webpilot-chrome \
+  http://192.168.31.213:3000/playground
+```
+
+在该窗口手工登录并选好模型，然后：
+
+```bash
+npm run test:browser              # 默认连 http://127.0.0.1:9222
+NEWAPI_CDP=http://127.0.0.1:9334 npm run test:browser
+```
+
+脚本只做页面交互：找不到 `/playground` 直接报错（不新开 tab），看到 `/sign-in` 直接报错（不代登录），场景之间用页面自带「清空聊天历史」（不 reload）。`npm test` 保持全离线 mock。
 
 ## 协议
 
