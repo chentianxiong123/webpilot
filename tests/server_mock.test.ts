@@ -96,7 +96,6 @@ test("server: 网页工具块 → assistant tool_calls 交给外部客户端，�
     assert.match(prompts[1]!.text, /^现在把可用的工具告诉你/);
     assert.match(prompts[1]!.text, /Bash：/);
     assert.match(prompts[1]!.text, /command（/);
-    assert.match(prompts[1]!.text, /最多保留最后 2000 行或 50KB/);
     assert.match(prompts[1]!.text, /只认 markdown 代码块/);
     assert.doesNotMatch(prompts[1]!.text, /coding assistant/);
     assert.doesNotMatch(prompts[1]!.text, /工具 Bash|key=value|"command"/);

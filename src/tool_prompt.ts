@@ -8,13 +8,10 @@
 import type { ToolDefinition, ToolParameterProperty } from "./tool_format.ts";
 
 const TOOL_DESC_ZH: Record<string, string> = {
-  read:
-    "读取文件内容，支持文本和图片；文本输出最多 2000 行或 50KB，先碰到哪个算哪个截断。大文件用 offset/limit 分段读，没读完就继续带着 offset 往下读",
-  bash:
-    "在当前工作目录执行 bash 命令，返回标准输出和标准错误。输出最多保留最后 2000 行或 50KB，被截断时完整输出会存到临时文件里",
-  edit:
-    "对单个文件做精确文本替换。每条改动的原文必须在原文件里唯一匹配、各条之间不能重叠；同一块或相邻的改动合成一条，不要为了连接远处的改动带上大段没变的文字",
-  write: "写文件，不存在就新建（会自动创建父目录），已存在就覆盖",
+  read: "读取文件内容",
+  bash: "在当前工作目录执行 shell 命令",
+  edit: "对单个文件做精确文本替换",
+  write: "写文件，不存在就新建，存在就覆盖",
 };
 
 const PARAM_DESC_ZH: Record<string, string> = {
@@ -24,7 +21,7 @@ const PARAM_DESC_ZH: Record<string, string> = {
   command: "要执行的命令",
   timeout: "超时秒数",
   content: "文件内容",
-  edits: "改动列表，每项有 oldText 原文和 newText 替换后的内容",
+  edits: "要替换的改动列表，每项有 oldText 原文和 newText 替换后的内容",
   oldText: "原文",
   newText: "替换后的内容",
 };
@@ -88,7 +85,7 @@ export function buildToolsMessage(tools: ToolDefinition[] | undefined): string {
   return `${instruction}\n\n现在开始处理上面的任务。记住：只认 markdown 代码块这一种写法。`;
 }
 
-/** 第二轮的工具清单；无工具时返回空串。 */
+/** 第二轮的工具清单（极简风格：一句功能 + 参数名，格式只说一句）；无工具时返回空串。 */
 export function buildToolInstruction(tools: ToolDefinition[] | undefined): string {
   if (!tools || tools.length === 0) return "";
   const named = tools.filter((tool) => typeof tool?.function?.name === "string" && tool.function.name.trim());
@@ -98,8 +95,6 @@ export function buildToolInstruction(tools: ToolDefinition[] | undefined): strin
     "",
     named.map((tool) => describeTool(tool)).join("\n"),
     "",
-    "要调用工具时，直接输出 markdown 代码块，不要把工具名写进 JSON 里：把三个反引号后面的语言标记写成工具名（三个反引号后面紧跟工具名，比如 read），代码块里面只放参数，参数是一个 JSON 对象（键是参数名，整个参数对象写在一行里；字符串里的换行写成反斜杠加 n 的转义，不要直接敲回车；字符串里的双引号用反斜杠转义）。不要输出语言标记为 json 的代码块。",
-    "一次任务需要多个工具时，把所有工具的代码块都写出来，不要只写一个，也不要在同一条回复里重复调用同一个工具。只调用工具时不要输出解释文字。",
-    "我会把每个工具的执行结果发给你，你看完再决定继续调用工具还是直接回答。",
+    "要调用工具时，直接输出 markdown 代码块：把三个反引号后面的语言标记写成工具名，代码块里面只放一行 JSON 参数对象（键是参数名）。一次要多个工具就写多个代码块。只调用工具时不要输出解释文字。",
   ].join("\n");
 }
