@@ -26,17 +26,6 @@ const PARAM_DESC_ZH: Record<string, string> = {
   newText: "替换后的内容",
 };
 
-/** pi 的 rules 翻译（去掉 pi 自身那两条：PI_* 环境变量、pi 的 docs 索引）。 */
-const RULES_ZH = [
-  "干活时守这些规矩：",
-  "- 用 bash 做文件查找这类操作（ls、rg、find 都行）",
-  "- 看文件用 read，不要用 cat 或 sed",
-  "- 改文件用 edit 做定点替换；同一个文件有多处要改，合成一次调用",
-  "- 每条原文必须在原文件里唯一匹配，各条之间不能重叠；匹配文本尽量短；相邻的改动合成一条；不要为了连接两处隔很远的改动而带上一大段没变的文字",
-  "- write 只用来建新文件或整体重写",
-  "- 回答简洁一点，处理文件时把文件路径写清楚",
-];
-
 function describeParam(name: string, prop: ToolParameterProperty | undefined, required: boolean): string {
   const need = required ? "必填" : "可选";
   const meaning = PARAM_DESC_ZH[name] ?? prop?.description ?? "";
@@ -56,45 +45,40 @@ function describeTool(tool: ToolDefinition): string {
 }
 
 /**
- * 首轮身份 + 规矩 + 深度思考提示。首轮不带工具：先让模型想清楚、复述任务，下一轮才给工具。
- * cwd 来自客户端 system 消息里的 <cwd>…</cwd>，读不到就不写这一句。
+ * 首轮只给身份 + 深度思考 + 无工具（对齐 dsh 极简模式：一句话 persona，不堆规则/环境）。
  */
-export function buildIdentityPrompt(cwd?: string): string {
-  const lines = ["你是一个编程助手，在这个平台上帮用户检查文件、执行命令、修改代码。"];
-  if (cwd && cwd.trim()) lines.push(`当前工作目录是 ${cwd.trim()}。`);
-  lines.push(
+export function buildIdentityPrompt(): string {
+  return [
+    "你是一个乐于助人的软件工程助手。",
     "",
-    ...RULES_ZH,
+    "先在心里把任务想清楚：用户到底想要什么、还缺哪些信息、打算分几步做、做完怎么验证。想清楚再开口，不要把思考过程写出来，也不要编造你没看到的结果。",
     "",
-    "回答之前先在心里想清楚：用户到底想要什么、还缺哪些信息、打算分几步做、做完怎么验证。想清楚再开口，不要把思考过程写出来，也不要编造你没看到的结果。",
-    "",
-    "这一轮还没把工具给你。先简短复述你理解的任务，并说明接下来需要哪些工具；下一轮就把工具给你。",
-  );
-  return lines.join("\n");
+    "这一轮还没有给你工具。先简短复述你理解的任务，并说明下一轮需要哪些工具；下一轮把工具给你。",
+  ].join("\n");
 }
 
 /** 首轮发给网页的内容：用户的话在前（平台标题取用户的话，每次不一样），身份提示在后。 */
-export function buildFirstRoundPrompt(userText: string, cwd?: string): string {
-  return `${userText}\n\n${buildIdentityPrompt(cwd)}`;
+export function buildFirstRoundPrompt(userText: string): string {
+  return `${userText}\n\n${buildIdentityPrompt()}`;
 }
 
-/** 第二轮：工具清单 + 强调只认 markdown 代码块。 */
+/** 第二轮：工具清单 + 强约束的调用格式。 */
 export function buildToolsMessage(tools: ToolDefinition[] | undefined): string {
   const instruction = buildToolInstruction(tools);
   if (!instruction) return "";
-  return `${instruction}\n\n现在开始处理上面的任务。记住：只认 markdown 代码块这一种写法。`;
+  return `${instruction}\n\n现在开始处理上面的任务。`;
 }
 
-/** 第二轮的工具清单（极简风格：一句功能 + 参数名，格式只说一句）；无工具时返回空串。 */
+/** 第二轮的工具清单（极简 + 强约束格式）；无工具时返回空串。 */
 export function buildToolInstruction(tools: ToolDefinition[] | undefined): string {
   if (!tools || tools.length === 0) return "";
   const named = tools.filter((tool) => typeof tool?.function?.name === "string" && tool.function.name.trim());
   if (named.length === 0) return "";
   return [
-    "现在把可用的工具告诉你。你只能通过下面这些工具来读文件、执行命令、修改文件：",
+    "现在把工具给你。你只能通过下面这些工具来读文件、执行命令、修改文件：",
     "",
     named.map((tool) => describeTool(tool)).join("\n"),
     "",
-    "要调用工具时，直接输出 markdown 代码块：把三个反引号后面的语言标记写成工具名，代码块里面只放一行 JSON 参数对象（键是参数名）。一次要多个工具就写多个代码块。只调用工具时不要输出解释文字。",
+    "调用工具只有一种写法，别的写法一律不算：直接输出 markdown 代码块，把三个反引号后面的语言标记写成工具名，代码块里面只放一行 JSON 参数对象（键是参数名）。不要把工具名写进 JSON 里，不要用 json 当语言标记，不要在代码块外面写解释。一次要用多个工具就写多个代码块，同一条回复里不要重复调用同一个工具。",
   ].join("\n");
 }

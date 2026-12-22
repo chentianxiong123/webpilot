@@ -82,21 +82,19 @@ test("server: 网页工具块 → assistant tool_calls 交给外部客户端，�
     assert.equal(call.type, "function");
     assert.equal(call.function.name, "Bash");
     assert.deepEqual(JSON.parse(call.function.arguments), { command: "echo hi", timeout: 5 });
-    // 渐进式暴露：第 1 轮只发用户的话 + 身份/深度思考提示（不带工具），
-    // 第 2 轮自动发工具清单 + 只认 markdown 的提醒（网页模型不知道 OpenAI schema）
+    // 渐进式暴露：第 1 轮只发用户的话 + 一句话身份/深度思考（无工具、无规则），
+    // 第 2 轮自动发极简工具清单 + 强约束的 markdown 格式
     assert.equal(prompts.length, 2);
-    assert.match(prompts[0]!.text, /^执行命令\n\n你是一个编程助手/);
-    assert.match(prompts[0]!.text, /这一轮还没把工具给你/);
+    assert.match(prompts[0]!.text, /^执行命令\n\n你是一个乐于助人的软件工程助手/);
+    assert.match(prompts[0]!.text, /这一轮还没有给你工具/);
     assert.match(prompts[0]!.text, /想清楚/);
-    // pi 的 rules 已翻译过来（去掉了 pi 自身的 PI_* 和 docs 两条）
-    assert.match(prompts[0]!.text, /看文件用 read，不要用 cat 或 sed/);
-    assert.match(prompts[0]!.text, /唯一匹配/);
     assert.doesNotMatch(prompts[0]!.text, /\bpi\b/i);
     assert.doesNotMatch(prompts[0]!.text, /Bash：/);
-    assert.match(prompts[1]!.text, /^现在把可用的工具告诉你/);
+    assert.doesNotMatch(prompts[0]!.text, /cat 或 sed/);
+    assert.match(prompts[1]!.text, /^现在把工具给你/);
     assert.match(prompts[1]!.text, /Bash：/);
     assert.match(prompts[1]!.text, /command（/);
-    assert.match(prompts[1]!.text, /只认 markdown 代码块/);
+    assert.match(prompts[1]!.text, /调用工具只有一种写法/);
     assert.doesNotMatch(prompts[1]!.text, /coding assistant/);
     assert.doesNotMatch(prompts[1]!.text, /工具 Bash|key=value|"command"/);
   } finally {
