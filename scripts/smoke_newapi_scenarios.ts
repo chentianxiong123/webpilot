@@ -200,7 +200,7 @@ try {
     ] });
     assert.equal(turn2.status, 200, JSON.stringify(turn2.json));
     assert.equal(turn2.json.choices[0].finish_reason, "stop");
-    return `工具=${calls.map((c: any) => c.function.name).join(",")} 结果=${JSON.stringify(results2[0].content)} 最终=${JSON.stringify(String(turn2.json.choices[0].message.content).slice(0, 40))}`;
+    return `工具=${calls.map((c: any) => c.function.name).join(",")} 结果=${JSON.stringify(results2[0]!.content)} 最终=${JSON.stringify(String(turn2.json.choices[0].message.content).slice(0, 40))}`;
   });
 
   // 3. 一次多个工具块 → 多个 tool_calls

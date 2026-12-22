@@ -55,3 +55,45 @@ for (const [i, name] of names.entries()) {
     });
   }
 }
+
+const EDIT_TOOL = {
+  type: "function" as const,
+  function: {
+    name: "edit",
+    parameters: {
+      type: "object" as const,
+      properties: {
+        path: { type: "string" as const },
+        edits: { type: "array" as const, items: { type: "object" as const, properties: { oldText: { type: "string" as const }, newText: { type: "string" as const } } } },
+      },
+      required: ["path", "edits"],
+    },
+  },
+};
+
+const WRITE_TOOL = {
+  type: "function" as const,
+  function: {
+    name: "write",
+    parameters: { type: "object" as const, properties: { path: { type: "string" as const }, content: { type: "string" as const } }, required: ["path", "content"] },
+  },
+};
+
+test("parseToolBlocks: 数组参数按 schema 还原成数组（pi 的 edit.edits）", () => {
+  const text = '工具 edit\npath=/tmp/a.txt\nedits=[{"oldText":"foo","newText":"bar"}]';
+  const parsed = parseToolBlocks(text, [EDIT_TOOL]);
+  assert.deepEqual(parsed.calls[0]!.arguments, { path: "/tmp/a.txt", edits: [{ oldText: "foo", newText: "bar" }] });
+});
+
+test("parseToolBlocks: 网页排版把直引号换成弯引号后仍能解析数组", () => {
+  // 真实站点（New API 游乐场）markdown 会把 " 渲染成 “ ”，抓回来必须还原
+  const text = '工具 edit\npath=/tmp/a.txt\nedits=[{“oldText”:“foo”,“newText”:“bar”}]';
+  const parsed = parseToolBlocks(text, [EDIT_TOOL]);
+  assert.deepEqual(parsed.calls[0]!.arguments, { path: "/tmp/a.txt", edits: [{ oldText: "foo", newText: "bar" }] });
+});
+
+test("parseToolBlocks: 字符串参数里的弯引号还原成直引号（写 JSON/代码不能损坏）", () => {
+  const text = '工具 write\npath=/tmp/j.json\ncontent={“a”:1}';
+  const parsed = parseToolBlocks(text, [WRITE_TOOL]);
+  assert.equal(parsed.calls[0]!.arguments.content, '{"a":1}');
+});

@@ -15,8 +15,21 @@ export interface OpenAiToolCall {
 
 export type ToolParameterType = "string" | "integer" | "number" | "boolean" | "array" | "object";
 
+export interface ToolParameterProperty {
+  type?: ToolParameterType;
+  description?: string;
+  /** array 的元素 schema（pi 的 edit 工具：edits = array of {oldText,newText}） */
+  items?: ToolParameterProperty;
+  /** object 的字段 schema */
+  properties?: Record<string, ToolParameterProperty>;
+  required?: string[];
+  enum?: unknown[];
+}
+
 export interface ToolParameters {
-  properties?: Record<string, { type?: ToolParameterType }>;
+  type?: "object";
+  properties?: Record<string, ToolParameterProperty>;
+  required?: string[];
 }
 
 export interface ToolDefinition {
@@ -63,10 +76,15 @@ function findSchema(name: string, tools?: ToolDefinition[]): ToolDefinition | un
   return tools?.find((tool) => tool.function.name.toLowerCase() === lower);
 }
 
+/** 网页 markdown 排版会把直引号替换成弯引号（U+201C/201D），JSON 解析前必须还原。 */
+function straightQuotes(value: string): string {
+  return value.replace(/[\u201C\u201D\u2033]/g, '"').replace(/[\u2018\u2019]/g, "'");
+}
+
 function coerceValue(value: string, type: ToolParameterType | undefined): unknown {
   if (type === "array" || type === "object") {
     // 先按原始 JSON 解析（保留字符串内 \n 等转义），失败再按旧文本协议反转义。
-    for (const candidate of [value, unescapeString(value)]) {
+    for (const candidate of [value, straightQuotes(value), unescapeString(value)]) {
       try {
         const parsed: unknown = JSON.parse(candidate);
         if (type === "array" ? Array.isArray(parsed) : (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed))) {
@@ -76,9 +94,10 @@ function coerceValue(value: string, type: ToolParameterType | undefined): unknow
         // 尝试下一个候选
       }
     }
-    return unescapeString(value);
+    return straightQuotes(unescapeString(value));
   }
-  const text = unescapeString(value);
+  // 网页排版会把直引号变成弯引号，写文件/传代码时会造成真实的数据损坏，统一还原。
+  const text = straightQuotes(unescapeString(value));
   if (type === "integer") {
     const n = Number.parseInt(text, 10);
     return Number.isNaN(n) ? text : n;
