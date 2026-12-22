@@ -37,7 +37,7 @@ function hasBash(tools: ToolDefinition[] | undefined): boolean {
 /** 第二轮：工具说明。有 bash 就发写死的 bash-only 说明；没有才按 schema 生成。 */
 export function buildToolsMessage(tools: ToolDefinition[] | undefined): string {
   if (!tools || tools.length === 0) return "";
-  if (hasBash(tools)) return `${BASH_TOOL_PROMPT}\n\n现在开始处理上面的任务。`;
+  if (hasBash(tools)) return BASH_TOOL_PROMPT;
   const named = tools.filter((tool) => typeof tool?.function?.name === "string" && tool.function.name.trim());
   if (named.length === 0) return "";
   const lines = named.map((tool) => {
@@ -54,7 +54,7 @@ export function buildToolsMessage(tools: ToolDefinition[] | undefined): string {
   ].join("\n");
 }
 
-/** 兼容旧调用点：返回第二轮的工具说明（无「现在开始」尾巴）。 */
+/** 别名：返回第二轮的工具说明。 */
 export function buildToolInstruction(tools: ToolDefinition[] | undefined): string {
   return buildToolsMessage(tools);
 }
