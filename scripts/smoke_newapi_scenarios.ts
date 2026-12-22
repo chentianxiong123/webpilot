@@ -9,12 +9,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { chromium, type Page } from "playwright";
+import type { Page } from "playwright";
 import { loadPlatformConfigFile } from "../src/config.ts";
 import { OpenAiServer } from "../src/server.ts";
 import { TargetSupervisor } from "../src/targets.ts";
 import type { ToolDefinition } from "../src/tool_format.ts";
-import { ensurePlayground, findPlaygroundPage, selectModel, NEWAPI_CDP } from "./newapi_page.ts";
+import { ensureBrowser, ensurePlayground, selectModel, NEWAPI_CDP } from "./newapi_page.ts";
 
 const run = promisify(execFile);
 const MODEL = process.env.NEWAPI_MODEL ?? "agnes/agnes-3.0-flash";
@@ -94,16 +94,36 @@ function sseParts(text: string): { content: string; toolCalls: Array<{ name: str
  * 老项目的真机测试同样是「一个浏览器干到底」。
  */
 async function reset(ctx: Ctx): Promise<void> {
-  const clear = ctx.page.locator('button[aria-label="清空聊天历史"]');
-  if ((await clear.count()) === 0) {
-    throw new Error("页面上找不到「清空聊天历史」按钮：拒绝 reload 页面（会触发 refresh 轮换），请确认游乐场处于可交互状态");
+  const answers = () => ctx.page.evaluate(() => document.querySelectorAll(".is-assistant").length);
+  if ((await answers()) === 0) {
+    await ctx.supervisor.reconcile();
+    return;
   }
-  await clear.last().click({ timeout: 15_000 });
-  await sleep(1200);
-  const left = await ctx.page.evaluate(() => document.querySelectorAll(".is-assistant").length);
-  if (left !== 0) throw new Error(`清空会话失败：仍剩 ${left} 条回答`);
-  await ctx.supervisor.reconcile();
+  // 「清空聊天历史」会弹 alertdialog 二次确认，必须点「清空」
+  const dialog = ctx.page.locator('[role="alertdialog"]');
+  const confirm = dialog.locator('button').filter({ hasText: /^清空$/ }).last();
+  if ((await dialog.count()) === 0) {
+    const clear = ctx.page.locator('button[aria-label="清空聊天历史"]').last();
+    if ((await clear.count()) === 0) {
+      throw new Error("找不到「清空聊天历史」按钮：拒绝 reload（会触发 refresh 轮换），请确认游乐场可交互");
+    }
+    if (await clear.isDisabled()) {
+      throw new Error("「清空聊天历史」按钮是 disabled：游乐场可能仍在生成中");
+    }
+    await clear.click({ timeout: 15_000 });
+    await dialog.waitFor({ state: "visible", timeout: 10_000 });
+  }
+  await confirm.click({ timeout: 10_000 });
+  for (let i = 0; i < 24; i += 1) {
+    if ((await answers()) === 0) {
+      await ctx.supervisor.reconcile();
+      return;
+    }
+    await sleep(500);
+  }
+  throw new Error(`清空会话失败：仍剩 ${await answers()} 条回答`);
 }
+
 
 const results: Array<{ name: string; ok: boolean; detail: string }> = [];
 
@@ -127,9 +147,9 @@ const platform = await loadPlatformConfigFile("platform.newapi.json");
 let server: OpenAiServer | null = null;
 let supervisor: TargetSupervisor | null = null;
 try {
-  // 连用户手工登录好的 Chrome，不新建浏览器、不登录
-  const browser = await chromium.connectOverCDP(NEWAPI_CDP);
-  const page = await findPlaygroundPage(browser.contexts()[0]!);
+  // 一个浏览器干到底：已在跑就接管，没跑就起一个持久 profile 并留着
+  const handle = await ensureBrowser();
+  const page = handle.page;
   await ensurePlayground(page);
   await selectModel(page, MODEL);
   supervisor = new TargetSupervisor({ cdpUrl, platforms: [platform], stateDir, pollIntervalMs: 60_000 });
@@ -308,7 +328,7 @@ try {
 } finally {
   await server?.close();
   await supervisor?.stop();
-  // 只断开 CDP，不关用户的 Chrome
+  // 浏览器留着（profile 里登录态继续复用），下次运行直接接管
   await rm(stateDir, { recursive: true, force: true });
 }
 
@@ -316,4 +336,5 @@ console.log("\n==== 汇总 ====");
 for (const item of results) console.log(`${item.ok ? "PASS" : "FAIL"}  ${item.name}${item.ok ? "" : `  → ${item.detail}`}`);
 const failed = results.filter((item) => !item.ok);
 console.log(`\n${results.length - failed.length}/${results.length} 通过`);
-if (failed.length > 0) process.exitCode = 1;
+// 显式退出：浏览器是 detached 起的，留着给下次复用；这里不等待任何句柄
+process.exit(failed.length > 0 ? 1 : 0);

@@ -9,9 +9,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { chromium } from "playwright";
+import type { Page } from "playwright";
 import { waitForCdp } from "../src/browser.ts";
-import { ensurePlayground, findPlaygroundPage, selectModel, NEWAPI_CDP } from "./newapi_page.ts";
+import { ensureBrowser, ensurePlayground, selectModel, NEWAPI_CDP } from "./newapi_page.ts";
 import { loadPlatformConfigFile } from "../src/config.ts";
 import { OpenAiServer } from "../src/server.ts";
 import { TargetSupervisor } from "../src/targets.ts";
@@ -44,10 +44,10 @@ const cdpUrl = NEWAPI_CDP;
 const platform = await loadPlatformConfigFile("platform.newapi.json");
 let supervisor: TargetSupervisor | null = null;
 let server: OpenAiServer | null = null;
-let page: import("playwright").Page | null = null;
+let page: Page | null = null;
 try {
-  const browser = await chromium.connectOverCDP(NEWAPI_CDP);
-  page = await findPlaygroundPage(browser.contexts()[0]!);
+  const handle = await ensureBrowser();
+  page = handle.page;
   await ensurePlayground(page);
   await selectModel(page, MODEL);
   console.log("PAGE:", page.url());
@@ -133,6 +133,8 @@ try {
 } finally {
   await server?.close();
   await supervisor?.stop();
-  // 只断开 CDP，不关用户的 Chrome
+  // 浏览器留着（profile 里登录态继续复用）
   await rm(stateDir, { recursive: true, force: true });
 }
+// 显式退出：浏览器是 detached 起的，留着给下次复用
+process.exit(0);
