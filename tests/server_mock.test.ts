@@ -91,10 +91,12 @@ test("server: 网页工具块 → assistant tool_calls 交给外部客户端，�
     assert.doesNotMatch(prompts[0]!.text, /\bpi\b/i);
     assert.doesNotMatch(prompts[0]!.text, /Bash：/);
     assert.doesNotMatch(prompts[0]!.text, /cat 或 sed/);
-    assert.match(prompts[1]!.text, /^现在把工具给你/);
-    assert.match(prompts[1]!.text, /Bash：/);
-    assert.match(prompts[1]!.text, /command（/);
+    assert.match(prompts[1]!.text, /^现在把工具给你。你只有一个工具 bash/);
+    assert.match(prompts[1]!.text, /command（必填/);
+    assert.match(prompts[1]!.text, /读写文件、改文件、搜索文件、跑命令都用 bash 来做/);
     assert.match(prompts[1]!.text, /调用工具只有一种写法/);
+    assert.match(prompts[1]!.text, /语言标记写成 bash/);
+    assert.doesNotMatch(prompts[1]!.text, /Read：|Write：|Edit：|read：|edit：|write：/);
     assert.doesNotMatch(prompts[1]!.text, /coding assistant/);
     assert.doesNotMatch(prompts[1]!.text, /工具 Bash|key=value|"command"/);
   } finally {

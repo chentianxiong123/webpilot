@@ -62,16 +62,37 @@ export function buildFirstRoundPrompt(userText: string): string {
   return `${userText}\n\n${buildIdentityPrompt()}`;
 }
 
-/** 第二轮：工具清单 + 强约束的调用格式。 */
+/**
+ * 硬编码的 bash-only 工具说明（写死，不走 schema 生成）。
+ * 理由：dsh 极简模式基本只有 bash 一个工具；bash 能读能写能改能查，网页模型对 bash 最熟，
+ * 一个参数 command 最不容易出错。read/edit/write/技能文件/MCP 都不单独暴露，靠 bash 自己搞定。
+ */
+export const BASH_TOOL_PROMPT = [
+  "现在把工具给你。你只有一个工具 bash：在当前工作目录执行 shell 命令，参数有 command（必填，要执行的命令）、timeout（可选，超时秒数）。",
+  "",
+  "读写文件、改文件、搜索文件、跑命令都用 bash 来做。",
+  "",
+  "调用工具只有一种写法，别的写法一律不算：直接输出 markdown 代码块，把三个反引号后面的语言标记写成 bash，代码块里面只放一行 JSON 参数对象，键是 command。不要把工具名写进 JSON 里，不要用 json 当语言标记，不要在代码块外面写解释。一次要用多个命令就写成一条命令（用 && 或 ; 连起来），同一条回复里只写一个 bash 代码块。",
+].join("\n");
+
+function hasBash(tools: ToolDefinition[] | undefined): boolean {
+  return (tools ?? []).some((tool) => typeof tool?.function?.name === "string" && tool.function.name.toLowerCase() === "bash");
+}
+
+/** 第二轮：工具说明 + 强约束的调用格式。 */
 export function buildToolsMessage(tools: ToolDefinition[] | undefined): string {
   const instruction = buildToolInstruction(tools);
   if (!instruction) return "";
   return `${instruction}\n\n现在开始处理上面的任务。`;
 }
 
-/** 第二轮的工具清单（极简 + 强约束格式）；无工具时返回空串。 */
+/**
+ * 第二轮的工具说明：有 bash 就用写死的 bash-only 说明；
+ * 客户端没给 bash 才退回按 schema 生成（保持可用，不静默失效）。
+ */
 export function buildToolInstruction(tools: ToolDefinition[] | undefined): string {
   if (!tools || tools.length === 0) return "";
+  if (hasBash(tools)) return BASH_TOOL_PROMPT;
   const named = tools.filter((tool) => typeof tool?.function?.name === "string" && tool.function.name.trim());
   if (named.length === 0) return "";
   return [
