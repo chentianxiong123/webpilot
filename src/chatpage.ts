@@ -475,7 +475,7 @@ export class PlaywrightChatPage {
           // 复制按钮全部丢掉，否则抓回来的“代码”是带行号的假代码。
           if (tag !== "CODE") {
             const block = codeBlockOf(el);
-            if (block) return "```" + block.lang + "\n" + block.text + "\n```";
+            if (block) return "```" + block.lang + "\n" + block.text + "\n```\n";
           }
           if (tag === "CODE") {
             const code = ((el as HTMLElement).innerText || el.textContent || "").trim();

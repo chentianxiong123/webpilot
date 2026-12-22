@@ -416,3 +416,22 @@ suite("chatpage: 编辑器型代码块（行号栏/语言标签/复制按钮）�
     site.codeMirror = false;
   }
 });
+
+suite("chatpage: 同一回复里多个编辑器代码块相邻时各自围栏不能被粘在一起", async () => {
+  site.codeMirror = true;
+  site.defaultReply = '```read\n{"path":"a.txt"}\n```\n```bash\n{"command":"ls"}\n```';
+  try {
+    const chat = new PlaywrightChatPage(page, platform());
+    await chat.waitReady();
+    await chat.send("批量调用");
+    const answer = await chat.waitAnswer("批量调用");
+    const { parseToolBlocks } = await import("../src/tool_format.ts");
+    const parsed = parseToolBlocks(answer, [
+      { type: "function", function: { name: "read" } },
+      { type: "function", function: { name: "bash" } },
+    ]);
+    assert.deepEqual(parsed.calls.map((c) => c.name), ["read", "bash"]);
+  } finally {
+    site.codeMirror = false;
+  }
+});

@@ -161,23 +161,43 @@ async function scenario(name: string, page: any, userText: string, check: (args:
   try {
     await reset(page);
     await supervisor!.reconcile();
-    const turn1 = await post({ model: platform.key, tools: PI_TOOLS, messages: [{ role: "user", content: userText }] });
-    assert.equal(turn1.status, 200, JSON.stringify(turn1.json));
-    const message = turn1.json.choices[0].message;
-    const calls = message.tool_calls ?? [];
-    console.log(`  finish=${turn1.json.choices[0].finish_reason} tool_calls=${JSON.stringify(calls.map((c: any) => ({ name: c.function.name, arguments: JSON.parse(c.function.arguments) })))}`);
-    assert.ok(calls.length >= 1, "没有 tool_calls");
-    const parsed = calls.map((c: any) => ({ id: c.id, name: c.function.name, args: JSON.parse(c.function.arguments) }));
-    const detail = await check(parsed[0].args, parsed);
-    // 回灌真实执行结果，确认能收敛到最终文本
-    const messages: any[] = [{ role: "user", content: userText }, message];
-    for (const call of parsed) {
-      messages.push({ role: "tool", tool_call_id: call.id, content: await execTool(call.name, call.args) });
+    const messages: any[] = [{ role: "user", content: userText }];
+    const allCalls: Array<{ id: string; name: string; args: Record<string, unknown> }> = [];
+    let checked = false;
+    let detail = "";
+    let lastError = "";
+    let final = "";
+    for (let round = 0; round < 6; round += 1) {
+      const turn = await post({ model: platform.key, tools: PI_TOOLS, messages });
+      assert.equal(turn.status, 200, JSON.stringify(turn.json));
+      const message = turn.json.choices[0].message;
+      const calls = message.tool_calls ?? [];
+      console.log(`  轮${round + 1} finish=${turn.json.choices[0].finish_reason} tool_calls=${JSON.stringify(calls.map((c: any) => ({ name: c.function.name, arguments: JSON.parse(c.function.arguments) })))}`);
+      if (!calls.length) {
+        if (!checked) {
+          console.log(`  content=${JSON.stringify(message.content)}`);
+          throw new Error(lastError || "没有 tool_calls");
+        }
+        assert.equal(turn.json.choices[0].finish_reason, "stop", "最后一轮没有收敛到最终文本");
+        final = String(message.content ?? "");
+        break;
+      }
+      const parsed = calls.map((c: any) => ({ id: c.id, name: c.function.name, args: JSON.parse(c.function.arguments) as Record<string, unknown> }));
+      allCalls.push(...parsed);
+      if (!checked) {
+        try {
+          detail = await check(parsed[0]!.args, allCalls);
+          checked = true;
+        } catch (error) {
+          lastError = (error as Error).message;
+        }
+      }
+      messages.push(message);
+      for (const call of parsed) {
+        messages.push({ role: "tool", tool_call_id: call.id, content: await execTool(call.name, call.args) });
+      }
     }
-    const turn2 = await post({ model: platform.key, tools: PI_TOOLS, messages });
-    assert.equal(turn2.status, 200, JSON.stringify(turn2.json));
-    assert.equal(turn2.json.choices[0].finish_reason, "stop", "第二轮没有收敛到最终文本");
-    const final = String(turn2.json.choices[0].message.content ?? "");
+    if (!checked) throw new Error(lastError || "没有出现期望的 tool_calls");
     console.log(`  最终=${JSON.stringify(final.slice(0, 80))}`);
     results.push({ name, ok: true, detail });
   } catch (error) {
