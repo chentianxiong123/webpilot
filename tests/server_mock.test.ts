@@ -82,13 +82,18 @@ test("server: 网页工具块 → assistant tool_calls 交给外部客户端，�
     assert.equal(call.type, "function");
     assert.equal(call.function.name, "Bash");
     assert.deepEqual(JSON.parse(call.function.arguments), { command: "echo hi", timeout: 5 });
-    assert.deepEqual(prompts, [{ platform: "mock", text: "执行命令" }]);
+    // 带 tools 的首轮会前置工具说明（网页模型不知道 OpenAI schema）
+    assert.equal(prompts.length, 1);
+    assert.match(prompts[0]!.text, /^可用工具：/);
+    assert.match(prompts[0]!.text, /工具调用格式：/);
+    assert.match(prompts[0]!.text, /工具 bash\ncommand=echo hello world/);
+    assert.match(prompts[0]!.text, /执行命令$/);
   } finally {
     await server.close();
   }
 });
 
-test("server: 单一 tool 结果直接作为网页输入", async () => {
+test("server: 单一 tool 结果按 1/1 头回灌网页", async () => {
   const { base, server, prompts } = await start({ answer: "最终回答" });
   try {
     const res = await fetch(`${base}/v1/chat/completions`, {
@@ -109,7 +114,7 @@ test("server: 单一 tool 结果直接作为网页输入", async () => {
     const body = await res.json() as any;
     assert.equal(body.choices[0].finish_reason, "stop");
     assert.equal(body.choices[0].message.content, "最终回答");
-    assert.deepEqual(prompts, [{ platform: "mock", text: "file.txt" }]);
+    assert.deepEqual(prompts, [{ platform: "mock", text: "[工具结果 1/1] (id=call_1)\nfile.txt" }]);
   } finally {
     await server.close();
   }

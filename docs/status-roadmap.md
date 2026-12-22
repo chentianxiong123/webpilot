@@ -184,6 +184,13 @@
   - 行内 `<code>` 保留为反引号
   - `parseToolBlocks` 忽略 markdown 代码围栏内部的 `工具 ...` 行，避免代码示例被误判成工具调用
   - 站点回答不稳定：同样的 prompt 有时返回纯文本、有时返回 inline code、有时返回 fenced code block
+- **已完成 New API 游乐场真机工具闭环**（`npm run smoke:newapi`，`scripts/smoke_newapi_tools.ts`）：
+  - 站点：本机 New API v1.0.0-rc.51 的 `/playground`，模型固定 `agnes/agnes-3.0-flash`
+  - 配置：`platform.newapi.json`（`textarea[name="message"]`、`button[type="submit"]`、`.is-assistant div[class*="is-user:dark"] > div.size-full.min-w-0.text-pretty`、`conversation_mode: "none"`、`done_selector: ".is-assistant time"`）
+  - 第 1 轮：`POST /v1/chat/completions` 带 `tools` → HTTP 200，`finish_reason: "tool_calls"`，`bash {"command":"uname -s"}`
+  - 外部执行 bash 得到 `Linux` → 第 2 轮带 `role=tool` 回灌 → HTTP 200，`finish_reason: "stop"`，最终文本「命令 `uname -s` 的执行结果为：Linux」
+  - 该站点无会话 URL，`conversation_mode: "none"`（`currentCid` 返回空、`resume` 明确抛 `SessionLostError`）
+  - 登录：`scripts/newapi_page.ts` 复用固定 profile（`/tmp/webpilot-newapi-profile`）；New API 登录有 429 限速，脚本遇 429 等待 60s 重试
 - 仍需真机验证工具型平台（商汤等）：
   - 登录态页面
   - 实际输入框/contenteditable
@@ -191,6 +198,15 @@
   - 回答区 DOM selector
   - 侧边栏标题续接
   - 真实 tool_calls 回灌闭环
+
+### 4.1.1 真机踩到的三个真实缺陷（已修）
+
+1. **网页模型不知道 OpenAI tools schema**：请求带 `tools` 时，网页侧只收到用户文本，模型不会自发输出工具块。
+   → 新增 `src/tool_prompt.ts`，首轮把工具清单 + `工具 名称` + `key=value` 格式说明前置到网页 prompt（`tool_choice: "none"` 不注入）。
+2. **单条 tool 结果裸回灌会被当成新用户消息**：实测 agnes-3.0-flash 收到裸 `Linux` 后重复发起同一个工具调用。
+   → 单条结果也统一成老项目格式 `[工具结果 1/1] (id=...)` + 内容，带 tools 时再追加一行「请继续」提示。
+3. **用户消息可见性判定太脆**：站点把输入按 markdown 渲染（`1. bash` 变成 `<ol>` 后 innerText 不带 `1.`），或折叠换行但保留 `1.`，两种形态都真实存在，直接字符串比对会永远不相等 → 整个请求超时。
+   → `promptVariants()`：同时尝试「仅折叠空白」与「再剥掉行首 markdown 标记」两种归一化，任一命中即视为已出现。
 
 ### 4.2 自动续接未接线
 

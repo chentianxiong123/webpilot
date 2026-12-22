@@ -14,7 +14,8 @@ import {
   type ChatCompletionRequest,
   type ChatMessage,
 } from "./openai.ts";
-import { buildOpenAiToolCall, parseToolBlocks } from "./tool_format.ts";
+import { buildOpenAiToolCall, parseToolBlocks, type ToolDefinition } from "./tool_format.ts";
+import { buildToolInstruction } from "./tool_prompt.ts";
 
 export interface ChatBackend {
   models(): string[];
@@ -32,20 +33,35 @@ export interface ServerOptions {
 
 const MAX_BODY = 1024 * 1024;
 
-/** 外部客户端回传的末尾 tool 消息：单工具直接内容，多工具按老项目格式合并。 */
-export function buildPagePrompt(messages: ChatMessage[]): string {
+const TOOL_RESULT_TAIL = "以上是工具执行结果。请继续：需要更多信息可继续调用工具，否则直接给出最终回答。";
+
+/**
+ * 外部客户端回传的末尾 tool 消息：统一按老项目 `[工具结果 i/n] (id=...)` 格式回灌。
+ * 首轮带 tools 时前置工具说明（网页模型不知道 OpenAI schema），tool_choice=none 不注入。
+ *
+ * 单条结果也带 `1/1` 头：真实站点（New API 游乐场 + agnes-3.0-flash）实测只发裸内容时，
+ * 模型认不出这是工具结果，会重复发起同一个工具调用。
+ */
+export function buildPagePrompt(
+  messages: ChatMessage[],
+  tools?: ToolDefinition[],
+  toolChoice?: ChatCompletionRequest["tool_choice"],
+): string {
   const toolMessages = lastToolMessages(messages);
   if (toolMessages.length > 0) {
     const results = toolMessages.map((message) => ({
       id: message.tool_call_id ?? "",
       content: typeof message.content === "string" ? message.content : contentToString(message.content),
     }));
-    if (results.length === 1) return results[0]!.content;
-    return results
+    const body = results
       .map((result, index) => `[工具结果 ${index + 1}/${results.length}] (id=${result.id})\n${result.content}`)
       .join("\n\n");
+    const hasTools = Array.isArray(tools) && tools.length > 0;
+    return hasTools ? `${body}\n\n${TOOL_RESULT_TAIL}` : body;
   }
-  return lastUserText(messages);
+  const userText = lastUserText(messages);
+  const instruction = toolChoice === "none" ? "" : buildToolInstruction(tools);
+  return instruction ? `${instruction}\n\n${userText}` : userText;
 }
 
 export class OpenAiServer {
@@ -101,7 +117,11 @@ export class OpenAiServer {
       if (!this.opts.backend.models().includes(platform)) {
         return json(res, 404, makeOpenAiError(`未知模型: ${platform}`));
       }
-      const pagePrompt = buildPagePrompt(body.messages as ChatMessage[]);
+      const pagePrompt = buildPagePrompt(
+        body.messages as ChatMessage[],
+        Array.isArray(body.tools) ? body.tools : undefined,
+        body.tool_choice,
+      );
       if (!pagePrompt) {
         const hasTools = lastToolMessages(body.messages as ChatMessage[]).length > 0;
         return json(res, 400, makeOpenAiError(hasTools ? "tool 消息内容为空" : "缺少 user 消息"));

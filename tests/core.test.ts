@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { normPromptText, promptVariants } from "../src/chatpage.ts";
 import { ToolError } from "../src/errors.ts";
 import {
   assistantToolCallsMessage,
@@ -131,4 +132,30 @@ test("tool_format: markdown 代码围栏里的 工具 行不得误判成工具�
   assert.equal(parsed.calls.length, 0);
   assert.match(parsed.text, /工具 Bash/);
   assert.match(parsed.text, /```bash/);
+});
+
+test("normPromptText: 网页 markdown 渲染后的用户消息仍能与原文比对", () => {
+  assert.equal(
+    normPromptText("可用工具：\n\n1. bash - 执行命令\n2. read - 读文件"),
+    normPromptText("可用工具：\n1. bash - 执行命令\n2. read - 读文件"),
+  );
+  // 渲染成 <ol><li> 后 innerText 不含 "1." 前缀
+  assert.equal(
+    normPromptText("可用工具：\n1. bash - 执行命令\n2. read - 读文件"),
+    normPromptText("可用工具：\n\nbash - 执行命令\nread - 读文件"),
+  );
+  assert.equal(normPromptText("## 标题\n- 项一\n> 引用"), normPromptText("标题\n项一\n引用"));
+});
+
+test("promptVariants: 站点折叠换行（保留 1.）与渲染成列表（丢掉 1.）都能匹配", () => {
+  const prompt = "可用工具：\n1. bash - 执行命令\n- 参数 key=value";
+  // 站点 A：white-space:normal，换行折叠成空格，但 "1." 仍在
+  const siteA = "可用工具： 1. bash - 执行命令 - 参数 key=value";
+  // 站点 B：markdown 渲染，<ol><li> 的序号不出现在 innerText 里
+  const siteB = "可用工具： bash - 执行命令 参数 key=value";
+  const keys = promptVariants(prompt);
+  const hit = (text: string) => promptVariants(text).some((r) => keys.some((k) => r.includes(k)));
+  assert.equal(hit(siteA), true);
+  assert.equal(hit(siteB), true);
+  assert.equal(hit("完全无关的文本"), false);
 });

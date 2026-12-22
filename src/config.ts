@@ -29,8 +29,8 @@ export interface ChatPlatformConfig {
   assistant_selector?: SelectorValue;
   user_selector?: SelectorValue;
   generating_selector?: SelectorValue;
-  /** 对话续接模式：url=地址栏 cid；title=侧边栏标题（商汤） */
-  conversation_mode?: "url" | "title";
+  /** 对话续接模式：url=地址栏 cid；title=侧边栏标题（商汤）；none=无会话标识（游乐场类） */
+  conversation_mode?: "url" | "title" | "none";
   conversation_id_pattern?: string;
   conversation_url_fmt?: string;
   sidebar_item_selector?: SelectorValue;
@@ -55,6 +55,11 @@ export interface ChatPlatformConfig {
   login_free?: boolean;
   /** 回答完成文本信号（如 Kimi「思考已完成」） */
   done_text?: string;
+  /**
+   * 回答完成 DOM 信号：该 selector 出现在最后一个回答元素之后（compareDocumentPosition），
+   * 视为回答结束。用于「生成中没有稳定态」的站点（如 New API 游乐场的「响应时间」）。
+   */
+  done_selector?: SelectorValue;
   /** 无 generating_selector 时的文本稳定轮数 */
   fallback_stable_rounds?: number;
   /** 回答最大长度，超过截断（老项目 answer_max_len） */

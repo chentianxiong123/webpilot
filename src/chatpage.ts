@@ -37,6 +37,30 @@ function norm(text: string): string {
   return (text ?? "").replace(/\s+/g, " ").trim();
 }
 
+/**
+ * 用户消息文本归一化：网页把输入按 markdown 渲染，`1. bash` 变成 <ol><li> 后 innerText
+ * 不再带 "1." 前缀，直接比对会永远不相等。这里两边都去掉行首 markdown 标记再折叠空白。
+ */
+/**
+ * 用户消息的两种可比形态：仅折叠空白（站点保留原文）与再去掉行首 markdown 标记
+ * （站点把输入当 markdown 渲染，`1. bash` 变成 <ol> 后 innerText 不再带 "1."）。
+ * 两个站点行为不一致，比对时两种形态都试。
+ */
+export function promptVariants(value: string): string[] {
+  const collapsed = (value || "").replace(/\s+/g, " ").trim();
+  const stripped = normPromptText(value);
+  return collapsed === stripped ? [collapsed] : [collapsed, stripped];
+}
+
+export function normPromptText(value: string): string {
+  return (value || "")
+    .split("\n")
+    .map((line) => line.replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, ""))
+    .join("\n")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -150,6 +174,7 @@ export class PlaywrightChatPage {
 
   async currentCid(): Promise<string> {
     const cfg = this.cfg();
+    if (cfg.conversation_mode === "none") return "";
     if (cfg.conversation_mode === "url") {
       const pattern = new RegExp(cfg.conversation_id_pattern!);
       const match = pattern.exec(this.page.url());
@@ -176,6 +201,9 @@ export class PlaywrightChatPage {
   async resume(cid: string): Promise<void> {
     if (!cid) throw new SessionLostError("续接 cid 为空，拒绝继续");
     const cfg = this.cfg();
+    if (cfg.conversation_mode === "none") {
+      throw new SessionLostError(`平台 ${this.config.key} 配置为 conversation_mode=none，不支持续接`);
+    }
     await this.waitReady();
 
     if (cfg.conversation_mode === "url") {
@@ -418,13 +446,43 @@ export class PlaywrightChatPage {
   private async promptVisible(prompt: string): Promise<boolean> {
     const selectors = selectorCandidates(this.config.user_selector);
     if (selectors.length === 0) return true;
-    return await this.page.evaluate(({ selectors, promptNorm }) => {
-      const norm = (value: string) => (value || "").replace(/\s+/g, " ").trim();
-      return selectors.some((sel) => Array.from(document.querySelectorAll(sel)).some((el) => {
-        const text = norm((el as HTMLElement).innerText || "");
-        return text === promptNorm || text.includes(promptNorm);
+    const texts = await this.page.evaluate((selectors) => {
+      const out: string[] = [];
+      for (const sel of selectors) {
+        for (const el of Array.from(document.querySelectorAll(sel))) out.push((el as HTMLElement).innerText || "");
+      }
+      return out;
+    }, selectors);
+    const promptKeys = promptVariants(prompt);
+    return texts.some((text) => {
+      const renderedKeys = promptVariants(text);
+      return renderedKeys.some((rendered) => promptKeys.some((key) => rendered === key || rendered.includes(key)));
+    });
+  }
+
+  /** 完成标记是否已出现在最后一个回答元素之后（DOM 锚定，不受历史行影响）。 */
+  private async doneMarker(): Promise<boolean> {
+    const done = selectorCandidates(this.config.done_selector);
+    if (done.length === 0) return true;
+    const answers = selectorCandidates(this.config.assistant_selector ?? this.config.message_selector);
+    if (answers.length === 0) return true;
+    return await this.page.evaluate(({ done, answers }) => {
+      const visible = (el: Element): boolean => {
+        const style = getComputedStyle(el);
+        return style.display !== "none" && style.visibility !== "hidden" && (el as HTMLElement).offsetParent !== null;
+      };
+      let lastAnswer: Element | null = null;
+      for (const selector of answers) {
+        const nodes = Array.from(document.querySelectorAll(selector)).filter(visible);
+        if (nodes.length > 0) lastAnswer = nodes[nodes.length - 1]!;
+      }
+      if (!lastAnswer) return false;
+      return done.some((selector) => Array.from(document.querySelectorAll(selector)).some((mark) => {
+        if (!visible(mark)) return false;
+        const position = lastAnswer!.compareDocumentPosition(mark);
+        return (position & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
       }));
-    }, { selectors, promptNorm: norm(prompt) });
+    }, { done, answers });
   }
 
   private async generating(): Promise<boolean> {
@@ -646,6 +704,18 @@ export class PlaywrightChatPage {
         : (texts.at(-1) !== this.baseline!.last ? texts.at(-1) ?? "" : "");
       const candidate = rawCandidate ? this.normalizeAnswer(rawCandidate, cfg.anchor_normalize) : "";
       const doneHit = Boolean(cfg.done_text) && candidate.includes(cfg.done_text);
+      const hasDoneSelector = selectorCandidates(cfg.done_selector).length > 0;
+
+      if (hasDoneSelector) {
+        // 有完成 DOM 信号：只看标记是否出现在最后一个回答之后，不看稳定轮数。
+        if (!candidate || !(await this.doneMarker())) {
+          stable = 0;
+          last = candidate;
+          await sleep(cfg.poll_ms);
+          continue;
+        }
+        return cfg.answer_max_len > 0 ? candidate.slice(0, cfg.answer_max_len) : candidate;
+      }
 
       if (!candidate || (!doneHit && (/^(思考中|正在思考|正在执行|生成中)/.test(candidate) || await this.generating()))) {
         stable = 0;

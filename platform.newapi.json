@@ -1,0 +1,22 @@
+{
+  "key": "newapi-qwen",
+  "url": "http://192.168.31.213:3000/playground",
+  "page_url_contains": "192.168.31.213:3000/playground",
+  "ready_selector": "textarea[name=\"message\"]",
+  "input_selector": "textarea[name=\"message\"]",
+  "send_selector": "button[type=\"submit\"]",
+  "message_selector": ".is-assistant div[class*=\"is-user:dark\"] > div.size-full.min-w-0.text-pretty, .is-user div[class*=\"is-user:dark\"] > div.size-full.min-w-0.text-pretty",
+  "assistant_selector": ".is-assistant div[class*=\"is-user:dark\"] > div.size-full.min-w-0.text-pretty",
+  "user_selector": ".is-user div[class*=\"is-user:dark\"] > div.size-full.min-w-0.text-pretty",
+  "conversation_mode": "none",
+  "login_free": true,
+  "stable_rounds": 3,
+  "fallback_stable_rounds": 6,
+  "poll_ms": 120,
+  "answer_timeout_ms": 180000,
+  "answer_max_len": 0,
+  "anchor_normalize": true,
+  "exclude_selectors": [],
+  "ready_timeout_ms": 30000,
+  "done_selector": ".is-assistant time"
+}
