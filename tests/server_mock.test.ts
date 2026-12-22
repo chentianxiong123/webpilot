@@ -86,19 +86,17 @@ test("server: 网页工具块 → assistant tool_calls 交给外部客户端，�
     // 第 2 轮自动发极简工具清单 + 强约束的 markdown 格式
     assert.equal(prompts.length, 2);
     assert.match(prompts[0]!.text, /^执行命令\n\n你是一个乐于助人的软件工程助手/);
-    assert.match(prompts[0]!.text, /这一轮还没有给你工具/);
+    assert.match(prompts[0]!.text, /这一轮还没有工具/);
     assert.match(prompts[0]!.text, /想清楚/);
     assert.doesNotMatch(prompts[0]!.text, /\bpi\b/i);
     assert.doesNotMatch(prompts[0]!.text, /Bash：/);
     assert.doesNotMatch(prompts[0]!.text, /cat 或 sed/);
-    assert.match(prompts[1]!.text, /^现在把工具给你。你只有一个工具 bash/);
-    assert.match(prompts[1]!.text, /command（必填/);
-    assert.match(prompts[1]!.text, /读写文件、改文件、搜索文件、跑命令都用 bash 来做/);
-    assert.match(prompts[1]!.text, /调用工具只有一种写法/);
-    assert.match(prompts[1]!.text, /语言标记写成 bash/);
-    assert.doesNotMatch(prompts[1]!.text, /Read：|Write：|Edit：|read：|edit：|write：/);
+    assert.match(prompts[1]!.text, /^现在把工具给你。/);
+    assert.match(prompts[1]!.text, /bash：在当前工作目录执行 shell 命令/);
+    assert.match(prompts[1]!.text, /语言标记写 bash/);
+    assert.doesNotMatch(prompts[1]!.text, /Read：|Write：|Edit：|Bash：/);
     assert.doesNotMatch(prompts[1]!.text, /coding assistant/);
-    assert.doesNotMatch(prompts[1]!.text, /工具 Bash|key=value|"command"/);
+    assert.doesNotMatch(prompts[1]!.text, /一律不算|工具 Bash|key=value/);
   } finally {
     await server.close();
   }
