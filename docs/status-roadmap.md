@@ -245,16 +245,14 @@
 - 没有多 tab 选择、路由、每 tab 独立会话能力。
 - 多平台配置支持，但同平台多 tab 尚不支持。
 
-### 4.4 回答等待的 DOM 开销
+### 4.4 回答等待的 DOM 开销（已部分优化）
 
-- `waitAnswer` 每次轮询都会执行 `assistantTexts()`：
-  - clone 回答节点
-  - 移除 exclude 节点
-  - 取 `innerText`
-  - normalize 整段文本
-- 回答越长，每轮成本越高。
-- 老项目 AIweb2mcp 使用页面内 MutationObserver + debounce；尚未移植。
-- 短回答/Mock 下没问题，真实长回答可感知。
+- `TargetSupervisor` reconcile 改为事件驱动：CDP `context.on("page")` + `page.on("close" / "framenavigated")`
+  立即触发（合并同一轮事件），默认不再 2s 轮询；`pollIntervalMs` 仅在显式配置时作为兜底。
+- `waitAnswer` 的等待从 Node 侧 `sleep(poll_ms)` 改成页面内 MutationObserver：DOM 一有变化立刻醒，
+  安静满 `poll_ms` 也醒（稳定性计数语义不变）；上传就绪等待同样改为 DOM 事件 + 超时。
+- 仍存在的开销：每次醒来仍调用 `assistantTexts()` 序列化整段回答文本（回答越长约贵）。
+  老项目那套「整段状态机放页面内、Node 只 await 一个 Promise」还没移植。
 
 ### 4.5 浏览器能力相比 AIweb2mcp 还缺
 

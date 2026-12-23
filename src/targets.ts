@@ -1,5 +1,5 @@
 /** 按平台发现现有 tab，attach/detach 并串行化同平台任务。绝不新开 tab。 */
-import type { Page } from "playwright";
+import type { BrowserContext, Page } from "playwright";
 import { CdpSession } from "./browser.ts";
 import { PlaywrightChatPage } from "./chatpage.ts";
 import type { ChatPlatformConfig } from "./config.ts";
@@ -52,6 +52,10 @@ export class TargetSupervisor {
   private limiter: PlatformRateLimiter;
   private timer: NodeJS.Timeout | null = null;
   private missing = new Set<string>();
+  private context: BrowserContext | null = null;
+  private pendingReconcile: NodeJS.Timeout | null = null;
+  private pageListeners = new WeakSet<Page>();
+  private readonly onContextPage = (): void => { this.scheduleReconcile(); };
 
   constructor(opts: TargetSupervisorOptions) {
     if (opts.platforms.length === 0) throw new BrowserError("至少需要一个平台配置");
@@ -62,23 +66,55 @@ export class TargetSupervisor {
   async start(): Promise<void> {
     this.cdp = new CdpSession(this.opts.cdpUrl);
     await this.cdp.connect();
+    this.context = this.cdp.getContext();
+    // 事件驱动：新 tab / tab 切换 URL 都会立刻 reconcile，不再靠固定轮询
+    this.context.on("page", this.onContextPage);
+    this.attachPageListeners(this.context.pages());
     await this.reconcile();
-    const interval = this.opts.pollIntervalMs ?? 2_000;
-    this.timer = setInterval(() => { void this.reconcile().catch(() => undefined); }, interval);
-    this.timer.unref?.();
+    // pollIntervalMs 只在显式配置时作为兜底轮询；默认 0 = 纯事件驱动
+    const interval = this.opts.pollIntervalMs ?? 0;
+    if (interval > 0) {
+      this.timer = setInterval(() => { this.scheduleReconcile(); }, interval);
+      this.timer.unref?.();
+    }
   }
 
   async stop(): Promise<void> {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    if (this.pendingReconcile) clearTimeout(this.pendingReconcile);
+    this.pendingReconcile = null;
+    this.context?.off("page", this.onContextPage);
+    this.context = null;
     this.targets.clear();
     this.cdp?.disconnect();
     this.cdp = null;
   }
 
+  /** 给每个 tab 挂 close / framenavigated 监听：关 tab、URL 跳转都会触发 reconcile。 */
+  private attachPageListeners(pages: Page[]): void {
+    for (const page of pages) {
+      if (this.pageListeners.has(page)) continue;
+      this.pageListeners.add(page);
+      page.on("close", () => this.scheduleReconcile());
+      page.on("framenavigated", () => this.scheduleReconcile());
+    }
+  }
+
+  /** 合并同一轮事件（一次操作可能连续触发多个事件），只排一次 reconcile。 */
+  private scheduleReconcile(): void {
+    if (this.pendingReconcile) return;
+    this.pendingReconcile = setTimeout(() => {
+      this.pendingReconcile = null;
+      void this.reconcile().catch(() => undefined);
+    }, 0);
+    this.pendingReconcile.unref?.();
+  }
+
   async reconcile(): Promise<void> {
     if (!this.cdp) throw new BrowserError("尚未启动 CDP");
     const pages = this.cdp.pages();
+    this.attachPageListeners(pages);
     const next = new Map<string, TargetRuntime>();
 
     for (const platform of this.opts.platforms) {

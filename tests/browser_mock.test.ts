@@ -310,45 +310,58 @@ suite("browser: 网页 URL 跳转后 reconcile 不重建运行时、不丢 busy"
   }
 });
 
-suite("browser: tab 关闭后 reconcile 记缺 tab，重新打开后恢复并带回续接状态", async () => {
+suite("browser: 事件驱动 reconcile：开/关 tab 自动发现与丢弃，无需轮询", async () => {
   const dir = await mkdtemp(join(tmpdir(), "webpilot-sup-close-"));
   const slotUrl = `${base}/?slot=reconcile`;
-  const extra = await cdp!.getContext().newPage();
-  await extra.goto(slotUrl, { waitUntil: "domcontentloaded" });
   await new SessionStateStore(dir, "mock").save({ cid: "abc12345", url: `${base}/chat/abc12345`, calls: 7 });
   const supervisor = new TargetSupervisor({
     cdpUrl,
     platforms: [platform({ page_url_contains: "?slot=reconcile" })],
     stateDir: dir,
-    pollIntervalMs: 60_000,
   });
+  const waitFor = async (predicate: () => boolean, ms = 2_000): Promise<boolean> => {
+    const deadline = Date.now() + ms;
+    while (Date.now() < deadline) {
+      if (predicate()) return true;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    return predicate();
+  };
+  let extra: Page | null = null;
   try {
     await supervisor.start();
-    assert.equal(supervisor.status().length, 1);
-    assert.equal(supervisor.status()[0]!.cid, "abc12345");
-    assert.equal(supervisor.status()[0]!.calls, 7);
-
-    await extra.close();
-    for (let i = 0; i < 40; i += 1) {
-      await supervisor.reconcile();
-      if (supervisor.status().length === 0) break;
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
     assert.equal(supervisor.status().length, 0);
     assert.deepEqual(supervisor.missingTargets(), ["mock"]);
-    await assert.rejects(() => supervisor.chat("mock", "x"), BrowserError);
 
+    // 新开 tab → context 的 page 事件触发 reconcile（不手工调）
+    extra = await cdp!.getContext().newPage();
+    await extra.goto(slotUrl, { waitUntil: "domcontentloaded" });
+    assert.ok(await waitFor(() => supervisor.status().length === 1), "新开 tab 未被自动发现");
+    assert.equal(supervisor.status()[0]!.cid, "abc12345");
+    assert.equal(supervisor.status()[0]!.calls, 7);
+    assert.deepEqual(supervisor.missingTargets(), []);
+
+    // 关 tab → close 事件触发 reconcile，记缺 tab，不新开
+    const countBefore = cdp!.pages().length;
+    await extra.close();
+    extra = null;
+    assert.ok(await waitFor(() => supervisor.status().length === 0), "关 tab 后运行时未移除");
+    assert.deepEqual(supervisor.missingTargets(), ["mock"]);
+    await assert.rejects(() => supervisor.chat("mock", "x"), BrowserError);
+    assert.equal(cdp!.pages().length, countBefore - 1);
+
+    // 再开一个 tab → 自动恢复，续接状态仍在
     const reopened = await cdp!.getContext().newPage();
     await reopened.goto(slotUrl, { waitUntil: "domcontentloaded" });
     try {
-      await supervisor.reconcile();
-      assert.equal(supervisor.status().length, 1);
+      assert.ok(await waitFor(() => supervisor.status().length === 1), "重开 tab 未被自动发现");
       assert.equal(supervisor.status()[0]!.cid, "abc12345");
       assert.deepEqual(supervisor.missingTargets(), []);
     } finally {
       await reopened.close();
     }
   } finally {
+    if (extra && !extra.isClosed()) await extra.close();
     await supervisor.stop();
     await rm(dir, { recursive: true, force: true });
   }

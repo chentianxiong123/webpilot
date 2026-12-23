@@ -399,6 +399,35 @@ export class PlaywrightChatPage {
     }, selectors);
   }
 
+  /**
+   * 事件驱动的等待：DOM 有变化立刻醒，安静到超时也醒。
+   * MutationObserver 在页面里只装一次（waiter 集合），不再从 Node 每 80ms 轮询整段文本。
+   */
+  private async waitForDomEvent(waitMs: number): Promise<void> {
+    await this.page.evaluate((ms) => {
+      const w = window as unknown as { __wpDom?: { waiters: Set<() => void> } };
+      if (!w.__wpDom) {
+        const waiters = new Set<() => void>();
+        const observer = new MutationObserver(() => {
+          for (const fn of [...waiters]) fn();
+        });
+        observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true });
+        w.__wpDom = { waiters };
+      }
+      const waiters = w.__wpDom.waiters;
+      return new Promise<void>((resolve) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const finish = (): void => {
+          if (timer !== undefined) clearTimeout(timer);
+          waiters.delete(finish);
+          resolve();
+        };
+        timer = setTimeout(finish, ms);
+        waiters.add(finish);
+      });
+    }, waitMs);
+  }
+
   private normalizeAnswer(text: string, anchorNormalize: boolean): string {
     // 只去首尾空白。工具块是 JSON / 代码：行内缩进、() 都是内容，折叠空白会把 \n 后的
     // 4 空格缩进压成 1 个，删空括号会把 heart.render() 变成 heart.render，模型照错代码跑。
@@ -710,7 +739,7 @@ export class PlaywrightChatPage {
       const busy = fresh.some((text) => cfg.upload_busy_markers.some((marker) => text.includes(marker)));
       const named = stems.every((stemValue) => fresh.some((text) => text.includes(stemValue)));
       if ((named && !busy) || (fresh.length >= names.length && !busy)) return;
-      await sleep(500);
+      await this.waitForDomEvent(500);
     }
     throw new UploadError(
       `平台 ${this.config.key} 文件 ${JSON.stringify(names)} 未进入可发送状态（等待超时；最后新卡文本：${JSON.stringify(lastFresh)}）`,
@@ -751,7 +780,7 @@ export class PlaywrightChatPage {
     while (Date.now() < deadline) {
       await this.assertNoCaptcha();
       if (!(await this.promptVisible(prompt))) {
-        await sleep(cfg.poll_ms);
+        await this.waitForDomEvent(cfg.poll_ms);
         continue;
       }
 
@@ -769,7 +798,7 @@ export class PlaywrightChatPage {
         if (!candidate || !(await this.doneMarker())) {
           stable = 0;
           last = candidate;
-          await sleep(cfg.poll_ms);
+          await this.waitForDomEvent(cfg.poll_ms);
           continue;
         }
         return cfg.answer_max_len > 0 ? candidate.slice(0, cfg.answer_max_len) : candidate;
@@ -778,7 +807,7 @@ export class PlaywrightChatPage {
       if (!candidate || (!doneHit && (/^(思考中|正在思考|正在执行|生成中)/.test(candidate) || await this.generating()))) {
         stable = 0;
         last = candidate;
-        await sleep(cfg.poll_ms);
+        await this.waitForDomEvent(cfg.poll_ms);
         continue;
       }
       if (doneHit) return cfg.answer_max_len > 0 ? candidate.slice(0, cfg.answer_max_len) : candidate;
@@ -792,7 +821,7 @@ export class PlaywrightChatPage {
       if (stable >= needStable) {
         return cfg.answer_max_len > 0 ? candidate.slice(0, cfg.answer_max_len) : candidate;
       }
-      await sleep(cfg.poll_ms);
+      await this.waitForDomEvent(cfg.poll_ms);
     }
     throw new WebPilotError("TIMEOUT", `等待回答超时（${timeout}ms，平台 ${this.config.key}）`);
   }
