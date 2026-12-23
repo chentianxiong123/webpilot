@@ -65,17 +65,18 @@ test("usage: 账本累计总账与按平台分项", async () => {
   try {
     const ledger = new UsageLedger(dir);
     await ledger.record("mock", { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 });
-    await ledger.record("mock", { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 });
+    await ledger.record("mock", { prompt_tokens: 11, completion_tokens: 1, total_tokens: 12, cached_tokens: 10 });
     await ledger.record("other", { prompt_tokens: 4, completion_tokens: 0, total_tokens: 4 });
     const data = await ledger.read();
     assert.equal(data.message_count, 6);
-    assert.equal(data.tokens_in, 7);
+    assert.equal(data.tokens_in, 17);
     assert.equal(data.tokens_out, 4);
-    assert.deepEqual(data.by_platform.mock, { message_count: 4, tokens_in: 3, tokens_out: 4 });
-    assert.deepEqual(data.by_platform.other, { message_count: 2, tokens_in: 4, tokens_out: 0 });
+    assert.equal(data.tokens_cached, 10);
+    assert.deepEqual(data.by_platform.mock, { message_count: 4, tokens_in: 13, tokens_out: 4, tokens_cached: 10 });
+    assert.deepEqual(data.by_platform.other, { message_count: 2, tokens_in: 4, tokens_out: 0, tokens_cached: 0 });
     // 落盘可读回
     const onDisk = JSON.parse(await readFile(join(dir, "usage.json"), "utf8"));
-    assert.equal(onDisk.tokens_in, 7);
+    assert.equal(onDisk.tokens_in, 17);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -247,5 +248,55 @@ test("渐进式暴露：工具结果回灌永远只发结果，不带设定", as
     assert.ok(!prompts[0]!.text.includes("给你工具"));
   } finally {
     await server.close();
+  }
+});
+
+test("usage: 缓存前缀计入 prompt（网页模型每轮重读整段对话）", () => {
+  const usage = estimateUsage("新的一句话", "回答", 12376);
+  assert.equal(usage.cached_tokens, 12376);
+  assert.equal(usage.prompt_tokens, 12376 + estimateTokens("新的一句话"));
+  assert.equal(usage.total_tokens, usage.prompt_tokens + usage.completion_tokens);
+  // 没有前缀时不该冒出一个假的 cached_tokens 字段
+  assert.equal("cached_tokens" in estimateUsage("你好", "好"), false);
+});
+
+test("usage: 响应里带 prompt_tokens_details.cached_tokens（New API 的「缓存↓」）", async () => {
+  const prompts: string[] = [];
+  const server = new OpenAiServer({
+    backend: {
+      models: () => ["mock"],
+      ask: async (_platform, text) => {
+        prompts.push(text);
+        return { answer: "好的", cachedTokens: 500 };
+      },
+      setupState: async () => ({ identity: true, tools: true }),
+    },
+    port: 0,
+  });
+  const base = await server.listen();
+  try {
+    const res = await post(base, { model: "mock", messages: [{ role: "user", content: "hi" }] });
+    const body = await res.json() as any;
+    assert.equal(body.usage.prompt_tokens_details.cached_tokens, 500);
+    assert.equal(body.usage.prompt_tokens, 500 + estimateTokens(prompts[0]!));
+  } finally {
+    await server.close();
+  }
+});
+
+test("usage: 老账本没有 tokens_cached 字段也能读（补 0，不崩）", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "webpilot-usage-old-"));
+  try {
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "usage.json"), JSON.stringify({
+      message_count: 4, tokens_in: 10, tokens_out: 6,
+      by_platform: { mock: { message_count: 4, tokens_in: 10, tokens_out: 6 } },
+    }));
+    const data = await new UsageLedger(dir).read();
+    assert.equal(data.tokens_cached, 0);
+    assert.equal(data.by_platform.mock!.tokens_cached, 0);
+    assert.equal(data.by_platform.mock!.tokens_in, 10);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });

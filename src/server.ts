@@ -22,7 +22,7 @@ import { estimateUsage, type UsageLedger } from "./usage.ts";
 export interface ChatBackend {
   models(): string[];
   /** 发送文本到网页，返回原始回答；工具不在这里执行。 */
-  ask(platform: string, text: string): Promise<{ answer: string; cid?: string; url?: string }>;
+  ask(platform: string, text: string): Promise<{ answer: string; cid?: string; url?: string; cachedTokens?: number }>;
   /**
    * 这一页对话里已经发过哪些“设定”（自我介绍 / 工具说明）。
    * 给了就按它决定这轮要不要重发；不给（测试里的假后端）就当都没发过。
@@ -210,9 +210,16 @@ export class OpenAiServer {
         ? assistantToolCallsMessage(toolCalls, parsed.text || null)
         : { role: "assistant", content: parsed.text || null };
       log(`← ${platform} ${Date.now() - startedAt}ms 回答=${result.answer.length}字 工具调用=${toolCalls.length}`);
-      const usage = estimateUsage(sent.join("\n\n"), result.answer);
+      const usage = estimateUsage(sent.join("\n\n"), result.answer, result.cachedTokens ?? 0);
       await this.opts.usage?.record(platform, usage);
-      const response = makeChatCompletion(platform, message, undefined, this.opts.usageInResponse === false ? undefined : usage);
+      const cached = usage.cached_tokens ?? 0;
+      const wireUsage = {
+        prompt_tokens: usage.prompt_tokens,
+        completion_tokens: usage.completion_tokens,
+        total_tokens: usage.total_tokens,
+        ...(cached > 0 ? { prompt_tokens_details: { cached_tokens: cached } } : {}),
+      };
+      const response = makeChatCompletion(platform, message, undefined, this.opts.usageInResponse === false ? undefined : wireUsage);
       if (body.stream) {
         res.writeHead(200, {
           "content-type": "text/event-stream; charset=utf-8",

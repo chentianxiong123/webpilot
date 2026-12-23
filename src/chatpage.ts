@@ -19,6 +19,7 @@ import {
 } from "./config.ts";
 import { KeyedMutex } from "./locks.ts";
 import { log } from "./log.ts";
+import { estimateTokens } from "./usage.ts";
 import { IDENTITY_MARKER, TOOLS_MARKER } from "./tool_prompt.ts";
 
 interface AnswerBaseline {
@@ -395,6 +396,23 @@ export class PlaywrightChatPage {
    * 网页会话本身就是上下文，自我介绍和工具说明只该在这个会话里出现一次；
    * 每轮都重发等于每轮都在跟模型强调规则（真机实测会被用户骂）。
    */
+  /**
+   * 这一页对话现在有多少 token（用户行 + 回答行全部）。
+   * 网页模型每轮都要把整段对话重读一遍，所以这就是下一轮的「缓存前缀」。
+   */
+  async conversationTokens(): Promise<number> {
+    const userSelectors = selectorCandidates(this.config.user_selector);
+    const answerSelectors = selectorCandidates(this.config.assistant_selector ?? this.config.message_selector);
+    const texts = await this.page.evaluate(({ userSelectors, answerSelectors }) => {
+      const out: string[] = [];
+      for (const sel of [...userSelectors, ...answerSelectors]) {
+        for (const el of Array.from(document.querySelectorAll(sel))) out.push((el as HTMLElement).innerText || "");
+      }
+      return out;
+    }, { userSelectors, answerSelectors });
+    return estimateTokens(texts.join("\n"));
+  }
+
   async setupState(): Promise<{ identity: boolean; tools: boolean }> {
     const selectors = selectorCandidates(this.config.user_selector);
     if (selectors.length === 0) return { identity: false, tools: false };

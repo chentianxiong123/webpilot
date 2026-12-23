@@ -12,6 +12,8 @@ export interface ChatResult {
   answer: string;
   cid: string;
   url: string;
+  /** 发送之前网页里已有的上下文 token 数（这一轮的缓存前缀）。 */
+  cachedTokens?: number;
 }
 
 export interface TargetRuntime {
@@ -227,6 +229,8 @@ export class TargetSupervisor {
       try {
         await target.chat.waitReady();
         await target.chat.ensureLoggedIn();
+        // 发之前先量一下网页里已经有多少上下文：网页模型每轮都要重读，等于缓存前缀。
+        const cachedTokens = await target.chat.conversationTokens().catch(() => 0);
         await target.chat.send(text);
         const answer = await target.chat.waitAnswer(text);
         const cid = await target.chat.currentCid().catch(() => "");
@@ -242,7 +246,7 @@ export class TargetSupervisor {
           target.calls = record.calls;
         }
         await this.limiter.recordSuccess(platformKey);
-        return { answer, cid, url };
+        return { answer, cid, url, cachedTokens };
       } catch (error) {
         target.last_error = error instanceof Error ? error.message : String(error);
         await this.limiter.recordFailure(platformKey, this.opts.rateLimit);

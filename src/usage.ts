@@ -16,6 +16,8 @@ export interface Usage {
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
+  /** 其中属于「网页里早就在的上下文」的部分：网页模型每轮都要重读，按缓存算。 */
+  cached_tokens?: number;
 }
 
 export function estimateTokens(text: string): number {
@@ -29,21 +31,32 @@ export function estimateTokens(text: string): number {
   return Math.max(1, Math.trunc(cn / CN_CHARS_PER_TOKEN + other / EN_CHARS_PER_TOKEN));
 }
 
-/** prompt 是这一轮真正发给网页的全部文本，completion 是网页回答原文（含工具块）。 */
-export function estimateUsage(prompt: string, completion: string): Usage {
-  const promptTokens = estimateTokens(prompt);
+/**
+ * prompt 是这一轮真正发给网页的全部文本，completion 是网页回答原文（含工具块）。
+ *
+ * `cachedTokens` 是发送之前网页里已经存在的上下文长度（= 缓存前缀）。
+ * 网页模型每轮都要把整段对话重读一遍，所以 prompt 应该是「缓存前缀 + 这轮新发的」，
+ * 只数新发的会少算几百倍（真机实测：网页对话已经 12k token，而单条新消息只有十几 token）。
+ */
+export function estimateUsage(prompt: string, completion: string, cachedTokens = 0): Usage {
+  const fresh = estimateTokens(prompt);
+  const promptTokens = cachedTokens + fresh;
   const completionTokens = estimateTokens(completion);
   return {
     prompt_tokens: promptTokens,
     completion_tokens: completionTokens,
     total_tokens: promptTokens + completionTokens,
+    ...(cachedTokens > 0 ? { cached_tokens: cachedTokens } : {}),
   };
 }
 
 export interface UsageTotals {
   message_count: number;
+  /** 计费的输入（含缓存前缀重读）。 */
   tokens_in: number;
   tokens_out: number;
+  /** tokens_in 里属于缓存前缀的部分（老账本没有这个字段，读的时候补 0）。 */
+  tokens_cached: number;
 }
 
 export interface UsageLedgerFile extends UsageTotals {
@@ -51,7 +64,7 @@ export interface UsageLedgerFile extends UsageTotals {
 }
 
 function emptyTotals(): UsageTotals {
-  return { message_count: 0, tokens_in: 0, tokens_out: 0 };
+  return { message_count: 0, tokens_in: 0, tokens_out: 0, tokens_cached: 0 };
 }
 
 function emptyFile(): UsageLedgerFile {
@@ -76,7 +89,10 @@ export class UsageLedger {
   private async load(): Promise<UsageLedgerFile> {
     try {
       const parsed = JSON.parse(await readFile(this.file, "utf8")) as Partial<UsageLedgerFile>;
-      return { ...emptyFile(), ...parsed, by_platform: parsed.by_platform ?? {} };
+      const fixed = (totals: Partial<UsageTotals> | undefined): UsageTotals => ({ ...emptyTotals(), ...totals });
+      const byPlatform: Record<string, UsageTotals> = {};
+      for (const [key, totals] of Object.entries(parsed.by_platform ?? {})) byPlatform[key] = fixed(totals);
+      return { ...emptyTotals(), ...parsed, tokens_cached: parsed.tokens_cached ?? 0, by_platform: byPlatform };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return emptyFile();
       throw error;
@@ -91,10 +107,12 @@ export class UsageLedger {
         data.message_count += 2;
         data.tokens_in += usage.prompt_tokens;
         data.tokens_out += usage.completion_tokens;
+        data.tokens_cached += usage.cached_tokens ?? 0;
         const per = data.by_platform[platform] ?? emptyTotals();
         per.message_count += 2;
         per.tokens_in += usage.prompt_tokens;
         per.tokens_out += usage.completion_tokens;
+        per.tokens_cached += usage.cached_tokens ?? 0;
         data.by_platform[platform] = per;
         await atomicWriteFile(this.file, JSON.stringify(data, null, 2));
       });

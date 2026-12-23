@@ -38,7 +38,13 @@ export interface ChatCompletionResponse {
   created: number;
   model: string;
   choices: ChatCompletionChoice[];
-  usage: { prompt_tokens: number; completion_tokens: number; total_tokens: number };
+  usage: {
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+    /** OpenAI 兼容字段：缓存命中的 prompt 部分（New API 的「缓存↓」就是它）。 */
+    prompt_tokens_details?: { cached_tokens: number };
+  };
 }
 
 export function assistantToolCallsMessage(toolCalls: OpenAiToolCall[], content: string | null = null): ChatMessage {
