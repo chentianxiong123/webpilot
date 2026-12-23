@@ -3,6 +3,7 @@ import type { BrowserContext, Page } from "playwright";
 import { CdpSession } from "./browser.ts";
 import { PlaywrightChatPage } from "./chatpage.ts";
 import type { ChatPlatformConfig } from "./config.ts";
+import { estimateTokens } from "./usage.ts";
 import { BrowserError } from "./errors.ts";
 import { KeyedMutex } from "./locks.ts";
 import { PlatformRateLimiter } from "./rate_limits.ts";
@@ -229,22 +230,27 @@ export class TargetSupervisor {
       try {
         await target.chat.waitReady();
         await target.chat.ensureLoggedIn();
-        // 发之前先量一下网页里已经有多少上下文：网页模型每轮都要重读，等于缓存前缀。
-        const cachedTokens = await target.chat.conversationTokens().catch(() => 0);
+        // 缓存前缀 = 网页里已经存在的上下文。两个来源取大的那个：
+        //  - DOM 量出来的只是**下限**（站点会卸载旧气泡、折叠代码块、虚拟列表、思考区不渲染）；
+        //  - 我们自己累计的（上一轮前缀 + 发出去的文本 + 回答）是已知发送量的下界，比 DOM 稳。
+        // 只有页面真的被清空（DOM 里一条消息都没有）才把缓存归零；
+        // 只是被裁剪/折叠时用累计值兜底——宁可多算，也不要把重读的上下文漏掉。
+        const previous = await target.state.load();
+        const domTokens = await target.chat.conversationTokens().catch(() => 0);
+        const carried = previous?.context_tokens ?? 0;
+        const cachedTokens = domTokens === 0 ? 0 : Math.max(domTokens, carried);
         await target.chat.send(text);
         const answer = await target.chat.waitAnswer(text);
         const cid = await target.chat.currentCid().catch(() => "");
         const url = target.page.url();
         target.cid = cid;
-        if (cid) {
-          const previous = await target.state.load();
-          const record = await target.state.save({
-            cid,
-            url,
-            calls: (previous?.calls ?? 0) + 1,
-          });
-          target.calls = record.calls;
-        }
+        const record = await target.state.save({
+          cid,
+          url,
+          calls: (previous?.calls ?? 0) + 1,
+          context_tokens: cachedTokens + estimateTokens(text) + estimateTokens(answer),
+        });
+        target.calls = record.calls;
         await this.limiter.recordSuccess(platformKey);
         return { answer, cid, url, cachedTokens };
       } catch (error) {

@@ -8,6 +8,8 @@ export interface SessionRecord {
   cid: string;
   url: string;
   calls: number;
+  /** 这一页对话累计的上下文 token（我们自己发出去的内容 + 回答，DOM 被裁剪时的兜底）。 */
+  context_tokens?: number;
   updated_at: string;
 }
 
@@ -33,7 +35,8 @@ export class SessionStateStore {
   }
 
   async save(record: Omit<SessionRecord, "platform" | "updated_at">): Promise<SessionRecord> {
-    if (!record.cid) throw new Error("续接状态 cid 为空，拒绝保存");
+    // cid 允许为空：有些平台（New API 游乐场）URL 里没有会话 id，但累计上下文仍然要落盘。
+    if (!record.cid && record.context_tokens === undefined) throw new Error("续接状态既没有 cid 也没有上下文计数，拒绝保存");
     const full: SessionRecord = {
       ...record,
       platform: this.platform,

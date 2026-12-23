@@ -199,7 +199,12 @@ suite("browser: 续接状态按平台独立持久化", async () => {
     assert.equal((await store.load())?.cid, "c00000001");
     const other = new SessionStateStore(dir, "other");
     assert.equal(await other.load(), null);
-    await assert.rejects(() => store.save({ cid: "", url: "", calls: 0 }), /cid 为空/);
+    // 没有 cid 也没有上下文计数 = 什么都没记，拒绝
+    await assert.rejects(() => store.save({ cid: "", url: "", calls: 0 }), /既没有 cid/);
+    // 没 cid 但有上下文计数（New API 游乐场这种）要能存
+    const noCid = await store.save({ cid: "", url: `${base}/`, calls: 1, context_tokens: 1234 });
+    assert.equal(noCid.cid, "");
+    assert.equal((await store.load())?.context_tokens, 1234);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -625,5 +630,46 @@ suite("chatpage: 答案抓取不再折叠空白/删除空括号（工具调用�
     assert.ok(String(parsed.calls[0]!.arguments.command).includes("\n    def f(): print(f())"), `缩进或括号被改: ${answer}`);
   } finally {
     site.codeMirror = false;
+  }
+});
+
+suite("browser: 缓存前缀——DOM 只是下限，累计值兜住被销毁的气泡", async () => {
+  site.replies.length = 0;
+  site.defaultReply = "收到";
+  site.delayMs = 0;
+  const dir = await mkdtemp(join(tmpdir(), "webpilot-cache-"));
+  const supervisor = new TargetSupervisor({ cdpUrl, platforms: [platform()], stateDir: dir, pollIntervalMs: 60_000 });
+  try {
+    await supervisor.start();
+    const page = supervisor.pages()[0]!;
+    await page.evaluate(() => {
+      const box = document.getElementById("messages");
+      if (box) box.innerHTML = "";
+    });
+    const first = await supervisor.chat("mock", "第一句话");
+    assert.equal(first.cachedTokens, 0, "空页面前缀应为 0");
+    const second = await supervisor.chat("mock", "第二句话");
+    assert.ok((second.cachedTokens ?? 0) > 0, "第二轮的缓存前缀应包含上一轮内容");
+    const carried = (await new SessionStateStore(dir, "mock").load())?.context_tokens ?? 0;
+    assert.ok(carried > (second.cachedTokens ?? 0), "累计值应包含本轮新增");
+
+    // 模拟站点把历史气泡卸载掉（DOM 只剩一条）：前缀不能倒退，要用累计值兜底
+    await page.evaluate(() => {
+      const nodes = Array.from(document.querySelectorAll(".user-msg, .ai-msg"));
+      for (const node of nodes.slice(0, nodes.length - 1)) node.remove();
+    });
+    const third = await supervisor.chat("mock", "第三句话");
+    assert.ok((third.cachedTokens ?? 0) >= (second.cachedTokens ?? 0), `DOM 被裁剪时前缀不该倒退：${third.cachedTokens} < ${second.cachedTokens}`);
+
+    // 页面真的被清空（DOM 里一条消息都没有）→ 缓存归零
+    await page.evaluate(() => {
+      const box = document.getElementById("messages");
+      if (box) box.innerHTML = "";
+    });
+    const fourth = await supervisor.chat("mock", "第四句话");
+    assert.equal(fourth.cachedTokens, 0, "页面清空后缓存应归零");
+  } finally {
+    await supervisor.stop();
+    await rm(dir, { recursive: true, force: true });
   }
 });
