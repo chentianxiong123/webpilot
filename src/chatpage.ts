@@ -573,8 +573,15 @@ export class PlaywrightChatPage {
           if (isLabel) continue;
           if (value.length > 0) return null;
         }
+        // CodeMirror 会**虚拟化**：只把视口附近的行渲染进 DOM（真机实测 13.8k 字符的代码
+        // 只渲染出 2.9k）。所以代码正文要从编辑器自己的文档里取，不能读渲染出来的行。
+        const editorDoc = (body as unknown as {
+          cmTile?: { view?: { state?: { doc?: { toString?: () => string } } } };
+        }).cmTile?.view?.state?.doc?.toString?.();
         const text = body.matches(".cm-content")
-          ? Array.from(body.querySelectorAll(".cm-line")).map((l) => (l.textContent || "").replace(/\u200b/g, "")).join("\n")
+          ? (typeof editorDoc === "string"
+            ? editorDoc.replace(/\u200b/g, "").replace(/\n+$/, "")
+            : Array.from(body.querySelectorAll(".cm-line")).map((l) => (l.textContent || "").replace(/\u200b/g, "")).join("\n"))
           : (((body as HTMLElement).innerText || body.textContent || "").replace(/\u200b/g, "")).replace(/\n+$/, "");
         let lang = "";
         for (const node of Array.from(el.querySelectorAll("*"))) {

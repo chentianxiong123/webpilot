@@ -854,3 +854,27 @@ suite("chatpage: 抓网页自己发出的那次请求（真实提示词）", asy
     await page.close();
   }
 });
+
+suite("chatpage: CodeMirror 虚拟化（DOM 只渲染前两行）也要抓到完整代码", async () => {
+  // 真机踩到的坑：13,852 字符的代码块，DOM 里只渲染出 2,922 字符，
+  // 末尾的工具调用代码块被吃掉 → 工具调用掉了。
+  const lines = Array.from({ length: 30 }, (_, i) => `echo step-${i}`);
+  site.codeMirror = true;
+  site.virtualizeCode = true;
+  site.defaultReply = "```bash\n" + lines.join("\n") + "\n```";
+  const page = await cdp!.getContext().newPage();
+  await page.goto(base, { waitUntil: "domcontentloaded" });
+  try {
+    const chat = new PlaywrightChatPage(page, platform());
+    await chat.send("写个脚本");
+    const answer = await chat.waitAnswer("写个脚本", 10_000);
+    const rendered = await page.evaluate(() => document.querySelectorAll(".cm-line").length);
+    assert.equal(rendered, 2, "模拟的虚拟化应该只渲染两行");
+    assert.ok(answer.includes("echo step-29"), `最后一行被虚拟化吃掉: ${answer.slice(-120)}`);
+    assert.ok(answer.trim().endsWith("```"), "收尾围栏不能丢");
+  } finally {
+    site.virtualizeCode = false;
+    site.codeMirror = false;
+    await page.close();
+  }
+});

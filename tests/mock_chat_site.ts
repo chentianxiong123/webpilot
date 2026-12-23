@@ -25,6 +25,8 @@ export class MockChatSite {
   codeMirror = false;
   /** 模拟真实站点：代码块外壳（只有语言标签）先出现，正文晚一点才渲染。 */
   shellFirstMs = 0;
+  /** 模拟 CodeMirror 虚拟化：DOM 只渲染前两行，完整内容只在编辑器文档里。 */
+  virtualizeCode = false;
   delayMs = 20;
   active = 0;
   maxActive = 0;
@@ -63,6 +65,7 @@ export class MockChatSite {
       const MANGLE = ${this.mangleUser ? "true" : "false"};
       const CODEMIRROR = ${this.codeMirror ? "true" : "false"};
       const SHELL_MS = ${this.shellFirstMs};
+      const VIRTUAL_CODE = ${this.virtualizeCode};
       const MAX_ROWS = ${this.maxRows};
       let cid = (location.pathname.match(/\\/chat\\/([a-f0-9]+)/) || [])[1] || "";
       const messages = document.getElementById("messages");
@@ -105,7 +108,8 @@ export class MockChatSite {
           gutters.className = "cm-gutters";
           const content = document.createElement("div");
           content.className = "cm-content";
-          body.split("\\n").forEach((line, n) => {
+          const allLines = body.split("\\n");
+          (VIRTUAL_CODE ? allLines.slice(0, 2) : allLines).forEach((line, n) => {
             const gutter = document.createElement("div");
             gutter.className = "cm-line-number";
             gutter.textContent = String(n + 1);
@@ -115,6 +119,11 @@ export class MockChatSite {
             row.textContent = line;
             content.appendChild(row);
           });
+          if (VIRTUAL_CODE) {
+            // 真站点：CodeMirror 的完整文档挂在 .cm-content 的 cmTile.view.state.doc 上，
+            // DOM 里只有视口附近那几行。
+            content.cmTile = { view: { state: { doc: { toString: () => body } } } };
+          }
           editor.appendChild(gutters);
           editor.appendChild(content);
           block.appendChild(editor);
@@ -242,7 +251,11 @@ export class MockChatSite {
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/flags") {
-      respondJson(res, 200, { codeMirror: this.codeMirror, shellFirstMs: this.shellFirstMs });
+      respondJson(res, 200, {
+        codeMirror: this.codeMirror,
+        shellFirstMs: this.shellFirstMs,
+        virtualizeCode: this.virtualizeCode,
+      });
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/history") {
