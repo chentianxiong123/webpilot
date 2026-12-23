@@ -58,6 +58,9 @@
 
 ## 与限速的关系
 
+每日轮次默认 1000（护栏，不是业务限额），撞上了报
+`平台 X 今日轮次已达上限 N`；计数在 `state_dir/limits.json`，要清零就把 `daily` 置空。
+
 `rate_limit.max_rounds_per_day` 按**轮次**卡，不按 token 卡；账本只用于观察消耗，
 两者互不影响。
 

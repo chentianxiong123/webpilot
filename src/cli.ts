@@ -134,6 +134,11 @@ async function main(): Promise<void> {
     setLogger((line) => console.error(`${new Date().toISOString().slice(11, 19)} ${line}`));
     const base = await server.listen();
     console.log(`webpilot OpenAI API: ${base}/v1`);
+    // 把护栏参数打在日志里：撞上限时一眼能看出是多少、在哪。
+    console.log(
+      `限速：每日 ${rateLimit.max_rounds_per_day ?? "默认"} 轮 / 失败冷却 ${rateLimit.platform_cooldown_s ?? "默认"}s，`
+      + `计数文件 ${stateDir}/limits.json`,
+    );
     return;
   }
   if (command !== "parse") {

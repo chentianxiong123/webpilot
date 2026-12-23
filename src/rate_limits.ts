@@ -20,7 +20,8 @@ export interface RateLimitSettings {
   platform_cooldown_s: number;
 }
 
-const DEFAULTS: RateLimitSettings = { max_rounds_per_day: 40, platform_cooldown_s: 300 };
+// 默认按「一天 1000 轮」兜底：这是防跑飞的护栏，不是业务限额（40 轮一天连自测都不够）。
+const DEFAULTS: RateLimitSettings = { max_rounds_per_day: 1000, platform_cooldown_s: 300 };
 
 export class PlatformRateLimiter {
   private readonly file: string;
