@@ -400,12 +400,10 @@ export class PlaywrightChatPage {
   }
 
   private normalizeAnswer(text: string, anchorNormalize: boolean): string {
-    // 注意：工具块是行式协议，不能把 \n 折叠成空格；只归一化每行内空白。
-    let out = anchorNormalize
-      ? text.split("\n").map((line) => line.replace(/[ \t]+/g, " ").trim()).join("\n").trim()
-      : text.trim();
-    out = out.replace(/[（(]\s*[)）]/g, "");
-    return out;
+    // 只去首尾空白。工具块是 JSON / 代码：行内缩进、() 都是内容，折叠空白会把 \n 后的
+    // 4 空格缩进压成 1 个，删空括号会把 heart.render() 变成 heart.render，模型照错代码跑。
+    void anchorNormalize;
+    return text.trim();
   }
 
   private async assistantTexts(): Promise<string[]> {

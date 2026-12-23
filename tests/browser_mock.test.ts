@@ -435,3 +435,20 @@ suite("chatpage: 同一回复里多个编辑器代码块相邻时各自围栏不
     site.codeMirror = false;
   }
 });
+
+suite("chatpage: 答案抓取不再折叠空白/删除空括号（工具调用代码块里的缩进和 () 必须原样）", async () => {
+  site.codeMirror = true;
+  site.defaultReply = '```bash\n{"command":"cat > a.py <<\'EOF\'\\n    def f(): print(f())\\nEOF"}\n```';
+  try {
+    const chat = new PlaywrightChatPage(page, platform());
+    await chat.waitReady();
+    await chat.send("写文件");
+    const answer = await chat.waitAnswer("写文件");
+    const { parseToolBlocks } = await import("../src/tool_format.ts");
+    const parsed = parseToolBlocks(answer, [{ type: "function", function: { name: "bash" } }]);
+    assert.equal(parsed.calls.length, 1, `解析失败: ${answer}`);
+    assert.ok(String(parsed.calls[0]!.arguments.command).includes("\n    def f(): print(f())"), `缩进或括号被改: ${answer}`);
+  } finally {
+    site.codeMirror = false;
+  }
+});
