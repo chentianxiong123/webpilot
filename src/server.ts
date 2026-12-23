@@ -211,7 +211,7 @@ export class OpenAiServer {
         : { role: "assistant", content: parsed.text || null };
       log(`← ${platform} ${Date.now() - startedAt}ms 回答=${result.answer.length}字 工具调用=${toolCalls.length}`);
       const usage = estimateUsage(sent.join("\n\n"), result.answer, result.cachedTokens ?? 0);
-      await this.opts.usage?.record(platform, usage);
+      await this.opts.usage?.record(platform, usage, result.cid ?? "");
       const cached = usage.cached_tokens ?? 0;
       const wireUsage = {
         prompt_tokens: usage.prompt_tokens,

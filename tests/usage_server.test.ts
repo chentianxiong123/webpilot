@@ -57,7 +57,7 @@ test("usage: 估算口径（汉字 1 字 1 token，其余 2 字 1 token，保底
   assert.equal(estimateTokens("你好abc"), 3);
   assert.equal(estimateTokens(" "), 1);
   const usage = estimateUsage("你好", "abcdef");
-  assert.deepEqual(usage, { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 });
+  assert.deepEqual(usage, { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5, fresh_tokens: 2, cached_tokens: 0 });
 });
 
 test("usage: 账本累计总账与按平台分项", async () => {
@@ -65,15 +65,18 @@ test("usage: 账本累计总账与按平台分项", async () => {
   try {
     const ledger = new UsageLedger(dir);
     await ledger.record("mock", { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 });
-    await ledger.record("mock", { prompt_tokens: 11, completion_tokens: 1, total_tokens: 12, cached_tokens: 10 });
+    await ledger.record("mock", { prompt_tokens: 11, completion_tokens: 1, total_tokens: 12, cached_tokens: 10, fresh_tokens: 1 });
     await ledger.record("other", { prompt_tokens: 4, completion_tokens: 0, total_tokens: 4 });
     const data = await ledger.read();
     assert.equal(data.message_count, 6);
     assert.equal(data.tokens_in, 17);
     assert.equal(data.tokens_out, 4);
     assert.equal(data.tokens_cached, 10);
-    assert.deepEqual(data.by_platform.mock, { message_count: 4, tokens_in: 13, tokens_out: 4, tokens_cached: 10 });
-    assert.deepEqual(data.by_platform.other, { message_count: 2, tokens_in: 4, tokens_out: 0, tokens_cached: 0 });
+    assert.equal(data.tokens_fresh, 7);
+    // 不变量：计费输入 = 缓存 + 新鲜
+    assert.equal(data.tokens_in, data.tokens_cached + data.tokens_fresh);
+    assert.deepEqual(data.by_platform.mock, { message_count: 4, tokens_in: 13, tokens_cached: 10, tokens_fresh: 3, tokens_out: 4 });
+    assert.deepEqual(data.by_platform.other, { message_count: 2, tokens_in: 4, tokens_cached: 0, tokens_fresh: 4, tokens_out: 0 });
     // 落盘可读回
     const onDisk = JSON.parse(await readFile(join(dir, "usage.json"), "utf8"));
     assert.equal(onDisk.tokens_in, 17);
@@ -105,7 +108,12 @@ test("server: usage 按实际发给网页的文本估算，并写进账本", asy
     const res = await post(base, { model: "mock", messages: [{ role: "user", content: "问" }] });
     const body = await res.json() as any;
     const expected = estimateUsage(prompts[0]!.text, "你好");
-    assert.deepEqual(body.usage, expected);
+    // 线上格式只给 OpenAI 三个标准字段（缓存走 prompt_tokens_details，这里没有前缀所以不出现）
+    assert.deepEqual(body.usage, {
+      prompt_tokens: expected.prompt_tokens,
+      completion_tokens: expected.completion_tokens,
+      total_tokens: expected.total_tokens,
+    });
     assert.ok(body.usage.prompt_tokens > 0);
     const data = await ledger.read();
     assert.equal(data.tokens_in, expected.prompt_tokens);
@@ -256,8 +264,11 @@ test("usage: 缓存前缀计入 prompt（网页模型每轮重读整段对话）
   assert.equal(usage.cached_tokens, 12376);
   assert.equal(usage.prompt_tokens, 12376 + estimateTokens("新的一句话"));
   assert.equal(usage.total_tokens, usage.prompt_tokens + usage.completion_tokens);
-  // 没有前缀时不该冒出一个假的 cached_tokens 字段
-  assert.equal("cached_tokens" in estimateUsage("你好", "好"), false);
+  // 没有前缀时缓存就是 0，新鲜输入 = 全部
+  const plain = estimateUsage("你好", "好");
+  assert.equal(plain.cached_tokens, 0);
+  assert.equal(plain.fresh_tokens, estimateTokens("你好"));
+  assert.equal(plain.prompt_tokens, plain.fresh_tokens);
 });
 
 test("usage: 响应里带 prompt_tokens_details.cached_tokens（New API 的「缓存↓」）", async () => {
@@ -294,8 +305,24 @@ test("usage: 老账本没有 tokens_cached 字段也能读（补 0，不崩）",
     }));
     const data = await new UsageLedger(dir).read();
     assert.equal(data.tokens_cached, 0);
+    assert.equal(data.tokens_fresh, 10);
     assert.equal(data.by_platform.mock!.tokens_cached, 0);
     assert.equal(data.by_platform.mock!.tokens_in, 10);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("usage: 按会话分项（对应老项目 sessions.json 的每会话用量）", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "webpilot-usage-conv-"));
+  try {
+    const ledger = new UsageLedger(dir);
+    await ledger.record("mock", { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110, cached_tokens: 90, fresh_tokens: 10 }, "cid-a");
+    await ledger.record("mock", { prompt_tokens: 220, completion_tokens: 20, total_tokens: 240, cached_tokens: 210, fresh_tokens: 10 }, "cid-a");
+    await ledger.record("mock", { prompt_tokens: 5, completion_tokens: 5, total_tokens: 10, cached_tokens: 0, fresh_tokens: 5 }, "cid-b");
+    const data = await ledger.read();
+    assert.deepEqual(data.by_conversation["cid-a"], { message_count: 4, tokens_in: 320, tokens_cached: 300, tokens_fresh: 20, tokens_out: 30 });
+    assert.deepEqual(data.by_conversation["cid-b"], { message_count: 2, tokens_in: 5, tokens_cached: 0, tokens_fresh: 5, tokens_out: 5 });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

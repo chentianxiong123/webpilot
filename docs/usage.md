@@ -80,7 +80,35 @@
 所以它是**高估不低估**的近似：用来限速、看趋势够用，别拿它当账单。
 要跟网关对比就 `serve --no-usage`，然后对照 `usage.json` 的增量。
 
-## 缓存怎么算（2026-12-23 补）
+## 缓存怎么算（2026-12-23 补，口径对齐老项目）
+
+老项目 `AIweb2mcp` 的 `proxy/session.py:track_message`（commit `207bb68`）本来就是这套三字段：
+
+```python
+new_input  = estimate(input_text)                 # 本次新输入
+output_tok = estimate(thinking + reply)           # 本次输出
+prev_in, prev_out = s["new_input_tokens"], s["output_tokens"]
+s["cached_tokens"] += prev_in + prev_out          # 之前累计的输入+输出 = 缓存前缀
+```
+
+后来老项目把这套删了（`6c8fb72`），定版文档写「缓存/前缀命中上游机制，网页版抓不到命中量」。
+那个理由在这儿不成立：**我们能直接量页面**，网页对话长度就是精确前缀。所以接回来，字段名对齐：
+
+| 老项目 `sessions.json` | 这里 `usage.json` | 含义 |
+|---|---|---|
+| `new_input_tokens` | `tokens_fresh` | 这一轮新发进去的文本 |
+| `cached_tokens` | `tokens_cached` | 之前就在网页里的上下文（模型每轮重读的部分） |
+| `output_tokens` | `tokens_out` | 这一轮回答（含工具块） |
+| 三者之和 | `tokens_in` | 计费的输入 = 缓存前缀 + 新鲜输入 |
+| 每会话一份 | `by_conversation[cid]` | 按网页会话分项（老项目在 `sessions.json` 里按 sid 存） |
+
+> `by_conversation` 只在有会话 id 的平台上有内容（URL 型，如商汤）；
+> New API 游乐场 `conversation_mode: none`，拿不到 cid，所以只有总账和按平台账。
+
+与老项目唯一的实现差异：老项目靠「上一轮累计的输入+输出」推算前缀；这里**发送前现量页面**，
+页面被清空就自动归零，不用维护累加状态，也不会因为漏记一轮就把后面全算错。
+
+## 缓存具体怎么算
 
 网页模型没有「缓存」这个概念，但它有等价物：**每轮都要把整段对话重读一遍**。
 所以一轮的输入应该拆成两段：
