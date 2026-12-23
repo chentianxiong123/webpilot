@@ -114,27 +114,33 @@
 计费口径在自己手里：我们发进去的每一段文本、收回来的每一条回答，都是自己产生的，
 逐轮累加就是网页模型这一轮真正重读的上下文。
 
-实现：`src/transcript.ts` → `state_dir/transcripts/<platform>.json`
+实现：`src/sessions.ts` → `state_dir/sessions.json`（键 = `平台#会话id`，一条账对应一个真会话）
 
 ```json
 {
-  "platform": "newapi/agnes",
-  "cid": "c0ffee12",
-  "turns": 12,
-  "context_tokens": 41235,
-  "sent_tokens": 15745,
-  "answer_tokens": 25490,
-  "log": [ { "at": "...", "sent_chars": 42, "sent_tokens": 21,
-             "answer_chars": 120, "answer_tokens": 60 }, ... ]
+  "sessions": {
+    "newapi/agnes#01a23ad0": {
+      "platform": "newapi/agnes", "session_id": "01a23ad0", "cid": "c0ffee12",
+      "turns": 12, "calls": 12,
+      "setup": { "identity": true, "tools": true },
+      "seed_tokens": 3528, "context_tokens": 41235,
+      "sent_tokens": 15745, "answer_tokens": 25490,
+      "log": [ { "at": "...", "sent_chars": 42, "sent_tokens": 21,
+                 "answer_chars": 120, "answer_tokens": 60 }, ... ]
+    }
+  }
 }
 ```
 
 | 字段 | 含义 |
 |---|---|
-| `context_tokens` | `sent_tokens + answer_tokens`，**下一轮的缓存前缀就是它** |
+| `context_tokens` | `seed_tokens + sent_tokens + answer_tokens`（不变量），**下一轮的缓存前缀就是它** |
+| `seed_tokens` | 基线：我们开始记之前页面里已有的内容（接手时量一次，之后不动） |
 | `sent_tokens` | 所有发进去的文本（用户的话 / 身份提示 / 工具说明 / 工具结果回灌） |
-| `answer_tokens` | 所有收回来的回答（含工具块） |
+| `answer_tokens` | 所有收回来的回答（含工具块、含配了选择器时读到的思考区） |
 | `log` | 逐轮流水（最近 200 轮），每一笔都能对账 |
+
+`node src/cli.ts sessions --state-dir state` 直接看这些数；`usage` 命令看总账。
 
 一轮的四个数（写进 `usage.json` 与响应里的 `usage`）：
 

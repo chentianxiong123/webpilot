@@ -8,6 +8,7 @@ import { UsageLedger } from "./usage.ts";
 import { TargetSupervisor } from "./targets.ts";
 import { RATE_LIMIT_DEFAULTS } from "./rate_limits.ts";
 import { ProfileManager } from "./profiles.ts";
+import { SessionPool, sessionKey } from "./sessions.ts";
 import { waitForCdp } from "./browser.ts";
 
 function usage(): void {
@@ -23,10 +24,14 @@ function usage(): void {
   node src/cli.ts profiles create --root <dir> <name>
   node src/cli.ts profiles inspect --root <dir> <name>
   node src/cli.ts profiles launch --root <dir> <name> --port 9222 [--headless]
+  node src/cli.ts sessions [list] --state-dir state [--platform <key>]
+  node src/cli.ts sessions clear --state-dir state (--platform <key> | --key <平台#会话id>)
+  node src/cli.ts usage --state-dir state
 
 说明:
   serve 是 OpenAI 兼容网关：网页输出工具块 → assistant tool_calls；
-  由外部客户端（如 pi）执行工具；下一次请求带 role=tool 结果回灌网页。`);
+  由外部客户端（如 pi）执行工具；下一次请求带 role=tool 结果回灌网页。
+  sessions / usage 是纯读文件的对账命令，不连浏览器、不发请求。`);
 }
 
 function optionValue(args: string[], name: string, fallback?: string): string | undefined {
@@ -65,6 +70,49 @@ async function main(): Promise<void> {
       await waitForCdp(launched.cdp_url);
       console.log(JSON.stringify({ cdp_url: launched.cdp_url, pid: launched.pid, profile: launched.profile, cache_dir: manager.cacheDir() }, null, 2));
     } else throw new Error(`未知 profiles 子命令: ${sub}`);
+    return;
+  }
+  if (command === "sessions") {
+    // 不带子命令就是 list（`sessions --state-dir state` 要能用）
+    const hasSub = Boolean(rest[0]) && !rest[0]!.startsWith("--");
+    const sub = hasSub ? rest[0]! : "list";
+    const sargs = hasSub ? rest.slice(1) : rest;
+    const stateDir = resolve(optionValue(sargs, "--state-dir", "state")!);
+    const pool = new SessionPool(stateDir);
+    if (sub === "list") {
+      const platform = optionValue(sargs, "--platform");
+      const entries = (await pool.list()).filter((entry) => !platform || entry.platform === platform);
+      console.log(JSON.stringify(entries.map((entry) => ({
+        key: sessionKey(entry.platform, entry.session_id),
+        platform: entry.platform,
+        session_id: entry.session_id,
+        cid: entry.cid,
+        turns: entry.turns,
+        calls: entry.calls,
+        setup: entry.setup,
+        seed_tokens: entry.seed_tokens,
+        sent_tokens: entry.sent_tokens,
+        answer_tokens: entry.answer_tokens,
+        context_tokens: entry.context_tokens,
+        page_tokens: entry.page_tokens ?? 0,
+        last_used: entry.last_used,
+      })), null, 2));
+      return;
+    }
+    if (sub === "clear") {
+      const platform = optionValue(sargs, "--platform");
+      const key = optionValue(sargs, "--key");
+      if (!platform && !key) throw new Error("sessions clear 需要 --platform 或 --key");
+      if (key) await pool.clear(key);
+      else await pool.clearPlatform(platform!);
+      console.log(JSON.stringify({ cleared: key ?? platform }));
+      return;
+    }
+    throw new Error(`未知 sessions 子命令: ${sub}（只有 list / clear）`);
+  }
+  if (command === "usage") {
+    const stateDir = resolve(optionValue(rest, "--state-dir", "state")!);
+    console.log(JSON.stringify(await new UsageLedger(stateDir).read(), null, 2));
     return;
   }
   if (command === "serve") {
