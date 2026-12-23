@@ -176,6 +176,19 @@
    - 已做的只是解析器增强：` ```json {"tool":"read","arguments":{…}} ` 这种包套形状能还原成
      工具调用（工具名命中 + 参数是对象），见 `src/tool_format.ts` 的 `parseEnvelopeCall`。
 
+### 真机压力测试（复杂爱心项目，5 轮完成）
+
+- 任务：写 heart.py（心形公式画 60 列爱心）+ test_heart.py（unittest）+ 跑通测试 + 运行程序。
+- 结果：5 轮工具循环全部成功，unittest `Ran 2 tests OK`，爱心输出正确，最终回答总结清楚。
+- 过程中挖出两个真 bug（都已修）：
+  1. `chatpage.normalizeAnswer` 在 `anchor_normalize: true` 时把每行连续空白折叠成 1 个空格，
+     还把空括号 `()` 删掉 —— 工具块是 JSON（多行命令用 `\n` 转义），`\n` 后的 4 空格缩进被压成
+     1 个，`heart.render()` 变成 `heart.render`，`f.read().strip()` 变成 `f.read.strip`。模型照着
+     错代码跑，结果一路报错，开始绕路（base64/printf/删文件），最后崩格式吐 `<tool_call>` XML。
+     修复：normalizeAnswer 只 trim，不动内容。回归测试在 `tests/browser_mock.test.ts`。
+  2. 工具结果回灌裸贴文本会被站点 markdown 渲染吃掉缩进、把 `**` 当强调、把直引号排成弯引号，
+     模型看到的是被改写的假结果。修复：结果放 markdown 代码块里（内容带 ``` 时自动加长围栏）。
+
 ## 4. 当前不足 / 已知问题
 
 ### 4.1 真机验证只完成 chatjimmy 对话（最高优先级仍是真机）
