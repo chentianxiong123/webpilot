@@ -11,7 +11,7 @@ import { CdpSession } from "../src/browser.ts";
 import { PlaywrightChatPage } from "../src/chatpage.ts";
 import { COMPACTION_PROMPT } from "../src/compaction_guard.ts";
 import { DEFAULT_PLATFORM, type ChatPlatformConfig } from "../src/config.ts";
-import { BrowserError, CaptchaError, LoginExpiredError, SessionLostError, WebPilotError } from "../src/errors.ts";
+import { BrowserError, CaptchaError, LoginExpiredError, SelectorError, SessionLostError, WebPilotError } from "../src/errors.ts";
 import { SessionPool } from "../src/sessions.ts";
 import { TargetSupervisor } from "../src/targets.ts";
 import { MockChatSite } from "./mock_chat_site.ts";
@@ -147,6 +147,30 @@ suite("browser: newConversation 点清空 + 弹窗确认，气泡归零（不 re
   assert.equal(page.url(), urlBefore, "清空不许 reload（会触发 refresh token 轮换）");
   // 再清一次是空操作，不许抛错
   await chat.newConversation();
+});
+
+suite("browser: newConversation 弹窗已经开着也能清（不重复点按钮）", async () => {
+  site.defaultReply = "开着弹窗";
+  const chat = new PlaywrightChatPage(page, platform());
+  await chat.waitReady();
+  await chat.send("开着弹窗的问题");
+  await chat.waitAnswer("开着弹窗的问题");
+  await page.click("#clear-btn");
+  await page.waitForSelector('[role="alertdialog"]', { state: "visible" });
+  await chat.newConversation();
+  const left = await page.evaluate(() => document.querySelectorAll(".ai-msg").length);
+  assert.equal(left, 0);
+});
+
+suite("browser: 没配 clear_confirm_selector → 明确报错，不瞎点", async () => {
+  const cfg = platform();
+  delete (cfg as { clear_confirm_selector?: string }).clear_confirm_selector;
+  const chat = new PlaywrightChatPage(page, cfg);
+  await chat.waitReady();
+  site.defaultReply = "没配置也要能发";
+  await chat.send("没配置的时候");
+  await chat.waitAnswer("没配置的时候");
+  await assert.rejects(() => chat.newConversation(), SelectorError);
 });
 
 suite("browser: URL 续接恢复历史并继续同一会话", async () => {

@@ -547,6 +547,29 @@ test("server: 压缩轮打标记；下一轮带 <summary> 才换会话，摘要�
   }
 });
 
+test("server: 没打过换会话标记时，带 <summary> 的请求原样处理，不换会话", async () => {
+  const { base, server, prompts, rotations } = await start({ answer: "好", setupTurns: 3, rotation: true });
+  try {
+    const marker = "The conversation history before this point was compacted into the following summary:";
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "mock",
+        messages: [
+          { role: "user", content: `${marker}\n\n<summary>\n旧摘要\n</summary>` },
+          { role: "user", content: "接着做下一件事" },
+        ],
+      }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(rotations.length, 0, "没标记就不许清页面");
+    assert.ok(!prompts.at(-1)!.text.includes("接着上面这段继续做"), "也不许把摘要拼进开场");
+  } finally {
+    await server.close();
+  }
+});
+
 test("server: 压缩请求指纹一条都没命中 → 明确报错，不猜", async () => {
   const { base, server, prompts } = await start({ ranked: [] });
   try {
