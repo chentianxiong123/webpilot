@@ -319,3 +319,39 @@ test("server: 渐进式暴露第二轮失败也走错误映射（不返回半截
     await server.close();
   }
 });
+
+test("server: 模型自己发明工具调用语法（<tool_call>）→ 400 PROTOCOL_VIOLATION，不当正文返回", async () => {
+  const { base, server } = await start({ answer: '好的<tool_call>{"name":"Bash","arguments":{"command":"ls"}}</tool_call>' });
+  try {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "mock", tools, messages: [{ role: "user", content: "列目录" }] }),
+    });
+    assert.equal(res.status, 400, "跑偏的回答不许当 200 返回");
+    const body = await res.json() as any;
+    assert.match(body.error.message, /PROTOCOL_VIOLATION/);
+    assert.match(body.error.message, /tool_call/);
+  } finally {
+    await server.close();
+  }
+});
+
+test("server: 有合法代码块调用、只是混了外来语法 → 正常返回，不拦", async () => {
+  const { base, server } = await start({
+    answer: '执行\n```Bash\n{"command":"ls"}\n```\n（顺带一提 <tool_call> 是别的格式）',
+  });
+  try {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "mock", tools, messages: [{ role: "user", content: "列目录" }] }),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json() as any;
+    assert.equal(body.choices[0].finish_reason, "tool_calls");
+    assert.equal(body.choices[0].message.tool_calls[0].function.name, "Bash");
+  } finally {
+    await server.close();
+  }
+});

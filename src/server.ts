@@ -18,6 +18,7 @@ import { buildOpenAiToolCall, parseToolBlocks, type ToolDefinition } from "./too
 import { buildFirstRoundPrompt, buildToolsMessage } from "./tool_prompt.ts";
 import { log } from "./log.ts";
 import { estimateUsage, type Usage, type UsageLedger } from "./usage.ts";
+import { findForeignToolCall } from "./protocol_guard.ts";
 
 /** 这一轮发的是哪一种设定：identity=自我介绍、tools=工具说明。 */
 export type SetupStage = "identity" | "tools";
@@ -239,6 +240,19 @@ export class OpenAiServer {
       }
       const parsed = parseToolBlocks(result.answer, tools);
       const toolCalls = parsed.calls.map((call) => buildOpenAiToolCall(call));
+      // 模型自己发明了工具调用语法（<tool_call> 之类）：不许当正文塞回去。
+      const foreign = findForeignToolCall(result.answer);
+      if (foreign) {
+        if (toolCalls.length === 0) {
+          throw new WebPilotError(
+            "PROTOCOL_VIOLATION",
+            `PROTOCOL_VIOLATION: 网页模型没按协议走，回答里出现了 ${foreign}`
+            + `（我们只认 markdown 代码块 + 语言标记写工具名）。不当工具调用返回，也不自动重发。`
+            + `尾巴：${result.answer.slice(-160).replace(/\n/g, "⏎")}`,
+          );
+        }
+        log(`⚠ ${platform} 回答里混了 ${foreign}，但有 ${toolCalls.length} 个合法代码块调用`);
+      }
       if (body.tool_choice === "required" && toolCalls.length === 0) {
         // 不兜底、不重发：模型没给出工具调用就明确失败，让调用方看见。
         throw new WebPilotError("TOOL_CHOICE_REQUIRED", "tool_choice=required，但网页模型这一轮没有输出工具调用");
