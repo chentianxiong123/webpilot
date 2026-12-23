@@ -17,6 +17,26 @@ export function selectorCandidates(value?: SelectorValue | null): string[] {
   return out;
 }
 
+/**
+ * 站点选型维度（老项目 `options`）。
+ *
+ * - `type: "single"`：维度内互斥单选（如秘塔 搜索范围=全网），点选项即生效；
+ * - `type: "toggle"`：每个开关独立（深度思考/联网），值为「开」/「关」，可叠加。
+ *
+ * `list` 是可取值，`default` 是默认值，`maintained` 是真正维护过的值
+ * （没维护的默认值要报错，不静默跑偏）。
+ */
+export interface PlatformOptionConfig {
+  type?: "single" | "toggle";
+  list?: string[];
+  default?: string;
+  maintained?: string[];
+  /** 打开下拉/定位开关用的选择器。 */
+  selector?: string;
+  /** single 维度的选项模板，里面写 `{value}`。 */
+  item_selector?: string;
+}
+
 export interface ChatPlatformConfig {
   key: string;
   /** 站点名（从老项目 platforms_data.json 带来的，只是给人看）。 */
@@ -86,6 +106,19 @@ export interface ChatPlatformConfig {
   captcha_css?: string[];
   /** 站点允许上传的扩展名（老项目 upload.doc_accept）。 */
   upload_accept?: string[];
+  /** 站点选型维度（深度思考/联网/搜索范围…）。 */
+  options?: Record<string, PlatformOptionConfig>;
+  /** 联网搜索提示条（点开才有来源面板）。 */
+  websearch_bar_selector?: string;
+  /** 展开后的来源面板容器。 */
+  websearch_content_selector?: string;
+  /** 来源面板里的一条（默认 `[class*="reference-popover" i]`）。 */
+  websearch_ref_selector?: string;
+  /**
+   * 消息区里只有最后一个是回答（老项目 last_message_only，如 DeepSeek）。
+   * 开了它，每次扫回答只序列化最后一个节点——省时间，也避开把历史气泡当成答案。
+   */
+  last_message_only?: boolean;
   /** 移除回答区里的噪声节点 */
   exclude_selectors?: string[];
 }

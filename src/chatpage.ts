@@ -83,6 +83,9 @@ function effective(cfg: ChatPlatformConfig): ChatPlatformConfig & typeof DEFAULT
   return { ...DEFAULT_PLATFORM, ...cfg };
 }
 
+export const DEFAULT_WEBSEARCH_BAR = '[class*="chatContentWebSearch"]';
+export const DEFAULT_WEBSEARCH_REF = '[class*="reference-popover" i]';
+
 export class PlaywrightChatPage {
   private baseline: AnswerBaseline | null = null;
   readonly page: Page;
@@ -427,9 +430,101 @@ export class PlaywrightChatPage {
     throw new BrowserError(`清空会话失败：页面上还剩 ${await bubbles()} 条回答`);
   }
 
+  /**
+   * 切换选型维度（深度思考/联网/搜索范围）。照搬老项目 `AsyncDriver.set_options`：
+   *
+   * - `single`：点开 `selector`，再点 `item_selector`（里面 `{value}` 替换）；
+   * - `toggle`：读 class 里有没有 `selected`，与目标比对，点完复查，最多点 3 次；
+   * - 控件不在页面（如会话页没有搜索范围下拉）→ 跳过（默认值安全）；
+   * - 目标「开」但开关没渲染 → 明确报错，不静默当已开。
+   */
+  async setOptions(options: Record<string, string> | undefined): Promise<void> {
+    if (!options || Object.keys(options).length === 0) return;
+    const all = this.cfg().options ?? {};
+    for (const [name, value] of Object.entries(options)) {
+      const cfg = all[name];
+      if (!cfg) throw new SelectorError(`平台 ${this.config.key} 没有选型「${name}」的配置`);
+      if ((cfg.type ?? "toggle") === "single") {
+        const openSelector = cfg.selector ?? "";
+        const itemTemplate = cfg.item_selector ?? "";
+        if (!openSelector || !itemTemplate) {
+          throw new SelectorError(`平台 ${this.config.key} 选型「${name}」缺 selector/item_selector`);
+        }
+        const open = this.page.locator(openSelector);
+        if ((await open.count()) === 0) continue; // 控件不在当前页面：默认值安全，不重设
+        const current = ((await open.first().innerText().catch(() => "")) || "").trim();
+        if (current && current === String(value).trim()) continue; // 幂等：已经是目标值
+        await this.humanClick(open.first());
+        await this.page.waitForTimeout(500);
+        const item = this.page.locator(itemTemplate.replace("{value}", String(value))).first();
+        if ((await item.count()) === 0) {
+          throw new SelectorError(`平台 ${this.config.key} 选型「${name}」找不到值「${value}」`);
+        }
+        await this.humanClick(item);
+        await this.page.waitForTimeout(500);
+        continue;
+      }
+      // toggle：没配 selector = 该开关不维护，跳过
+      const selector = cfg.selector ?? "";
+      if (!selector) continue;
+      const targetOn = String(value) === "开";
+      const locator = this.page.locator(selector).first();
+      if ((await locator.count()) === 0) {
+        if (!targetOn) continue; // 目标「关」+ 没渲染 = 已经是关/无此控制
+        throw new SelectorError(`平台 ${this.config.key} 选项「${name}」开关没出现: ${selector}`);
+      }
+      const isOn = async (): Promise<boolean> => {
+        const className = await locator.evaluate((el) => (el.className || "").toString()).catch(() => "");
+        return /selected/i.test(className);
+      };
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        if ((await isOn()) === targetOn) break;
+        await this.humanClick(locator);
+        await this.page.waitForTimeout(400);
+        if (attempt === 2 && (await isOn()) !== targetOn) {
+          throw new BrowserError(`平台 ${this.config.key} 选项「${name}」点了 3 次也没切到「${value}」`);
+        }
+      }
+    }
+  }
+
+  /**
+   * 点开当前页所有未展开的联网搜索提示条（toggle）：展开后来源面板才在 DOM 里。
+   * 已展开的不重复点（再点 = 收起）。照搬老项目 `_expand_all_websearch`。
+   */
+  async expandWebsearch(): Promise<number> {
+    const selector = this.cfg().websearch_bar_selector ?? "";
+    if (!selector) return 0;
+    const clicked = await this.page.evaluate(({ sel, bar }) => {
+      const visible = Array.from(document.querySelectorAll(sel)).filter((el) => (el as HTMLElement).offsetParent !== null);
+      const collapsed = visible.filter((el) => !el.parentElement?.querySelector(bar));
+      collapsed.slice(0, 20).forEach((el) => (el as HTMLElement).click());
+      return collapsed.length;
+    }, { sel: selector, bar: DEFAULT_WEBSEARCH_BAR });
+    if (clicked > 0) await this.page.waitForTimeout(2_500); // 来源面板渲染过渡
+    return clicked;
+  }
+
+  /**
+   * 读当前页已展开的联网来源（每个展开容器一段原文，最多 4000 字）。
+   * 没展开/没搜索 → 空列表（不静默造数据）。照搬老项目 `_read_websearch_sources`。
+   */
+  async readWebsearchSources(): Promise<string[]> {
+    const selector = this.cfg().websearch_content_selector ?? "";
+    if (!selector) return [];
+    return await this.page.evaluate((sel) => {
+      const out: string[] = [];
+      document.querySelectorAll(sel).forEach((el) => {
+        if (!(el as HTMLElement).offsetParent) return;
+        const text = (((el as HTMLElement).innerText) || "").trim();
+        if (text) out.push(text.slice(0, 4000));
+      });
+      return out;
+    }, selector);
+  }
+
   private async captureBaseline(prompt: string): Promise<void> {
     const scan = await this.assistantScan(true);
-    const texts = await this.assistantTexts();
     const users = await this.userRowCount();
     // 在页面里钉住「当前最后一个回答节点」：下一轮只要不是这个节点，就是新回答。
     // 不看页面条数、不看文字内容——虚拟化会让条数不变，模型也可能连着两次回同样的话。
@@ -450,8 +545,8 @@ export class PlaywrightChatPage {
       return false;
     }, selectorCandidates(this.config.assistant_selector ?? this.config.message_selector));
     this.baseline = {
-      count: texts.length,
-      last: texts.at(-1) ?? "",
+      count: scan.count,
+      last: scan.texts.at(-1) ?? "",
       prompt,
       users,
       stamp: scan.stamp,
@@ -560,6 +655,8 @@ export class PlaywrightChatPage {
   ): Promise<{ count: number; texts: string[]; stamp: string; sameNode: boolean }> {
     const selectors = selectorCandidates(this.config.assistant_selector ?? this.config.message_selector);
     const exclude = this.cfg().exclude_selectors;
+    // 站点只有最后一个是回答（老项目 last_message_only）：不管调用方要什么，只序列化最后一个。
+    const onlyLast = lastOnly || this.config.last_message_only === true;
     const scanned = await this.page.evaluate(({ selectors, exclude, lastOnly }) => {
       const visible = (el: Element): boolean => {
         const style = getComputedStyle(el);
@@ -665,7 +762,7 @@ export class PlaywrightChatPage {
         };
       }
       return { count: 0, texts: [] as string[], stamp: "", sameNode: false };
-    }, { selectors, exclude, lastOnly });
+    }, { selectors, exclude, lastOnly: onlyLast });
     return {
       count: scanned.count,
       texts: scanned.texts.map((text) => text.trim()),

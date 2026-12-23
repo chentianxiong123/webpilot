@@ -23,6 +23,7 @@
   "anchor_normalize": true,
   "answer_max_len": 4000,
   "fallback_stable_rounds": 4,
+  "last_message_only": true,
   "upload_accept": [
     ".pdf",
     ".doc",

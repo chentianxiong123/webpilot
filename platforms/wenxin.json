@@ -15,5 +15,6 @@
   "conversation_url_fmt": "{base}/search/{id}",
   "logged_out_selector": "text=登录",
   "anchor_normalize": true,
-  "answer_max_len": 6000
+  "answer_max_len": 6000,
+  "last_message_only": true
 }

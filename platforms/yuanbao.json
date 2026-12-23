@@ -20,5 +20,6 @@
     "[class*=\"recommend\" i]"
   ],
   "anchor_normalize": true,
-  "answer_max_len": 4000
+  "answer_max_len": 4000,
+  "last_message_only": true
 }

@@ -27,5 +27,36 @@
     ".md",
     ".epub",
     ".mobi"
-  ]
+  ],
+  "options": {
+    "深度思考": {
+      "type": "toggle",
+      "list": [
+        "开",
+        "关"
+      ],
+      "default": "开",
+      "maintained": [
+        "开",
+        "关"
+      ],
+      "selector": "[class*='chatTypeSelector' i]:has-text('深度思考')"
+    },
+    "联网": {
+      "type": "toggle",
+      "list": [
+        "开",
+        "关"
+      ],
+      "default": "关",
+      "maintained": [
+        "开",
+        "关"
+      ],
+      "selector": "[class*='chatTypeSelector' i]:has-text('联网')"
+    }
+  },
+  "websearch_bar_selector": "[class*=\"websearch\" i]",
+  "websearch_content_selector": "[class*=\"chatContentWebSearch\" i]",
+  "websearch_ref_selector": "[class*=\"reference-popover\"]"
 }

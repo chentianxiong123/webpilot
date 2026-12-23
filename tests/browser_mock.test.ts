@@ -111,8 +111,11 @@ after(async () => {
   if (chrome) {
     chrome.kill("SIGKILL");
     chrome = null;
+    // 等它真死：立刻删目录会和 Chrome 还在写的 Cache 抢，报 ENOTEMPTY（偶发，跑过几次才现）
+    await new Promise((resolve) => setTimeout(resolve, 500));
   }
-  if (userDataDir) await rm(userDataDir, { recursive: true, force: true });
+  // maxRetries 兜住残留的 cache 目录竞争：偶发 ENOTEMPTY 不该让整个文件判失败
+  if (userDataDir) await rm(userDataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 suite("browser: 只连接现有 tab，缺页面明确报错且不新开", async () => {
