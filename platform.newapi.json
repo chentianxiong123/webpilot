@@ -18,5 +18,10 @@
   "anchor_normalize": true,
   "exclude_selectors": [],
   "ready_timeout_ms": 30000,
-  "done_selector": ".is-assistant time"
+  "done_selector": ".is-assistant time",
+  "usage_api": {
+    "base": "http://192.168.31.213:3000",
+    "channel": 10,
+    "model": "agnes/agnes-3.0-flash"
+  }
 }

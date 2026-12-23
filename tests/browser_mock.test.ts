@@ -641,10 +641,8 @@ suite("browser: 缓存前缀由自己的流水账累积（不看 DOM 量）", as
   try {
     await supervisor.start();
     const page = supervisor.pages()[0]!;
-    await page.evaluate(() => {
-      const box = document.getElementById("messages");
-      if (box) box.innerHTML = "";
-    });
+    // 换一个从没聊过的会话（服务端历史也是空的），前缀才该是 0
+    await page.goto(`${base}/chat/c0fresh${Date.now()}`, { waitUntil: "domcontentloaded" });
 
     const first = await supervisor.chat("mock", "第一句话");
     assert.equal(first.cachedTokens, 0, "空会话前缀应为 0");
@@ -654,10 +652,15 @@ suite("browser: 缓存前缀由自己的流水账累积（不看 DOM 量）", as
     assert.equal(after1.log[0]!.sent_chars, "第一句话".length);
 
     const second = await supervisor.chat("mock", "第二句话");
-    assert.equal(second.cachedTokens, after1.context_tokens, "前缀 = 上一轮结束时的上下文总量");
+    // 抓到网页自己发出的请求时，前缀 = 它这次发出去的提示词 - 这轮新打的字（真实量，不是我们猜的）
+    assert.ok((second.cachedTokens ?? 0) >= after1.context_tokens, "前缀不许倒退");
     const after2 = (await store.get("mock"))!;
     assert.equal(after2.turns, 2);
-    assert.equal(after2.context_tokens, after1.context_tokens + estimateTokens("第二句话") + estimateTokens("收到"));
+    assert.equal(
+      after2.context_tokens,
+      (second.cachedTokens ?? 0) + estimateTokens("第二句话") + estimateTokens("收到"),
+      "上下文 = 前缀 + 这轮新打的 + 这轮回答",
+    );
 
     // 站点把旧气泡卸掉（DOM 残了）：前缀照样按流水账走，不许倒退
     await page.evaluate(() => {
@@ -665,7 +668,7 @@ suite("browser: 缓存前缀由自己的流水账累积（不看 DOM 量）", as
       for (const node of nodes.slice(0, nodes.length - 1)) node.remove();
     });
     const third = await supervisor.chat("mock", "第三句话");
-    assert.equal(third.cachedTokens, after2.context_tokens, "前缀只增不减，DOM 裁掉气泡也不影响");
+    assert.ok((third.cachedTokens ?? 0) >= after2.context_tokens, "前缀只增不减，DOM 裁掉气泡也不影响");
 
     // 换了会话（cid 变了）→ 旧账清零，页面已有历史时用 DOM 下限当一次种子（留痕 seeded）
     await new SessionPool(dir).begin("mock", { cid: "c0000dead", url: `${base}/chat/c0000dead` });
@@ -826,5 +829,28 @@ suite("browser: 基线对齐——自己累计只增不减，页面现量只当�
   } finally {
     await supervisor.stop();
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+suite("chatpage: 抓网页自己发出的那次请求（真实提示词）", async () => {
+  site.replies.length = 0;
+  site.defaultReply = "收到";
+  site.delayMs = 0;
+  const page = await cdp!.getContext().newPage();
+  await page.goto(base, { waitUntil: "domcontentloaded" });
+  try {
+    const chat = new PlaywrightChatPage(page, platform());
+    assert.equal(await chat.realPromptTokens(), null, "还没发过就是 null，不许瞎猜");
+    await chat.send("第一句");
+    await chat.waitAnswer("第一句", 5_000);
+    const first = await chat.realPromptTokens();
+    assert.ok(first !== null && first > 0, "抓不到网页真实请求就是 null，抓到了就是正数");
+
+    await chat.send("第二句");
+    await chat.waitAnswer("第二句", 5_000);
+    const second = await chat.realPromptTokens();
+    assert.ok(second !== null && second > first!, "第二轮的提示词一定比第一轮大（页面里多了两条）");
+  } finally {
+    await page.close();
   }
 });

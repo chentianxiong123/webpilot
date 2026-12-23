@@ -62,6 +62,8 @@ export interface SessionEntry {
   context_tokens: number;
   /** 上一次页面现量（下限，诊断用；站点会裁剪气泡，所以它可能小于 context_tokens）。 */
   page_tokens?: number;
+  /** 网页自己发出的那次请求的真实提示词 token（CDP 抓到的 messages 量出来的）。 */
+  real_prompt_tokens?: number;
   sent_tokens: number;
   answer_tokens: number;
   /** true = 起点那部分是从页面补的（账本为空但页面已有历史），不是我们记的。 */
@@ -219,10 +221,19 @@ export class SessionPool {
   /** 记一轮：发进去的文本 + 收回来的回答，都算进上下文。 */
   async recordTurn(
     platform: string,
-    input: { cid: string; url: string; sent: string; answer: string; title?: string },
+    input: {
+      cid: string;
+      url: string;
+      sent: string;
+      answer: string;
+      title?: string;
+      realPrompt?: number;
+      realCompletion?: number;
+    },
   ): Promise<SessionEntry> {
     const sentTokens = estimateTokens(input.sent);
-    const answerTokens = estimateTokens(input.answer);
+    // 站点给了真实完成量就用真实的
+    const answerTokens = input.realCompletion ?? estimateTokens(input.answer);
     return await this.mutate((data) => {
       const entry = normalizeEntry(platform, data.sessions[platform]);
       entry.cid = input.cid;
@@ -232,7 +243,14 @@ export class SessionPool {
       entry.turns += 1;
       entry.sent_tokens += sentTokens;
       entry.answer_tokens += answerTokens;
-      entry.context_tokens = entry.seed_tokens + entry.sent_tokens + entry.answer_tokens;
+      if (input.realPrompt && input.realPrompt > 0) {
+        // 抓到网页真实请求了：上下文 = 它这次发出去的 + 这次的回答。
+        entry.real_prompt_tokens = input.realPrompt;
+        entry.context_tokens = input.realPrompt + answerTokens;
+        entry.seed_tokens = Math.max(0, entry.context_tokens - entry.sent_tokens - entry.answer_tokens);
+      } else {
+        entry.context_tokens = entry.seed_tokens + entry.sent_tokens + entry.answer_tokens;
+      }
       entry.last_used = now();
       entry.log.push({
         at: entry.last_used,

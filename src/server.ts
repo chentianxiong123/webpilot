@@ -17,7 +17,7 @@ import {
 import { buildOpenAiToolCall, parseToolBlocks, type ToolDefinition } from "./tool_format.ts";
 import { buildFirstRoundPrompt, buildToolsMessage } from "./tool_prompt.ts";
 import { log } from "./log.ts";
-import { estimateUsage, type UsageLedger } from "./usage.ts";
+import { estimateUsage, type Usage, type UsageLedger } from "./usage.ts";
 
 /** 这一轮发的是哪一种设定：identity=自我介绍、tools=工具说明。 */
 export type SetupStage = "identity" | "tools";
@@ -32,7 +32,14 @@ export interface ChatBackend {
     platform: string,
     text: string,
     stage?: SetupStage,
-  ): Promise<{ answer: string; cid?: string; url?: string; cachedTokens?: number }>;
+  ): Promise<{
+    answer: string;
+    cid?: string;
+    url?: string;
+    cachedTokens?: number;
+    /** 站点自己记的那笔（真实 token） */
+    usage?: { prompt: number; completion: number; cached: number };
+  }>;
   /**
    * 这一页对话里已经发过哪些“设定”（自我介绍 / 工具说明）。
    * 给了就按它决定这轮要不要重发；不给（测试里的假后端）就当都没发过。
@@ -240,7 +247,17 @@ export class OpenAiServer {
         ? assistantToolCallsMessage(toolCalls, parsed.text || null)
         : { role: "assistant", content: parsed.text || null };
       log(`← ${platform} ${Date.now() - startedAt}ms 回答=${result.answer.length}字 工具调用=${toolCalls.length}`);
-      const usage = estimateUsage(sent.join("\n\n"), result.answer, result.cachedTokens ?? 0);
+      const estimated = estimateUsage(sent.join("\n\n"), result.answer, result.cachedTokens ?? 0);
+      // 站点自己记的那笔就是真账；没有才用我们自己的估算。
+      const usage: Usage = result.usage
+        ? {
+          prompt_tokens: result.usage.prompt,
+          completion_tokens: result.usage.completion,
+          total_tokens: result.usage.prompt + result.usage.completion,
+          fresh_tokens: Math.max(0, result.usage.prompt - result.usage.cached),
+          cached_tokens: result.usage.cached,
+        }
+        : estimated;
       await this.opts.usage?.record(platform, usage, result.cid ?? "");
       const cached = usage.cached_tokens ?? 0;
       const wireUsage = {

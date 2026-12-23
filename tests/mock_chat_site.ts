@@ -163,9 +163,14 @@ export class MockChatSite {
         input.value = "";
         add("user", text);
         loading.style.display = "block";
+        // 真站点每轮都把**服务端记的整段对话**发给模型（DOM 里裁掉气泡不影响请求内容）；
+        // 这里照样从服务端取历史，测「抓网页真实提示词」那条路。
+        const histRes = await fetch(BASE + "/api/history?cid=" + encodeURIComponent(cid));
+        const histData = await histRes.json();
+        const historyNow = [...histData.messages.map((m) => ({ role: m.role, content: m.text })), { role: "user", content: text }];
         const res = await fetch(BASE + "/api/send", {
           method: "POST", headers: {"content-type": "application/json"},
-          body: JSON.stringify({ cid, text }),
+          body: JSON.stringify({ cid, text, messages: historyNow }),
         });
         const data = await res.json();
         cid = data.cid;

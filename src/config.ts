@@ -17,6 +17,14 @@ export function selectorCandidates(value?: SelectorValue | null): string[] {
   return out;
 }
 
+export interface UsageApiSettings {
+  base: string;
+  channel?: number;
+  model?: string;
+  username?: string;
+  password?: string;
+}
+
 export interface ChatPlatformConfig {
   key: string;
   url: string;
@@ -31,6 +39,8 @@ export interface ChatPlatformConfig {
   generating_selector?: SelectorValue;
   /** 对话续接模式：url=地址栏 cid；title=侧边栏标题（商汤）；none=无会话标识（游乐场类） */
   conversation_mode?: "url" | "title" | "none";
+  /** 站点自己的账：游乐场把整段对话发出去，只有它知道真实 token。 */
+  usage_api?: UsageApiSettings;
   conversation_id_pattern?: string;
   conversation_url_fmt?: string;
   sidebar_item_selector?: SelectorValue;

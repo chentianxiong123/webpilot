@@ -11,6 +11,8 @@ export type SetupStage = keyof SessionSetup;
 import { BrowserError } from "./errors.ts";
 import { KeyedMutex } from "./locks.ts";
 import { PlatformRateLimiter } from "./rate_limits.ts";
+import { estimateTokens } from "./usage.ts";
+import { SiteUsageApi } from "./usage_api.ts";
 
 
 export interface ChatResult {
@@ -19,6 +21,8 @@ export interface ChatResult {
   url: string;
   /** 发送之前网页里已有的上下文 token 数（这一轮的缓存前缀）。 */
   cachedTokens?: number;
+  /** 站点自己记的那笔（真实 token） */
+  usage?: { prompt: number; completion: number; cached: number };
 }
 
 export interface TargetRuntime {
@@ -61,6 +65,8 @@ export class TargetSupervisor {
   private cdp: CdpSession | null = null;
   private targets = new Map<string, TargetRuntime>();
   private readonly sessions: SessionPool;
+  /** 平台 → 站点自己的账（配了 usage_api 才有） */
+  private readonly usageApis = new Map<string, SiteUsageApi>();
   private locks = new KeyedMutex();
   private limiter: PlatformRateLimiter;
   private timer: NodeJS.Timeout | null = null;
@@ -75,6 +81,9 @@ export class TargetSupervisor {
     this.opts = opts;
     this.sessions = new SessionPool(opts.stateDir);
     this.limiter = new PlatformRateLimiter(opts.stateDir);
+    for (const platform of opts.platforms) {
+      if (platform.usage_api) this.usageApis.set(platform.key, new SiteUsageApi(platform.usage_api));
+    }
   }
 
   async start(): Promise<void> {
@@ -294,7 +303,14 @@ export class TargetSupervisor {
         // 发出去了就把设定标记记上（页面里已经有了，后面别再重复发）。
         if (stage) await this.sessions.markSetup(platformKey, { [stage]: true });
         const answer = await target.chat.waitAnswer(text);
-        log(`  ${target.platform} 收到回答 ${Date.now() - t0}ms（${answer.length} 字）`);
+        // 网站自己的账最准：它把整段对话发出去，那笔 token 只有它知道。
+        const usageApi = this.usageApis.get(platformKey);
+        const real = usageApi ? await usageApi.lastUsage(t0) : null;
+        const realPrompt = real?.prompt ?? (await target.chat.realPromptTokens().catch(() => null));
+        log(
+          `  ${target.platform} 收到回答 ${Date.now() - t0}ms（${answer.length} 字）`
+          + (realPrompt ? ` 网页真实提示词 ${realPrompt} token` : " 没抓到网页请求，按自己累计"),
+        );
         const cid = await target.chat.currentCid().catch(() => "");
         const url = target.page.url();
         target.cid = cid;
@@ -304,10 +320,21 @@ export class TargetSupervisor {
           sent: text,
           answer,
           ...(stage === "identity" ? { title: text.split("\n")[0] ?? "" } : {}),
+          ...(realPrompt ? { realPrompt } : {}),
+          ...(real?.completion !== undefined ? { realCompletion: real.completion } : {}),
         });
         target.calls = entry.calls;
         await this.limiter.recordSuccess(platformKey);
-        return { answer, cid, url, cachedTokens };
+        // 缓存前缀用真实的：网页这次发出去的提示词 - 这轮新打的字
+        const freshNow = estimateTokens(text);
+        const realCached = realPrompt ? Math.max(0, realPrompt - freshNow) : cachedTokens;
+        return {
+          answer,
+          cid,
+          url,
+          cachedTokens: realCached,
+          ...(real ? { usage: { prompt: real.prompt, completion: real.completion, cached: realCached } } : {}),
+        };
       } catch (error) {
         target.last_error = error instanceof Error ? error.message : String(error);
         await this.limiter.recordFailure(platformKey, this.opts.rateLimit);
