@@ -116,7 +116,7 @@
 - `tests/config_profiles_more.test.ts`：多平台配置、profile 启动参数
 - `tests/e2e_mock.test.ts`：真实 Chrome headless + mock 网页 + 真实 HTTP/SSE 网关 + 模拟 pi 外部执行工具/回灌
 
-最近一次全量结果：**431 passed，0 failed，typecheck 0 错**。
+最近一次全量结果：**437 passed，0 failed，typecheck 0 错**。
 
 ## 3. 关键决策记录
 
@@ -284,16 +284,17 @@
 - 错误码映射较粗：除限速 429 外，多数 WebPilotError 映射为 400
 - `stream:true` 是合成 SSE，不是实时增量
 
-### 4.7 Profile 启动未接入 serve
+### 4.7 Profile 启动与 serve
 
-- `ProfileManager.launch()` 和 `launchArgs()` 已有。
-- CLI 仅有 `profiles list/create/inspect`，没有 `profiles launch`。
-- `serve` 不会自动启动 Chrome 或等待 CDP 就绪。
+- `ProfileManager.launch()` / `launchArgs()` 已有；CLI 已有 `profiles launch --root <dir> <name> --port 9222 [--headless]`（会等 CDP 就绪）。
+- `serve` 仍不会自动启动 Chrome：需先 `profiles launch` 或用户自己开好带 CDP 的 Chrome。
+- 限速配置已接线：配置里的 `rate_limit.{max_rounds_per_day,platform_cooldown_s}` 和 CLI `--max-rounds-per-day` / `--platform-cooldown-s` 会传给 `TargetSupervisor`。
 
-### 4.8 跨进程状态并发
+### 4.8 跨进程状态并发（已修）
 
-- 限速文件、会话状态文件在同一进程内有锁保护。
-- 多个 `serve` 进程共用同一个 `state_dir` 时没有跨进程文件锁，可能互相覆盖。
+- `src/file_lock.ts`：`FileMutex`（O_EXCL 锁文件 + 残留锁按 mtime 清理 + 超时报错）+ `atomicWriteFile`（临时文件 + rename）。
+- `limits.json` 读改写与 `sessions/*.json` 写入都走文件锁 + 原子写；多个 serve 进程共用 state_dir 不再互相覆盖。
+- 有并发写与残留锁的回归测试（`tests/infra_mock.test.ts`）。
 
 ## 5. 下一步建议（按优先级）
 

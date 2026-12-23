@@ -92,3 +92,22 @@ test("config: selectorCandidates 支持字符串/分号/数组并去重去空", 
   assert.deepEqual(selectorCandidates(""), []);
   assert.deepEqual(selectorCandidates(undefined), []);
 });
+
+test("config: rate_limit 解析与校验（CLI/supervisor 能拿到）", async () => {
+  const { parseAppConfig } = await import("../src/config.ts");
+  const basePlatform = {
+    key: "p1", url: "http://x/", page_url_contains: "http://x/",
+    input_selector: "#in", message_selector: "#msg",
+    conversation_mode: "none",
+  };
+  const parsed = parseAppConfig({
+    platforms: [basePlatform],
+    rate_limit: { max_rounds_per_day: 5, platform_cooldown_s: 0 },
+  });
+  assert.deepEqual(parsed.rate_limit, { max_rounds_per_day: 5, platform_cooldown_s: 0 });
+  const empty = parseAppConfig({ platforms: [basePlatform] });
+  assert.equal(empty.rate_limit, undefined);
+  assert.throws(() => parseAppConfig({ platforms: [basePlatform], rate_limit: [] }), /rate_limit 必须是对象/);
+  assert.throws(() => parseAppConfig({ platforms: [basePlatform], rate_limit: { max_rounds_per_day: -1 } }), /非负数字/);
+  assert.throws(() => parseAppConfig({ platforms: [basePlatform], rate_limit: { platform_cooldown_s: "5" } }), /非负数字/);
+});

@@ -130,10 +130,36 @@ export function validatePlatformConfig(cfg: ChatPlatformConfig): ChatPlatformCon
   return cfg;
 }
 
+export interface RateLimitConfig {
+  max_rounds_per_day?: number;
+  platform_cooldown_s?: number;
+}
+
 export interface AppRuntimeConfig {
   cdp_url?: string;
   state_dir?: string;
+  rate_limit?: RateLimitConfig;
   platforms: ChatPlatformConfig[];
+}
+
+function parseRateLimit(raw: unknown): RateLimitConfig {
+  if (raw === undefined) return {};
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error("rate_limit 必须是对象");
+  const obj = raw as Record<string, unknown>;
+  const out: RateLimitConfig = {};
+  if (obj.max_rounds_per_day !== undefined) {
+    if (typeof obj.max_rounds_per_day !== "number" || !Number.isFinite(obj.max_rounds_per_day) || obj.max_rounds_per_day < 0) {
+      throw new Error("rate_limit.max_rounds_per_day 必须是非负数字");
+    }
+    out.max_rounds_per_day = obj.max_rounds_per_day;
+  }
+  if (obj.platform_cooldown_s !== undefined) {
+    if (typeof obj.platform_cooldown_s !== "number" || !Number.isFinite(obj.platform_cooldown_s) || obj.platform_cooldown_s < 0) {
+      throw new Error("rate_limit.platform_cooldown_s 必须是非负数字");
+    }
+    out.platform_cooldown_s = obj.platform_cooldown_s;
+  }
+  return out;
 }
 
 function assertUniquePlatforms(platforms: ChatPlatformConfig[]): ChatPlatformConfig[] {
@@ -154,9 +180,11 @@ export function parseAppConfig(raw: unknown): AppRuntimeConfig {
   const obj = raw as Record<string, unknown>;
   if ("platforms" in obj && !Array.isArray(obj.platforms)) throw new Error("platforms 必须是数组");
   if (Array.isArray(obj.platforms)) {
+    const rateLimit = parseRateLimit(obj.rate_limit);
     return {
       ...(typeof obj.cdp_url === "string" ? { cdp_url: obj.cdp_url } : {}),
       ...(typeof obj.state_dir === "string" ? { state_dir: obj.state_dir } : {}),
+      ...(Object.keys(rateLimit).length > 0 ? { rate_limit: rateLimit } : {}),
       platforms: assertUniquePlatforms(obj.platforms.map((item) => validatePlatformConfig(item as ChatPlatformConfig))),
     };
   }

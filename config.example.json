@@ -1,6 +1,7 @@
 {
   "cdp_url": "http://127.0.0.1:9222",
   "state_dir": "state",
+  "rate_limit": { "max_rounds_per_day": 40, "platform_cooldown_s": 300 },
   "platforms": [
     {
       "key": "mock",

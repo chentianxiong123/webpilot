@@ -13,7 +13,9 @@ function usage(): void {
 用法:
   node src/cli.ts parse <file>
   node src/cli.ts serve --platform <platform.json> --cdp <url> [--state-dir state] [--port 8787] [--token KEY]
+      [--max-rounds-per-day N] [--platform-cooldown-s N]
   node src/cli.ts serve --config <config.json> [--cdp <url>] [--state-dir state] [--port 8787] [--token KEY]
+      [--max-rounds-per-day N] [--platform-cooldown-s N]
   node src/cli.ts profiles list --root <dir>
   node src/cli.ts profiles create --root <dir> <name>
   node src/cli.ts profiles inspect --root <dir> <name>
@@ -73,11 +75,16 @@ async function main(): Promise<void> {
     const platforms: ChatPlatformConfig[] = [];
     let configCdp: string | undefined;
     let configState: string | undefined;
+    let configRateLimit: { max_rounds_per_day?: number; platform_cooldown_s?: number } = {};
     for (const file of files) {
       const loaded = await loadAppConfigFile(file);
       platforms.push(...loaded.platforms);
       configCdp = loaded.cdp_url ?? configCdp;
       configState = loaded.state_dir ?? configState;
+      if (loaded.rate_limit) {
+        if (loaded.rate_limit.max_rounds_per_day !== undefined) configRateLimit.max_rounds_per_day = loaded.rate_limit.max_rounds_per_day;
+        if (loaded.rate_limit.platform_cooldown_s !== undefined) configRateLimit.platform_cooldown_s = loaded.rate_limit.platform_cooldown_s;
+      }
     }
     const keys = new Set(platforms.map((p) => p.key));
     if (keys.size !== platforms.length) throw new Error("多个配置中存在重复平台 key");
@@ -86,7 +93,25 @@ async function main(): Promise<void> {
     const stateDir = resolve(optionValue(rest, "--state-dir", configState ?? "state")!);
     const port = Number(optionValue(rest, "--port", "8787"));
     const token = optionValue(rest, "--token");
-    const supervisor = new TargetSupervisor({ cdpUrl, platforms, stateDir });
+    const maxRoundsRaw = optionValue(rest, "--max-rounds-per-day");
+    const cooldownRaw = optionValue(rest, "--platform-cooldown-s");
+    const rateLimit: { max_rounds_per_day?: number; platform_cooldown_s?: number } = { ...configRateLimit };
+    if (maxRoundsRaw !== undefined) {
+      const n = Number(maxRoundsRaw);
+      if (!Number.isFinite(n) || n < 0) throw new Error("--max-rounds-per-day 必须是非负数字");
+      rateLimit.max_rounds_per_day = n;
+    }
+    if (cooldownRaw !== undefined) {
+      const n = Number(cooldownRaw);
+      if (!Number.isFinite(n) || n < 0) throw new Error("--platform-cooldown-s 必须是非负数字");
+      rateLimit.platform_cooldown_s = n;
+    }
+    const supervisor = new TargetSupervisor({
+      cdpUrl,
+      platforms,
+      stateDir,
+      ...(Object.keys(rateLimit).length > 0 ? { rateLimit } : {}),
+    });
     await supervisor.start();
     const server = new OpenAiServer({
       backend: {
