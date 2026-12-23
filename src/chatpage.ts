@@ -27,6 +27,10 @@ interface AnswerBaseline {
   prompt: string;
   /** 发送前已有的用户消息条数：用户行数量增长比文本比对可靠得多（markdown 会改写文本） */
   users: number;
+  /** 发送前最后一个回答气泡自带的时间戳（有就拿来判新回答）。 */
+  stamp: string;
+  /** 是否成功在页面里钉住了「发送前最后一个回答节点」。 */
+  pinned: boolean;
 }
 
 export interface UploadPayload {
@@ -385,24 +389,35 @@ export class PlaywrightChatPage {
   }
 
   private async captureBaseline(prompt: string): Promise<void> {
+    const scan = await this.assistantScan(true);
     const texts = await this.assistantTexts();
     const users = await this.userRowCount();
-    this.baseline = { count: texts.length, last: texts.at(-1) ?? "", prompt, users };
-  }
-
-  /**
-   * 页面上还有几条消息（用户行 + 回答行）。**只用来判断会话是不是被清空了**，不参与计量：
-   * 站点会卸载旧气泡，DOM 量不准。
-   */
-  async conversationSize(): Promise<number> {
-    const userSelectors = selectorCandidates(this.config.user_selector);
-    const answerSelectors = selectorCandidates(this.config.assistant_selector ?? this.config.message_selector);
-    if (userSelectors.length === 0 && answerSelectors.length === 0) return 0;
-    return await this.page.evaluate(({ userSelectors, answerSelectors }) => {
-      let n = 0;
-      for (const sel of [...userSelectors, ...answerSelectors]) n += document.querySelectorAll(sel).length;
-      return n;
-    }, { userSelectors, answerSelectors });
+    // 在页面里钉住「当前最后一个回答节点」：下一轮只要不是这个节点，就是新回答。
+    // 不看页面条数、不看文字内容——虚拟化会让条数不变，模型也可能连着两次回同样的话。
+    const pinned = await this.page.evaluate((selectors) => {
+      const w = window as unknown as { __wpBaselineNode?: Element | null };
+      const visible = (el: Element): boolean => {
+        const style = getComputedStyle(el);
+        return style.display !== "none" && style.visibility !== "hidden" && (el as HTMLElement).offsetParent !== null;
+      };
+      for (const selector of selectors) {
+        const nodes = Array.from(document.querySelectorAll(selector)).filter(visible);
+        if (nodes.length > 0) {
+          w.__wpBaselineNode = nodes[nodes.length - 1]!;
+          return true;
+        }
+      }
+      w.__wpBaselineNode = null;
+      return false;
+    }, selectorCandidates(this.config.assistant_selector ?? this.config.message_selector));
+    this.baseline = {
+      count: texts.length,
+      last: texts.at(-1) ?? "",
+      prompt,
+      users,
+      stamp: scan.stamp,
+      pinned: Boolean(pinned),
+    };
   }
 
   /**
@@ -477,7 +492,9 @@ export class PlaywrightChatPage {
    * 读回答区。`lastOnly=true` 时只序列化最后一个气泡并附带总数——
    * 等待回答的循环每醒一次都要调，长回答下没必要把前面所有气泡重算一遍。
    */
-  private async assistantScan(lastOnly: boolean): Promise<{ count: number; texts: string[] }> {
+  private async assistantScan(
+    lastOnly: boolean,
+  ): Promise<{ count: number; texts: string[]; stamp: string; sameNode: boolean }> {
     const selectors = selectorCandidates(this.config.assistant_selector ?? this.config.message_selector);
     const exclude = this.cfg().exclude_selectors;
     const scanned = await this.page.evaluate(({ selectors, exclude, lastOnly }) => {
@@ -560,15 +577,31 @@ export class PlaywrightChatPage {
         };
         return walk(root).replace(/\n{3,}/g, "\n\n").trim();
       };
+      const w = window as unknown as { __wpBaselineNode?: Element | null };
       for (const selector of selectors) {
         const nodes = Array.from(document.querySelectorAll(selector)).filter(visible);
         if (nodes.length === 0) continue;
-        const picked = lastOnly ? [nodes[nodes.length - 1]!] : nodes;
-        return { count: nodes.length, texts: picked.map(serialize) };
+        const last = nodes[nodes.length - 1]!;
+        const picked = lastOnly ? [last] : nodes;
+        // 站点会虚拟化：加一条新的同时删一条旧的，数量不变；回答文字还可能和上一条一模一样
+        // （比如连着问两次、模型两次都回“收到”）。所以除了数量，还要看**是不是同一个节点**，
+        // 以及气泡自带的时间戳。
+        const stamp = (last.querySelector("time")?.textContent || "").trim();
+        return {
+          count: nodes.length,
+          texts: picked.map(serialize),
+          stamp,
+          sameNode: w.__wpBaselineNode ? last === w.__wpBaselineNode : false,
+        };
       }
-      return { count: 0, texts: [] as string[] };
+      return { count: 0, texts: [] as string[], stamp: "", sameNode: false };
     }, { selectors, exclude, lastOnly });
-    return { count: scanned.count, texts: scanned.texts.map((text) => text.trim()) };
+    return {
+      count: scanned.count,
+      texts: scanned.texts.map((text) => text.trim()),
+      stamp: scanned.stamp,
+      sameNode: scanned.sameNode,
+    };
   }
 
   private async promptVisible(prompt: string): Promise<boolean> {
@@ -871,7 +904,9 @@ export class PlaywrightChatPage {
       // 只取最后一个气泡：新气泡出现（count 变大）就是本轮回答，没变大就看末条是否变了。
       const snapshot = await this.assistantScan(true);
       const lastText = snapshot.texts.at(-1) ?? "";
-      const newBubble = snapshot.count > this.baseline!.count;
+      const newBubble = snapshot.count > this.baseline!.count
+        || (this.baseline!.pinned && !snapshot.sameNode)
+        || Boolean(snapshot.stamp && this.baseline!.stamp && snapshot.stamp !== this.baseline!.stamp);
       // 判「发出去了没有」有两个证据：用户行变多，或者**回答气泡已经多了一个**。
       // 后者更强——站点会把旧气泡卸载、把代码块渲染成带行号/语言标签的样子，
       // 光比文本会判失败（真机踩过：消息发出去了、模型也答完了，这里却一直认为没发出，等到超时）。

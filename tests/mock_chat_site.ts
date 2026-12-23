@@ -19,6 +19,8 @@ export class MockChatSite {
   defaultReply = "已收到。";
   /** 模拟站点 markdown 改写用户消息：把纯数字行吃掉（真实站点会这样） */
   mangleUser = false;
+  /** >0 时只保留最近这么多条消息（模拟站点虚拟化：加新的、删旧的，DOM 条数不变）。 */
+  maxRows = 0;
   /** 模拟 CodeMirror 代码块：带行号栏和语言标签栏（真实站点会这样） */
   codeMirror = false;
   /** 模拟真实站点：代码块外壳（只有语言标签）先出现，正文晚一点才渲染。 */
@@ -61,6 +63,7 @@ export class MockChatSite {
       const MANGLE = ${this.mangleUser ? "true" : "false"};
       const CODEMIRROR = ${this.codeMirror ? "true" : "false"};
       const SHELL_MS = ${this.shellFirstMs};
+      const MAX_ROWS = ${this.maxRows};
       let cid = (location.pathname.match(/\\/chat\\/([a-f0-9]+)/) || [])[1] || "";
       const messages = document.getElementById("messages");
       const loading = document.getElementById("loading");
@@ -127,6 +130,8 @@ export class MockChatSite {
         if (CODEMIRROR && role === "assistant" && shown.includes(FENCE)) renderCodeBlocks(div, shown);
         else div.textContent = shown;
         messages.appendChild(div);
+        // 虚拟化：超过上限就把最旧的删掉（条数不变，靠条数判新回答会失灵）
+        while (MAX_ROWS > 0 && messages.children.length > MAX_ROWS) messages.removeChild(messages.children[0]);
         return div;
       }
       async function load() {

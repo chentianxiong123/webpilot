@@ -244,16 +244,17 @@ export class TargetSupervisor {
         // 都由我们自己记。DOM 只在两处被问一句：会话是不是被清空了、cid 是不是变了。
         const platformKey = target.platform;
         const cidBefore = await target.chat.currentCid().catch(() => "");
-        const size = await target.chat.conversationSize().catch(() => -1);
         const previous = await this.sessions.get(platformKey);
+        // 会话什么时候开始、什么时候结束，由我们自己决定（老项目 SessionPool 的做法）。
+        // **不看 DOM 里还剩几条消息**：站点会虚拟化/卸载气泡，数出来时多时少，
+        // 拿它判断「是不是新会话」就会每问两句重发一遍设定。
+        const backToHome = Boolean(previous?.cid) && !cidBefore; // 页面回到首页 = 开了新会话
         const switched = Boolean(cidBefore && previous?.cid && cidBefore !== previous.cid);
-        if (size === 0 || switched || !previous) {
+        if (!previous || backToHome || switched) {
           await this.sessions.begin(platformKey, { cid: cidBefore, url: target.page.url() });
-        }
-        const before = await this.sessions.get(platformKey);
-        if (size > 0 && (before?.context_tokens ?? 0) === 0) {
-          // 账本还是空的但页面已有历史：先用页面下限当一次种子，之后纯自己累计。
-          await this.sessions.seed(platformKey, await target.chat.conversationTokens().catch(() => 0));
+          // 页面里已经有历史（换进程接手/用户手动聊过）→ 用下限当起点，并认定设定已发。
+          const existing = await target.chat.conversationTokens().catch(() => 0);
+          if (existing > 0) await this.sessions.seed(platformKey, existing);
         }
         const cachedTokens = (await this.sessions.get(platformKey))?.context_tokens ?? 0;
         await target.chat.send(text);

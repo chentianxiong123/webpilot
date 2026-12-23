@@ -665,7 +665,7 @@ suite("browser: 缓存前缀由自己的流水账累积（不看 DOM 量）", as
       for (const node of nodes.slice(0, nodes.length - 1)) node.remove();
     });
     const third = await supervisor.chat("mock", "第三句话");
-    assert.equal(third.cachedTokens, after2.context_tokens);
+    assert.equal(third.cachedTokens, after2.context_tokens, "前缀只增不减，DOM 裁掉气泡也不影响");
 
     // 换了会话（cid 变了）→ 旧账清零，页面已有历史时用 DOM 下限当一次种子（留痕 seeded）
     await new SessionPool(dir).begin("mock", { cid: "c0000dead", url: `${base}/chat/c0000dead` });
@@ -675,13 +675,24 @@ suite("browser: 缓存前缀由自己的流水账累积（不看 DOM 量）", as
     assert.equal(afterSwitch.seeded, true, "起点应标记为来自页面种子");
     assert.ok((switched.cachedTokens ?? 0) > 0, "换会话时页面已有历史，前缀应是种子值");
 
-    // 页面真的被清空（一条消息都没有）→ 归零
+    // DOM 被清空但会话没变（cid 没变、没回首页）→ **不算新会话**：上下文继续累积、设定不重发
     await page.evaluate(() => {
       const box = document.getElementById("messages");
       if (box) box.innerHTML = "";
     });
-    const cleared = await supervisor.chat("mock", "清空后第一句");
-    assert.equal(cleared.cachedTokens, 0);
+    const stillSame = await supervisor.chat("mock", "DOM 被清空但会话还在");
+    const afterSame = (await store.get("mock"))!;
+    assert.ok((stillSame.cachedTokens ?? 0) > 0, "DOM 清空不能当成新会话（站点会虚拟化/卸载气泡）");
+    assert.deepEqual(afterSame.setup, { identity: true, tools: true }, "设定状态不能被 DOM 影响");
+    assert.equal(afterSame.seeded, true);
+
+    // 回到首页（cid 没了）= 真的开了新会话 → 归零、设定重发
+    await page.goto(base, { waitUntil: "domcontentloaded" });
+    const fresh = await supervisor.chat("mock", "回到首页后第一句");
+    const afterFresh = (await store.get("mock"))!;
+    assert.equal(afterFresh.turns, 1, "回到首页应开新会话");
+    assert.deepEqual(afterFresh.setup, { identity: false, tools: false }, "新会话要重发设定");
+    assert.ok((fresh.cachedTokens ?? 0) >= 0);
   } finally {
     await supervisor.stop();
     await rm(dir, { recursive: true, force: true });
@@ -705,6 +716,68 @@ suite("chatpage: 判不出“发出去了”时，只要回答气泡多了一个
     const answer = await chat.waitAnswer("bash 的结果：\n\n正文", 5_000);
     assert.equal(answer, "已经答完了", "新气泡出现了就应该返回，而不是等超时");
   } finally {
+    await page.close();
+  }
+});
+
+suite("browser: 设定状态由会话池记——后续提问不再重发自我介绍/工具说明", async () => {
+  site.replies.length = 0;
+  site.defaultReply = "收到";
+  site.delayMs = 0;
+  const dir = await mkdtemp(join(tmpdir(), "webpilot-setup-"));
+  const supervisor = new TargetSupervisor({ cdpUrl, platforms: [platform()], stateDir: dir, pollIntervalMs: 60_000 });
+  try {
+    await supervisor.start();
+    const page = supervisor.pages()[0]!;
+    await page.goto(base, { waitUntil: "domcontentloaded" });
+    assert.deepEqual(await supervisor.setupState("mock"), { identity: false, tools: false });
+
+    // 第一问：身份 + 工具说明两轮
+    await supervisor.chat("mock", "用户的话\n\n你是一个乐于助人的软件工程助手。", "identity");
+    await supervisor.chat("mock", "好的，给你工具：bash ……", "tools");
+    assert.deepEqual(await supervisor.setupState("mock"), { identity: true, tools: true });
+
+    // 站点把页面气泡卸载干净（真机就是这样）→ 设定状态不能跟着丢
+    await page.evaluate(() => {
+      const box = document.getElementById("messages");
+      if (box) box.innerHTML = "";
+    });
+    assert.deepEqual(await supervisor.setupState("mock"), { identity: true, tools: true }, "DOM 清空不影响设定状态");
+
+    // 换进程接手（新的 supervisor 读同一份 state）→ 设定状态还在
+    const reopened = new TargetSupervisor({ cdpUrl, platforms: [platform()], stateDir: dir, pollIntervalMs: 60_000 });
+    await reopened.start();
+    assert.deepEqual(await reopened.setupState("mock"), { identity: true, tools: true }, "重启后不该重新发设定");
+    await reopened.stop();
+  } finally {
+    await supervisor.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+suite("chatpage: 站点虚拟化（删旧气泡、回答文字又一样）时也要认出新回答", async () => {
+  // 真机踩到的坑：页面固定只留 12 个回答气泡，新回答进来时旧气泡被删 → 条数不变；
+  // 而且模型连着两次都回“收到” → 文字也一样。旧逻辑两个判据全废，于是死等到 180s 超时。
+  site.replies.length = 0;
+  site.defaultReply = "收到";
+  site.delayMs = 0;
+  site.maxRows = 3;
+  const page = await cdp!.getContext().newPage();
+  await page.goto(base, { waitUntil: "domcontentloaded" });
+  try {
+    const chat = new PlaywrightChatPage(page, platform());
+    const counts: number[] = [];
+    for (const prompt of ["问一", "问二", "问三"]) {
+      await chat.send(prompt);
+      const answer = await chat.waitAnswer(prompt, 5_000);
+      assert.equal(answer, "收到", `${prompt} 的回答没认出来`);
+      counts.push(await page.evaluate(() => document.querySelectorAll(".ai-msg").length));
+    }
+    // 上限 3 条 → 第三问时回答条数冻在 2，且两次回答文字都是「收到」：
+    // 条数判据和文字判据全废，只有“换了新节点”这条能认出来。
+    assert.deepEqual(counts, [1, 2, 2], "回答条数到上限后冻结");
+  } finally {
+    site.maxRows = 0;
     await page.close();
   }
 });

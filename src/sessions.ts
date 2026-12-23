@@ -153,14 +153,19 @@ export class SessionPool {
     });
   }
 
-  /** 一次性种子：账本为空但页面已有历史时，用页面下限当起点（`seeded` 留痕）。 */
-  async seed(platform: string, tokens: number): Promise<void> {
+  /**
+   * 一次性种子：会话池里没有记录、但页面已经有历史（换进程接手、或用户先手动聊过）。
+   * 用页面下限当上下文起点，并且**认定设定已经发过**——页面里已经有对话，
+   * 再从头自我介绍一遍、再给一次工具说明，就是用户骂的「每轮都重复设定」。
+   */
+  async seed(platform: string, tokens: number, opts: { setupSent?: boolean } = {}): Promise<void> {
     if (tokens <= 0) return;
     await this.mutate((data) => {
       const entry = normalizeEntry(platform, data.sessions[platform]);
       if (entry.turns > 0 || entry.context_tokens > 0) return;
       entry.context_tokens = tokens;
       entry.seeded = true;
+      if (opts.setupSent !== false) entry.setup = { identity: true, tools: true };
       entry.last_used = now();
       data.sessions[platform] = entry;
     });
