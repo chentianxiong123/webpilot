@@ -28,7 +28,12 @@ import { FileMutex, atomicWriteFile } from "./file_lock.ts";
 import { estimateTokens } from "./usage.ts";
 
 /** 流水保留最近多少轮（只影响文件大小，不影响累计值）。 */
-const PROBE_CAP = 200;
+/**
+ * 每个会话留多少条指纹。不能太小：压缩 blob 里装的是**较早**那段对话
+ * （最近的 `keepRecentTokens` 不参与摘要），而 pi 每轮都重发全量历史，
+ * 指纹按插入顺序截断，cap 太小会把 blob 里那部分正好挤掉。
+ */
+const PROBE_CAP = 2000;
 const KEEP_TURNS = 200;
 
 export interface SessionSetup {
@@ -117,6 +122,8 @@ function normalizeEntry(platform: string, raw: Partial<SessionEntry> | undefined
     platform: raw.platform ?? platform,
     setup: { ...base.setup, ...(raw.setup ?? {}) },
     probes: raw.probes ?? [],
+    // 老账本里叫 fingerprints（按整条 hash），已经不用了，读进来直接丢掉，别再写回去
+    fingerprints: undefined as never,
     log: raw.log ?? [],
   };
   // 老账本没有 seed_tokens：用「上下文 - 已记流水」倒推，保证不变量成立。
