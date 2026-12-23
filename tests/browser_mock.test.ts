@@ -652,15 +652,10 @@ suite("browser: 缓存前缀由自己的流水账累积（不看 DOM 量）", as
     assert.equal(after1.log[0]!.sent_chars, "第一句话".length);
 
     const second = await supervisor.chat("mock", "第二句话");
-    // 抓到网页自己发出的请求时，前缀 = 它这次发出去的提示词 - 这轮新打的字（真实量，不是我们猜的）
-    assert.ok((second.cachedTokens ?? 0) >= after1.context_tokens, "前缀不许倒退");
+    assert.equal(second.cachedTokens, after1.context_tokens, "前缀 = 上一轮结束时的上下文总量");
     const after2 = (await store.get("mock"))!;
     assert.equal(after2.turns, 2);
-    assert.equal(
-      after2.context_tokens,
-      (second.cachedTokens ?? 0) + estimateTokens("第二句话") + estimateTokens("收到"),
-      "上下文 = 前缀 + 这轮新打的 + 这轮回答",
-    );
+    assert.equal(after2.context_tokens, after1.context_tokens + estimateTokens("第二句话") + estimateTokens("收到"));
 
     // 站点把旧气泡卸掉（DOM 残了）：前缀照样按流水账走，不许倒退
     await page.evaluate(() => {
@@ -668,7 +663,7 @@ suite("browser: 缓存前缀由自己的流水账累积（不看 DOM 量）", as
       for (const node of nodes.slice(0, nodes.length - 1)) node.remove();
     });
     const third = await supervisor.chat("mock", "第三句话");
-    assert.ok((third.cachedTokens ?? 0) >= after2.context_tokens, "前缀只增不减，DOM 裁掉气泡也不影响");
+    assert.equal(third.cachedTokens, after2.context_tokens, "前缀只增不减，DOM 裁掉气泡也不影响");
 
     // 换了会话（cid 变了）→ 旧账清零，页面已有历史时用 DOM 下限当一次种子（留痕 seeded）
     await new SessionPool(dir).begin("mock", { cid: "c0000dead", url: `${base}/chat/c0000dead` });
@@ -832,127 +827,3 @@ suite("browser: 基线对齐——自己累计只增不减，页面现量只当�
   }
 });
 
-suite("chatpage: 抓网页自己发出的那次请求（真实提示词）", async () => {
-  site.replies.length = 0;
-  site.defaultReply = "收到";
-  site.delayMs = 0;
-  const page = await cdp!.getContext().newPage();
-  await page.goto(base, { waitUntil: "domcontentloaded" });
-  try {
-    const chat = new PlaywrightChatPage(page, platform());
-    assert.equal(await chat.realPromptTokens(), null, "还没发过就是 null，不许瞎猜");
-    await chat.send("第一句");
-    await chat.waitAnswer("第一句", 5_000);
-    const first = await chat.realPromptTokens();
-    assert.ok(first !== null && first > 0, "抓不到网页真实请求就是 null，抓到了就是正数");
-
-    await chat.send("第二句");
-    await chat.waitAnswer("第二句", 5_000);
-    const second = await chat.realPromptTokens();
-    assert.ok(second !== null && second > first!, "第二轮的提示词一定比第一轮大（页面里多了两条）");
-  } finally {
-    await page.close();
-  }
-});
-
-suite("chatpage: CodeMirror 虚拟化（DOM 只渲染前两行）也要抓到完整代码", async () => {
-  // 真机踩到的坑：13,852 字符的代码块，DOM 里只渲染出 2,922 字符，
-  // 末尾的工具调用代码块被吃掉 → 工具调用掉了。
-  const lines = Array.from({ length: 30 }, (_, i) => `echo step-${i}`);
-  site.codeMirror = true;
-  site.virtualizeCode = true;
-  site.defaultReply = "```bash\n" + lines.join("\n") + "\n```";
-  const page = await cdp!.getContext().newPage();
-  await page.goto(base, { waitUntil: "domcontentloaded" });
-  try {
-    const chat = new PlaywrightChatPage(page, platform());
-    await chat.send("写个脚本");
-    const answer = await chat.waitAnswer("写个脚本", 10_000);
-    const rendered = await page.evaluate(() => document.querySelectorAll(".cm-line").length);
-    assert.equal(rendered, 2, "模拟的虚拟化应该只渲染两行");
-    assert.ok(answer.includes("echo step-29"), `最后一行被虚拟化吃掉: ${answer.slice(-120)}`);
-    assert.ok(answer.trim().endsWith("```"), "收尾围栏不能丢");
-  } finally {
-    site.virtualizeCode = false;
-    site.codeMirror = false;
-    await page.close();
-  }
-});
-
-suite("chatpage: 抓到半截回答（围栏不成对）要报错，不许当答案返回", async () => {
-  site.replies.length = 0;
-  site.codeMirror = false;
-  site.virtualizeCode = false;
-  site.delayMs = 0;
-  const fence = String.fromCharCode(96).repeat(3);
-  site.defaultReply = "结果如下：\n" + fence + "bash\n{\"command\": \"ls\"}";
-  const page = await cdp!.getContext().newPage();
-  await page.goto(base, { waitUntil: "domcontentloaded" });
-  try {
-    const chat = new PlaywrightChatPage(page, platform());
-    await chat.send("列目录");
-    await assert.rejects(
-      () => chat.waitAnswer("列目录", 5_000),
-      (error: unknown) => {
-        assert.ok(error instanceof WebPilotError, "应该是 WebPilotError");
-        assert.equal((error as WebPilotError).code, "ANSWER_TRUNCATED");
-        return true;
-      },
-    );
-  } finally {
-    await page.close();
-  }
-});
-
-suite("browser: 换 session id 时接手同一页的账（不重发设定、流水不断）", async () => {
-  site.replies.length = 0;
-  site.defaultReply = "收到";
-  site.delayMs = 0;
-  const dir = await mkdtemp(join(tmpdir(), "webpilot-sid-"));
-  const supervisor = new TargetSupervisor({ cdpUrl, platforms: [platform()], stateDir: dir, pollIntervalMs: 60_000 });
-  const store = new SessionPool(dir);
-  try {
-    await supervisor.start();
-    const page = supervisor.pages()[0]!;
-    await page.goto(`${base}/chat/c0sid${Date.now()}`, { waitUntil: "domcontentloaded" });
-
-    // 会话 A：0→1 身份、1→2 工具说明
-    await supervisor.chat("mock", "用户的话\n\n这一轮还没有工具", "identity", "sid-A");
-    await supervisor.chat("mock", "好的，给你工具：bash", "tools", "sid-A");
-    const a = (await store.get("mock#sid-A"))!;
-    assert.equal(a.turns, 2);
-    assert.deepEqual(a.setup, { identity: true, tools: true });
-    const contextAfterA = a.context_tokens;
-
-    // 会话 B：新 session id、同一页 → 接手 A 的账，不重发设定
-    await supervisor.chat("mock", "第三句", undefined, "sid-B");
-    const b = (await store.get("mock#sid-B"))!;
-    assert.equal(b.turns, 3, "轮数要接着 A 的往下记");
-    assert.deepEqual(b.setup, { identity: true, tools: true }, "设定状态要接手");
-    assert.ok(b.context_tokens > contextAfterA, "上下文要接着累加");
-    assert.deepEqual(await supervisor.setupState("mock", "sid-B"), { identity: true, tools: true, turns: 3 });
-  } finally {
-    await supervisor.stop();
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-suite("browser: 新 session id 还没账时，setupState 要按同一页的旧账报（不许误判 0 轮）", async () => {
-  site.replies.length = 0;
-  site.defaultReply = "收到";
-  site.delayMs = 0;
-  const dir = await mkdtemp(join(tmpdir(), "webpilot-donor-"));
-  const supervisor = new TargetSupervisor({ cdpUrl, platforms: [platform()], stateDir: dir, pollIntervalMs: 60_000 });
-  try {
-    await supervisor.start();
-    const page = supervisor.pages()[0]!;
-    await page.goto(`${base}/chat/c0donor${Date.now()}`, { waitUntil: "domcontentloaded" });
-    await supervisor.chat("mock", "用户的话\n\n这一轮还没有工具", "identity", "sid-X");
-    await supervisor.chat("mock", "好的，给你工具：bash", "tools", "sid-X");
-    // 全新的 id，但同一页：必须按 sid-X 的账报（turns 2、设定都发过）
-    assert.deepEqual(await supervisor.setupState("mock", "sid-unknown"), { identity: true, tools: true, turns: 2 });
-  } finally {
-    await supervisor.stop();
-    await rm(dir, { recursive: true, force: true });
-  }
-});

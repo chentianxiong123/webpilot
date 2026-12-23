@@ -64,8 +64,6 @@ export interface SessionEntry {
   context_tokens: number;
   /** 上一次页面现量（下限，诊断用；站点会裁剪气泡，所以它可能小于 context_tokens）。 */
   page_tokens?: number;
-  /** 网页自己发出的那次请求的真实提示词 token（CDP 抓到的 messages 量出来的）。 */
-  real_prompt_tokens?: number;
   sent_tokens: number;
   answer_tokens: number;
   /** true = 起点那部分是从页面补的（账本为空但页面已有历史），不是我们记的。 */
@@ -246,7 +244,6 @@ export class SessionPool {
       entry.context_tokens = donor.context_tokens;
       entry.seeded = donor.seeded;
       if (donor.page_tokens !== undefined) entry.page_tokens = donor.page_tokens;
-      if (donor.real_prompt_tokens !== undefined) entry.real_prompt_tokens = donor.real_prompt_tokens;
       entry.log = [...donor.log];
       entry.last_used = now();
       data.sessions[key] = entry;
@@ -274,15 +271,13 @@ export class SessionPool {
       sent: string;
       answer: string;
       title?: string;
-      realPrompt?: number;
-      realCompletion?: number;
       platform?: string;
       sessionId?: string;
     },
   ): Promise<SessionEntry> {
+    // 老项目口径：全部自己累计，不读站点后台、不查它的日志。
     const sentTokens = estimateTokens(input.sent);
-    // 站点给了真实完成量就用真实的
-    const answerTokens = input.realCompletion ?? estimateTokens(input.answer);
+    const answerTokens = estimateTokens(input.answer);
     return await this.mutate((data) => {
       const entry = normalizeEntry(key, data.sessions[key]);
       if (input.platform) entry.platform = input.platform;
@@ -294,14 +289,7 @@ export class SessionPool {
       entry.turns += 1;
       entry.sent_tokens += sentTokens;
       entry.answer_tokens += answerTokens;
-      if (input.realPrompt && input.realPrompt > 0) {
-        // 抓到网页真实请求了：上下文 = 它这次发出去的 + 这次的回答。
-        entry.real_prompt_tokens = input.realPrompt;
-        entry.context_tokens = input.realPrompt + answerTokens;
-        entry.seed_tokens = Math.max(0, entry.context_tokens - entry.sent_tokens - entry.answer_tokens);
-      } else {
-        entry.context_tokens = entry.seed_tokens + entry.sent_tokens + entry.answer_tokens;
-      }
+      entry.context_tokens = entry.seed_tokens + entry.sent_tokens + entry.answer_tokens;
       entry.last_used = now();
       entry.log.push({
         at: entry.last_used,

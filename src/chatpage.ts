@@ -85,9 +85,6 @@ function effective(cfg: ChatPlatformConfig): ChatPlatformConfig & typeof DEFAULT
 
 export class PlaywrightChatPage {
   private baseline: AnswerBaseline | null = null;
-  /** 网页自己发出去的那次请求的全部消息文本（CDP 抓 requestWillBeSent）。 */
-  private realRequestText: string | null = null;
-  private usageWatcher: any = null;
   readonly page: Page;
   readonly config: ChatPlatformConfig;
 
@@ -364,46 +361,9 @@ export class PlaywrightChatPage {
     }
   }
 
-  /**
-   * 盯住网页自己发出的那次 chat 请求：它的 messages 就是**真正发出去的**全部对话。
-   * 我们自己只往里打一句话，页面里那几十条历史只有这条请求能看见。
-   */
-  private async watchRealPrompt(): Promise<void> {
-    if (this.usageWatcher) return;
-    try {
-      const session = await this.page.context().newCDPSession(this.page);
-      await session.send("Network.enable");
-      session.on("Network.requestWillBeSent", (event: any) => {
-        const postData = event?.request?.postData;
-        if (typeof postData !== "string" || !postData.includes('"messages"')) return;
-        try {
-          const body = JSON.parse(postData) as { messages?: Array<{ content?: unknown }> };
-          const messages = body.messages;
-          if (!Array.isArray(messages) || messages.length === 0) return;
-          this.realRequestText = messages
-            .map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content ?? "")))
-            .join("\n\n");
-        } catch {
-          // 不是 JSON 请求体，跟聊天无关
-        }
-      });
-      this.usageWatcher = session;
-    } catch {
-      this.usageWatcher = null;
-    }
-  }
-
-  /** 网页这次发出去的提示词 token（抓不到就是 null，不瞎猜）。 */
-  async realPromptTokens(): Promise<number | null> {
-    if (!this.realRequestText) return null;
-    return estimateTokens(this.realRequestText);
-  }
-
   async send(text: string): Promise<void> {
     if (!text) throw new WebPilotError("INPUT", "发送内容不能为空");
     await this.assertNoCaptcha();
-    await this.watchRealPrompt();
-    this.realRequestText = null;
     await this.captureBaseline(text);
 
     const cfg = this.cfg();
