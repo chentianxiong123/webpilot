@@ -435,9 +435,30 @@ test("server: 压缩请求没带 x-session-id → 按指纹找回会话，发给
     const body = await res.json() as any;
     assert.equal(body.choices[0].message.content, "这是摘要");
     assert.equal(prompts.length, 1, "压缩只发一次，不重发、不补设定");
-    assert.match(prompts[0]!.text, /从头到尾/);
+    assert.match(prompts[0]!.text, /阅读全文/);
     assert.equal(calls[0]!.opts?.compaction, true, "标成压缩轮：不计轮数");
     assert.ok((calls[0]!.opts?.probes ?? []).length > 0, "指纹要带给后端记账");
+  } finally {
+    await server.close();
+  }
+});
+
+test("server: turn-prefix 压缩请求发短指令，不跟历史摘要重复", async () => {
+  const { base, server, prompts } = await start({
+    answer: "这一轮开头：改压缩提示词。",
+    ranked: [{ sessionId: "sid-A", hits: 3 }],
+    setupTurns: 3,
+  });
+  try {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: compactionBody("The messages above are earlier context from an ongoing conversation. Later messages are stored separately."),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(prompts.length, 1);
+    assert.match(prompts[0]!.text, /前一段/, "turn-prefix 用短指令");
+    assert.ok(!prompts[0]!.text.includes("阅读全文"), "别让它把全量摘要再写一遍");
   } finally {
     await server.close();
   }

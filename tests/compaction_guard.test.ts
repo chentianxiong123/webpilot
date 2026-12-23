@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   COMPACTION_PROMPT,
   MIN_FINGERPRINT_HITS,
+  PREFIX_PROMPT,
   compactionBlob,
   compactionKind,
   pickSession,
@@ -12,23 +13,28 @@ import {
 
 const sys = { role: "system", content: "You are a context summarization assistant. Summarize." };
 
-test("compaction: 三种压缩请求都认出来（首压实测是 update 那类措辞）", () => {
-  assert.equal(compactionKind([sys, { role: "user", content: "Here is the conversation to summarize:\n\n..." }]), "history");
+test("compaction: 三种压缩请求都认出来（措辞照 pi 源码，别对调）", () => {
+  // SUMMARIZATION_PROMPT（compaction.js:382）
+  assert.equal(
+    compactionKind([sys, { role: "user", content: "The messages above are a conversation to summarize. Create a structured context checkpoint summary." }]),
+    "history",
+  );
+  // UPDATE_SUMMARIZATION_PROMPT（compaction.js:450）
   assert.equal(
     compactionKind([
       sys,
-      { role: "user", content: "# Conversation\n[User]: …\n\n# Instructions\nThe messages above are earlier context from an ongoing conversation." },
+      { role: "user", content: "The messages above are NEW conversation messages to incorporate into the existing summary provided in <previous-summary> tags." },
     ]),
     "update",
-    "实测首压用的是这句",
   );
+  // TURN_PREFIX_SUMMARIZATION_PROMPT（compaction.js:669）
   assert.equal(
-    compactionKind([sys, { role: "user", content: "These are NEW conversation messages to incorporate: ..." }]),
+    compactionKind([
+      sys,
+      { role: "user", content: "# Conversation\n[User]: …\n\n# Instructions\nThe messages above are earlier context from an ongoing conversation. Later messages are stored separately." },
+    ]),
     "prefix",
-  );
-  assert.equal(
-    compactionKind([sys, { role: "user", content: "Here is the earlier context from an ongoing conversation: ..." }]),
-    "update",
+    "这句是 turn-prefix，不是 update",
   );
 });
 
@@ -101,9 +107,13 @@ test("compaction: 压缩指令是中文、不提协议细节", () => {
   assert.ok(!/[A-Za-z]{6,}/.test(COMPACTION_PROMPT), "不要冒英文术语");
 });
 
-test("compaction: 压缩指令要求从头到尾全量总结", () => {
-  assert.match(COMPACTION_PROMPT, /第一句/);
-  assert.match(COMPACTION_PROMPT, /从头到尾/);
-  assert.match(COMPACTION_PROMPT, /不要只写最近/);
+test("compaction: 历史/更新用全量交接指令，turn-prefix 用短指令", () => {
+  // 实测：只说「上面这段对话」网页模型会只写最近几轮，必须让它「阅读全文」
+  assert.match(COMPACTION_PROMPT, /阅读全文/);
+  assert.match(COMPACTION_PROMPT, /交接摘要/);
+  assert.match(COMPACTION_PROMPT, /下一个模型/);
   assert.ok(COMPACTION_PROMPT.split("\n").length <= 3, "不要写成规则清单");
+  // turn-prefix 只要这一轮开头，用全量指令会让 pi 存两份重复摘要
+  assert.match(PREFIX_PROMPT, /前一段/);
+  assert.notEqual(PREFIX_PROMPT, COMPACTION_PROMPT);
 });

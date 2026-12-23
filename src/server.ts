@@ -22,6 +22,7 @@ import { findForeignToolCall } from "./protocol_guard.ts";
 import {
   COMPACTION_PROMPT,
   MIN_FINGERPRINT_HITS,
+  PREFIX_PROMPT,
   compactionBlob,
   compactionKind,
   pickSession,
@@ -259,9 +260,12 @@ export class OpenAiServer {
       );
       const askOpts = { probes };
       if (compaction) {
+        // pi 分两种请求：历史/更新要全量交接摘要；切点在一轮中间时另发一个
+        // turn-prefix，它只要「这一轮开头」，用全量指令会让 pi 存两份重复摘要。
+        const compactionPrompt = compaction === "prefix" ? PREFIX_PROMPT : COMPACTION_PROMPT;
         log(`  压缩（${compaction}）：发给网页写摘要，不发设定、不计轮数`);
-        sent.push(COMPACTION_PROMPT);
-        result = await this.opts.backend.ask(platform, COMPACTION_PROMPT, undefined, sessionId, { ...askOpts, compaction: true });
+        sent.push(compactionPrompt);
+        result = await this.opts.backend.ask(platform, compactionPrompt, undefined, sessionId, { ...askOpts, compaction: true });
       } else if (toolMessages.length > 0) {
         sent.push(pagePrompt);
         result = await this.opts.backend.ask(platform, pagePrompt, undefined, sessionId, askOpts);

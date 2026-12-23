@@ -14,9 +14,13 @@ import { createHash } from "node:crypto";
 export type CompactionKind = "history" | "prefix" | "update";
 
 const SUMMARIZER = "You are a context summarization assistant.";
-const PREFIX_HINT = /NEW conversation messages to incorporate/;
+// 措辞取自 pi 源码 compaction.js:414-457（别凭印象写，这两个容易对调）：
+//   UPDATE_SUMMARIZATION_PROMPT      = "The messages above are NEW conversation messages to incorporate…"
+//   TURN_PREFIX_SUMMARIZATION_PROMPT = "The messages above are earlier context from an ongoing conversation…"
+//   SUMMARIZATION_PROMPT             = "The messages above are a conversation to summarize."
+const UPDATE_HINT = /NEW conversation messages to incorporate/;
+const PREFIX_HINT = /earlier context from an ongoing conversation/;
 const HISTORY_HINT = /conversation to summarize/;
-const UPDATE_HINT = /earlier context from an ongoing conversation/;
 
 /** content 可能是字符串，也可能是 parts 数组（pi 的图片/文本混排）。 */
 export function textOf(content: unknown): string {
@@ -43,9 +47,9 @@ export function compactionKind(messages: ReadonlyArray<{ role: string; content?:
   if (!lastUser) return null;
   // 再按最后一条 user 的话分类（实测首压用的是 "earlier context from an ongoing conversation"）。
   const body = textOf(lastUser.content);
+  if (UPDATE_HINT.test(body)) return "update";
   if (PREFIX_HINT.test(body)) return "prefix";
   if (HISTORY_HINT.test(body)) return "history";
-  if (UPDATE_HINT.test(body)) return "update";
   return "history";
 }
 
@@ -115,9 +119,15 @@ export function pickSession(
 
 /**
  * 压缩时发给网页的指令。页面自己就有那段对话，不用把 pi 的序列化历史再塞一遍。
- * 要的是**从头到尾全量**：网页那边容易只写最近几轮，所以这句写在第一行。
+ * 要的是**从头到尾全量**：实测只说「上面这段对话」，网页模型会只写最近几轮。
+ * 开头那句「请阅读全文」是实测有效的关键。
  */
 export const COMPACTION_PROMPT =
-  "把这次聊天从第一句到现在，从头到尾完整总结一遍，不要只写最近的部分。\n" +
-  "写清楚：要做的事、改过的文件、已经做完的、还没做完的、下一步。\n" +
-  "用中文，直接写摘要。";
+  "请阅读全文，生成一份交接摘要，包含：1.核心目标 2.关键决策及原因 3.已完成事项 4.进行中/待办事项 5.关键代码路径/文件位置。\n" +
+  "客观写，给下一个模型接着做。";
+
+/**
+ * 切点落在一轮中间时 pi 会再发一个 turn-prefix 请求，它只要「这一轮开头」。
+ * 这里也用同一套提示词会让 pi 存两份重复摘要，所以单独一句短的。
+ */
+export const PREFIX_PROMPT = "上面这些是这次聊天的前一段。写三五行：用户要什么、做到哪了、接着要什么。";
