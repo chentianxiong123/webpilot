@@ -3,7 +3,7 @@ import type { BrowserContext, Page } from "playwright";
 import { CdpSession } from "./browser.ts";
 import { PlaywrightChatPage } from "./chatpage.ts";
 import type { ChatPlatformConfig } from "./config.ts";
-import { estimateTokens } from "./usage.ts";
+import { TranscriptStore } from "./transcript.ts";
 import { BrowserError } from "./errors.ts";
 import { KeyedMutex } from "./locks.ts";
 import { PlatformRateLimiter } from "./rate_limits.ts";
@@ -23,6 +23,8 @@ export interface TargetRuntime {
   page: Page;
   chat: PlaywrightChatPage;
   state: SessionStateStore;
+  /** 逐轮流水账：计费口径的唯一来源（发进去的 + 答出来的）。 */
+  transcript: TranscriptStore;
   cid: string;
   calls: number;
   busy: boolean;
@@ -146,6 +148,7 @@ export class TargetSupervisor {
       }
       const chat = new PlaywrightChatPage(page, platform);
       const state = new SessionStateStore(this.opts.stateDir, platform.key);
+      const transcript = new TranscriptStore(this.opts.stateDir, platform.key);
       const record = await state.load();
       // 页面自己已经在某个会话里，就以页面为准（用户在手动浏览，不要拽回来）
       const pageCid = await chat.currentCid().catch(() => "");
@@ -155,6 +158,7 @@ export class TargetSupervisor {
         page,
         chat,
         state,
+        transcript,
         cid: pageCid || record?.cid || "",
         calls: record?.calls ?? 0,
         busy: false,
@@ -230,27 +234,28 @@ export class TargetSupervisor {
       try {
         await target.chat.waitReady();
         await target.chat.ensureLoggedIn();
-        // 缓存前缀 = 网页里已经存在的上下文。两个来源取大的那个：
-        //  - DOM 量出来的只是**下限**（站点会卸载旧气泡、折叠代码块、虚拟列表、思考区不渲染）；
-        //  - 我们自己累计的（上一轮前缀 + 发出去的文本 + 回答）是已知发送量的下界，比 DOM 稳。
-        // 只有页面真的被清空（DOM 里一条消息都没有）才把缓存归零；
-        // 只是被裁剪/折叠时用累计值兜底——宁可多算，也不要把重读的上下文漏掉。
+        // 计量口径在自己手里：我们发进去的 + 它答出来的，逐轮累积，不看 DOM。
+        // DOM 只用来发现「会话被清空」（一条消息都没有）和「换了会话」（cid 变了）→ 累计归零。
+        const cidBefore = await target.chat.currentCid().catch(() => "");
         const previous = await target.state.load();
-        const domTokens = await target.chat.conversationTokens().catch(() => 0);
-        const carried = previous?.context_tokens ?? 0;
-        const cachedTokens = domTokens === 0 ? 0 : Math.max(domTokens, carried);
+        const size = await target.chat.conversationSize().catch(() => -1);
+        const changedConversation = Boolean(cidBefore && previous?.cid && cidBefore !== previous.cid);
+        if (size === 0 || changedConversation) await target.transcript.reset(cidBefore);
+        if (size > 0 && (await target.transcript.contextTokens()) === 0) {
+          // 账本还是空的但页面已有历史：先用页面下限当一次种子，之后纯自己累计。
+          await target.transcript.seed(cidBefore, await target.chat.conversationTokens().catch(() => 0));
+        }
+        const cachedTokens = await target.transcript.contextTokens();
         await target.chat.send(text);
         const answer = await target.chat.waitAnswer(text);
         const cid = await target.chat.currentCid().catch(() => "");
         const url = target.page.url();
         target.cid = cid;
-        const record = await target.state.save({
-          cid,
-          url,
-          calls: (previous?.calls ?? 0) + 1,
-          context_tokens: cachedTokens + estimateTokens(text) + estimateTokens(answer),
-        });
-        target.calls = record.calls;
+        await target.transcript.recordTurn({ cid: cid || cidBefore, sent: text, answer });
+        if (cid) {
+          const record = await target.state.save({ cid, url, calls: (previous?.calls ?? 0) + 1 });
+          target.calls = record.calls;
+        }
         await this.limiter.recordSuccess(platformKey);
         return { answer, cid, url, cachedTokens };
       } catch (error) {

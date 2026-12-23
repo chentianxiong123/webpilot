@@ -14,6 +14,8 @@ import { BrowserError, CaptchaError, LoginExpiredError, SessionLostError } from 
 import { SessionStateStore } from "../src/session_state.ts";
 import { TargetSupervisor } from "../src/targets.ts";
 import { MockChatSite } from "./mock_chat_site.ts";
+import { TranscriptStore } from "../src/transcript.ts";
+import { estimateTokens } from "../src/usage.ts";
 
 const CHROME = process.env.CHROME_PATH || "/usr/bin/google-chrome";
 const hasChrome = existsSync(CHROME);
@@ -199,12 +201,7 @@ suite("browser: 续接状态按平台独立持久化", async () => {
     assert.equal((await store.load())?.cid, "c00000001");
     const other = new SessionStateStore(dir, "other");
     assert.equal(await other.load(), null);
-    // 没有 cid 也没有上下文计数 = 什么都没记，拒绝
-    await assert.rejects(() => store.save({ cid: "", url: "", calls: 0 }), /既没有 cid/);
-    // 没 cid 但有上下文计数（New API 游乐场这种）要能存
-    const noCid = await store.save({ cid: "", url: `${base}/`, calls: 1, context_tokens: 1234 });
-    assert.equal(noCid.cid, "");
-    assert.equal((await store.load())?.context_tokens, 1234);
+    await assert.rejects(() => store.save({ cid: "", url: "", calls: 0 }), /cid 为空/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -633,12 +630,13 @@ suite("chatpage: 答案抓取不再折叠空白/删除空括号（工具调用�
   }
 });
 
-suite("browser: 缓存前缀——DOM 只是下限，累计值兜住被销毁的气泡", async () => {
+suite("browser: 缓存前缀由自己的流水账累积（不看 DOM 量）", async () => {
   site.replies.length = 0;
   site.defaultReply = "收到";
   site.delayMs = 0;
   const dir = await mkdtemp(join(tmpdir(), "webpilot-cache-"));
   const supervisor = new TargetSupervisor({ cdpUrl, platforms: [platform()], stateDir: dir, pollIntervalMs: 60_000 });
+  const store = new TranscriptStore(dir, "mock");
   try {
     await supervisor.start();
     const page = supervisor.pages()[0]!;
@@ -646,28 +644,43 @@ suite("browser: 缓存前缀——DOM 只是下限，累计值兜住被销毁的
       const box = document.getElementById("messages");
       if (box) box.innerHTML = "";
     });
-    const first = await supervisor.chat("mock", "第一句话");
-    assert.equal(first.cachedTokens, 0, "空页面前缀应为 0");
-    const second = await supervisor.chat("mock", "第二句话");
-    assert.ok((second.cachedTokens ?? 0) > 0, "第二轮的缓存前缀应包含上一轮内容");
-    const carried = (await new SessionStateStore(dir, "mock").load())?.context_tokens ?? 0;
-    assert.ok(carried > (second.cachedTokens ?? 0), "累计值应包含本轮新增");
 
-    // 模拟站点把历史气泡卸载掉（DOM 只剩一条）：前缀不能倒退，要用累计值兜底
+    const first = await supervisor.chat("mock", "第一句话");
+    assert.equal(first.cachedTokens, 0, "空会话前缀应为 0");
+    const after1 = await store.load();
+    assert.equal(after1.turns, 1);
+    assert.equal(after1.context_tokens, estimateTokens("第一句话") + estimateTokens("收到"));
+    assert.equal(after1.log[0]!.sent_chars, "第一句话".length);
+
+    const second = await supervisor.chat("mock", "第二句话");
+    assert.equal(second.cachedTokens, after1.context_tokens, "前缀 = 上一轮结束时的上下文总量");
+    const after2 = await store.load();
+    assert.equal(after2.turns, 2);
+    assert.equal(after2.context_tokens, after1.context_tokens + estimateTokens("第二句话") + estimateTokens("收到"));
+
+    // 站点把旧气泡卸掉（DOM 残了）：前缀照样按流水账走，不许倒退
     await page.evaluate(() => {
       const nodes = Array.from(document.querySelectorAll(".user-msg, .ai-msg"));
       for (const node of nodes.slice(0, nodes.length - 1)) node.remove();
     });
     const third = await supervisor.chat("mock", "第三句话");
-    assert.ok((third.cachedTokens ?? 0) >= (second.cachedTokens ?? 0), `DOM 被裁剪时前缀不该倒退：${third.cachedTokens} < ${second.cachedTokens}`);
+    assert.equal(third.cachedTokens, after2.context_tokens);
 
-    // 页面真的被清空（DOM 里一条消息都没有）→ 缓存归零
+    // 换了会话（cid 变了）→ 旧账清零，页面已有历史时用 DOM 下限当一次种子（留痕 seeded）
+    await new SessionStateStore(dir, "mock").save({ cid: "c0000dead", url: `${base}/chat/c0000dead`, calls: 9 });
+    const switched = await supervisor.chat("mock", "换会话后的第一句");
+    const afterSwitch = await store.load();
+    assert.equal(afterSwitch.turns, 1, "换会话后流水从 1 重新记");
+    assert.equal(afterSwitch.seeded, true, "起点应标记为来自页面种子");
+    assert.ok((switched.cachedTokens ?? 0) > 0, "换会话时页面已有历史，前缀应是种子值");
+
+    // 页面真的被清空（一条消息都没有）→ 归零
     await page.evaluate(() => {
       const box = document.getElementById("messages");
       if (box) box.innerHTML = "";
     });
-    const fourth = await supervisor.chat("mock", "第四句话");
-    assert.equal(fourth.cachedTokens, 0, "页面清空后缓存应归零");
+    const cleared = await supervisor.chat("mock", "清空后第一句");
+    assert.equal(cleared.cachedTokens, 0);
   } finally {
     await supervisor.stop();
     await rm(dir, { recursive: true, force: true });

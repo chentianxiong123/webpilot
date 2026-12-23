@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { OpenAiServer } from "../src/server.ts";
 import { UsageLedger, estimateTokens, estimateUsage } from "../src/usage.ts";
+import { TranscriptStore } from "../src/transcript.ts";
 
 const bashTool = {
   type: "function" as const,
@@ -323,6 +324,53 @@ test("usage: 按会话分项（对应老项目 sessions.json 的每会话用量�
     const data = await ledger.read();
     assert.deepEqual(data.by_conversation["cid-a"], { message_count: 4, tokens_in: 320, tokens_cached: 300, tokens_fresh: 20, tokens_out: 30 });
     assert.deepEqual(data.by_conversation["cid-b"], { message_count: 2, tokens_in: 5, tokens_cached: 0, tokens_fresh: 5, tokens_out: 5 });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("transcript: 逐轮流水账——我们发的 + 它答的，自己累计", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "webpilot-tr-"));
+  try {
+    const store = new TranscriptStore(dir, "mock");
+    assert.equal(await store.contextTokens(), 0);
+    await store.recordTurn({ cid: "c1", sent: "第一问", answer: "第一答" });
+    const one = await store.load();
+    assert.equal(one.turns, 1);
+    assert.equal(one.sent_tokens, estimateTokens("第一问"));
+    assert.equal(one.answer_tokens, estimateTokens("第一答"));
+    assert.equal(one.context_tokens, one.sent_tokens + one.answer_tokens);
+    assert.equal(one.log.length, 1);
+    assert.equal(one.log[0]!.sent_chars, 3);
+
+    await store.recordTurn({ cid: "c1", sent: "第二问", answer: "第二答" });
+    const two = await store.load();
+    assert.equal(two.turns, 2);
+    assert.equal(two.context_tokens, one.context_tokens + estimateTokens("第二问") + estimateTokens("第二答"));
+    // 下一轮的缓存前缀就是这里
+    assert.equal(await store.contextTokens(), two.context_tokens);
+
+    // 换会话/清空 → 归零，日志也跟着重开
+    await store.reset("c2");
+    const reset = await store.load();
+    assert.equal(reset.context_tokens, 0);
+    assert.equal(reset.turns, 0);
+    assert.equal(reset.log.length, 0);
+    assert.equal(reset.cid, "c2");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("transcript: 流水只保留最近 200 轮，累计值不受影响", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "webpilot-tr-cap-"));
+  try {
+    const store = new TranscriptStore(dir, "mock");
+    for (let i = 0; i < 205; i += 1) await store.recordTurn({ cid: "c1", sent: "问", answer: "答" });
+    const data = await store.load();
+    assert.equal(data.turns, 205);
+    assert.equal(data.log.length, 200);
+    assert.equal(data.context_tokens, 205 * (estimateTokens("问") + estimateTokens("答")));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

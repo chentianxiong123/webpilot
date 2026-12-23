@@ -397,8 +397,23 @@ export class PlaywrightChatPage {
    * 每轮都重发等于每轮都在跟模型强调规则（真机实测会被用户骂）。
    */
   /**
-   * 这一页对话现在有多少 token（用户行 + 回答行全部）。
-   * 网页模型每轮都要把整段对话重读一遍，所以这就是下一轮的「缓存前缀」。
+   * 页面上还有几条消息（用户行 + 回答行）。
+   * **只用来判断「会话是不是被清空了」**，不参与计量——站点会销毁旧气泡，DOM 量不准。
+   */
+  async conversationSize(): Promise<number> {
+    const userSelectors = selectorCandidates(this.config.user_selector);
+    const answerSelectors = selectorCandidates(this.config.assistant_selector ?? this.config.message_selector);
+    if (userSelectors.length === 0 && answerSelectors.length === 0) return 0;
+    return await this.page.evaluate(({ userSelectors, answerSelectors }) => {
+      let n = 0;
+      for (const sel of [...userSelectors, ...answerSelectors]) n += document.querySelectorAll(sel).length;
+      return n;
+    }, { userSelectors, answerSelectors });
+  }
+
+  /**
+   * 页面上已有内容的 token 估算。**只在流水账为空时当一次种子用**（下限），
+   * 之后一律用我们自己的流水账累计——DOM 会丢消息，不能每轮都信它。
    */
   async conversationTokens(): Promise<number> {
     const userSelectors = selectorCandidates(this.config.user_selector);
