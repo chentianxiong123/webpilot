@@ -36,6 +36,16 @@ export const BASH_TOOL_PROMPT = [
   "要调用 bash 就直接输出 markdown 代码块，语言标记写 bash，代码块里放一行 JSON 参数对象；一次要做几件事，就写几个 bash 代码块，或者把命令用 && 连起来。按刚才的任务继续。",
 ].join("\n");
 
+/**
+ * 模型自己发明工具调用语法时，往网页里发的一句纠正。
+ * 用人的口吻接着聊：只说「我这里读不到、按这个写」，不训话、不列规则。
+ */
+export const PROTOCOL_CORRECTION = [
+  "别用 <tool_call> 这种写法，我这里读不到。",
+  "",
+  "要调用工具就直接输出 markdown 代码块，语言标记写工具名，代码块里放一行 JSON 参数对象。按刚才的任务继续。",
+].join("\n");
+
 function hasBash(tools: ToolDefinition[] | undefined): boolean {
   return (tools ?? []).some((tool) => typeof tool?.function?.name === "string" && tool.function.name.toLowerCase() === "bash");
 }

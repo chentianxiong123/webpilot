@@ -3,8 +3,18 @@ import test from "node:test";
 import { OpenAiServer, buildPagePrompt } from "../src/server.ts";
 import { BrowserError, CaptchaError, LoginExpiredError, RateLimitError, SessionLostError } from "../src/errors.ts";
 
-async function start(opts: { token?: string; rateLimit?: boolean; answer?: string; fail?: Error } = {}) {
+async function start(
+  opts: {
+    token?: string;
+    rateLimit?: boolean;
+    answer?: string;
+    fail?: Error;
+    answers?: string[];
+    answersFor?: (text: string) => string;
+  } = {},
+) {
   const prompts: Array<{ platform: string; text: string }> = [];
+  const queue = [...(opts.answers ?? [])];
   const server = new OpenAiServer({
     backend: {
       models: () => ["mock", "mock2"],
@@ -12,7 +22,8 @@ async function start(opts: { token?: string; rateLimit?: boolean; answer?: strin
         prompts.push({ platform, text });
         if (opts.rateLimit) throw new RateLimitError("cooling");
         if (opts.fail) throw opts.fail;
-        return { answer: opts.answer ?? `answer:${text}`, cid: "c1", url: "http://mock/chat/c1" };
+        const answer = opts.answersFor ? opts.answersFor(text) : (queue.shift() ?? opts.answer ?? `answer:${text}`);
+        return { answer, cid: "c1", url: "http://mock/chat/c1" };
       },
     },
     ...(opts.token ? { token: opts.token } : {}),
@@ -320,18 +331,51 @@ test("server: 渐进式暴露第二轮失败也走错误映射（不返回半截
   }
 });
 
-test("server: 模型自己发明工具调用语法（<tool_call>）→ 400 PROTOCOL_VIOLATION，不当正文返回", async () => {
-  const { base, server } = await start({ answer: '好的<tool_call>{"name":"Bash","arguments":{"command":"ls"}}</tool_call>' });
+const FOREIGN = '好的<tool_call>{"name":"Bash","arguments":{"command":"ls"}}</tool_call>';
+const GOOD = '```Bash\n{"command":"ls"}\n```';
+
+test("server: 模型自己发明工具调用语法 → 先往网页里纠正一句，纠正后正常", async () => {
+  const { base, server, prompts } = await start({
+    answersFor: (text) => {
+      if (text.includes("别用 <tool_call>")) return GOOD; // 纠正后按协议来
+      if (text.includes("好的，给你工具：")) return FOREIGN; // 真正要回答的那轮跑偏
+      return "收到"; // 首轮身份复述
+    },
+  });
   try {
     const res = await fetch(`${base}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ model: "mock", tools, messages: [{ role: "user", content: "列目录" }] }),
     });
-    assert.equal(res.status, 400, "跑偏的回答不许当 200 返回");
+    assert.equal(res.status, 200, "纠正一次就对了，不该甩错误给客户端");
+    const body = await res.json() as any;
+    assert.equal(body.choices[0].finish_reason, "tool_calls");
+    assert.equal(body.choices[0].message.tool_calls[0].function.name, "Bash");
+    assert.match(prompts.at(-1)!.text, /别用 <tool_call> 这种写法/, "最后一句应该是纠正");
+    assert.equal(prompts.filter((item) => item.text.includes("别用 <tool_call>")).length, 1, "只纠正一次");
+  } finally {
+    await server.close();
+  }
+});
+
+test("server: 纠正一次还跑偏 → 400 PROTOCOL_VIOLATION，不无限重发", async () => {
+  const { base, server, prompts } = await start({
+    answersFor: (text) => {
+      if (text.includes("别用 <tool_call>") || text.includes("好的，给你工具：")) return FOREIGN;
+      return "收到";
+    },
+  });
+  try {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "mock", tools, messages: [{ role: "user", content: "列目录" }] }),
+    });
+    assert.equal(res.status, 400);
     const body = await res.json() as any;
     assert.match(body.error.message, /PROTOCOL_VIOLATION/);
-    assert.match(body.error.message, /tool_call/);
+    assert.equal(prompts.filter((item) => item.text.includes("别用 <tool_call>")).length, 1, "只纠正一次，不许死循环");
   } finally {
     await server.close();
   }
