@@ -381,7 +381,12 @@ function headerSessionId(req: IncomingMessage): string | undefined {
   const raw = req.headers["x-session-id"];
   const value = Array.isArray(raw) ? raw[0] : raw;
   const trimmed = (value ?? "").trim();
-  return trimmed ? trimmed : undefined;
+  if (!trimmed) return undefined;
+  // 会话 id 会进账本键和文件名之外的所有地方，脏值直接拒（脏值会把账本搞成一堆垃圾条目）。
+  if (!/^[A-Za-z0-9._:-]{1,128}$/.test(trimmed)) {
+    throw new WebPilotError("BAD_SESSION_ID", `x-session-id 不合法（只允许字母数字 . _ : -，最长 128）：${trimmed.slice(0, 40)}`);
+  }
+  return trimmed;
 }
 
 async function readBody(req: IncomingMessage, max: number): Promise<string> {

@@ -515,3 +515,19 @@ test("server: 压缩回答里的代码块不许被当成工具调用", async () 
     await server.close();
   }
 });
+
+test("server: x-session-id 脏值直接 400（不许把垃圾写进账本）", async () => {
+  const { base, server, prompts } = await start({ answer: "好" });
+  try {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-session-id": "bad id/../etc" },
+      body: JSON.stringify({ model: "mock", messages: [{ role: "user", content: "你好" }] }),
+    });
+    assert.equal(res.status, 400);
+    assert.match((await res.json() as any).error.message, /x-session-id 不合法/);
+    assert.equal(prompts.length, 0, "脏 id 不许往网页里发");
+  } finally {
+    await server.close();
+  }
+});
