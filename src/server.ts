@@ -44,9 +44,16 @@ function toolNamesById(messages: ChatMessage[]): Map<string, string> {
   return map;
 }
 
+/** 结果用 markdown 代码块包起来：站点 markdown 渲染会把普通文本里的缩进吃掉、把 ** 当强调、
+ * 把直引号排成弯引号，原始输出必须放代码块里才不会被改写。内容自己带围栏时加长围栏。 */
+function fenceOutput(content: string): string {
+  const fence = content.includes("```") ? "````" : "```";
+  return `${fence}\n${content.replace(/\n+$/, "")}\n${fence}`;
+}
+
 /**
- * 客户端回传的末尾 tool 消息，直接简单地回灌给网页模型：
- * 说清「哪个工具、结果是什么」，不包 markdown、不加任何反复提示语。
+ * 客户端回传的末尾 tool 消息，简单地回灌给网页模型：
+ * 说清「哪个工具、结果是什么」，结果放代码块里防止被站点 markdown 改写，不加任何反复提示语。
  * 首轮带 tools 时由调用方走渐进式暴露，tool_choice=none 不注入。
  */
 export function buildPagePrompt(
@@ -63,7 +70,8 @@ export function buildPagePrompt(
       .map((message) => {
         const content = typeof message.content === "string" ? message.content : contentToString(message.content);
         const name = names.get(message.tool_call_id ?? "");
-        return name ? `${name} 的结果：\n${content}` : `一个工具的结果：\n${content}`;
+        const head = name ? `${name} 的结果：` : "一个工具的结果：";
+        return `${head}\n\n${fenceOutput(content)}`;
       })
       .join("\n\n");
   }
