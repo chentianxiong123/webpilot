@@ -444,7 +444,7 @@ test("server: 压缩请求没带 x-session-id → 按指纹找回会话，发给
 });
 
 test("server: 压缩请求指纹一条都没命中 → 明确报错，不猜", async () => {
-  const { base, server, prompts } = await start({ ranked: [{ sessionId: "sid-A", hits: 1 }] });
+  const { base, server, prompts } = await start({ ranked: [] });
   try {
     const res = await fetch(`${base}/v1/chat/completions`, {
       method: "POST",

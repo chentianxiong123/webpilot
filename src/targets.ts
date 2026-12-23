@@ -362,7 +362,8 @@ export class TargetSupervisor {
           ...(stage === "identity" ? { title: text.split("\n")[0] ?? "" } : {}),
         });
         target.calls = entry.calls;
-        if (opts.probes && opts.probes.length > 0) await this.sessions.addProbes(key, opts.probes);
+        // 压缩轮那串是摘要 payload，不是对话内容，别记成指纹（会污染别的会话的比对）。
+        if (!opts.compaction && opts.probes && opts.probes.length > 0) await this.sessions.addProbes(key, opts.probes);
         await this.limiter.recordSuccess(platformKey);
         return { answer, cid, url, cachedTokens };
       } catch (error) {

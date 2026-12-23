@@ -37,14 +37,16 @@ export function textOf(content: unknown): string {
 export function compactionKind(messages: ReadonlyArray<{ role: string; content?: unknown }>): CompactionKind | null {
   const first = messages[0];
   if (!first || first.role !== "system") return null;
+  // 定盘的是这条 system：pi 压缩专用，普通对话不会有它。
   if (!textOf(first.content).includes(SUMMARIZER)) return null;
   const lastUser = [...messages].reverse().find((m) => m.role === "user");
   if (!lastUser) return null;
+  // 再按最后一条 user 的话分类（实测首压用的是 "earlier context from an ongoing conversation"）。
   const body = textOf(lastUser.content);
   if (PREFIX_HINT.test(body)) return "prefix";
   if (HISTORY_HINT.test(body)) return "history";
   if (UPDATE_HINT.test(body)) return "update";
-  return null;
+  return "history";
 }
 
 /**
@@ -83,8 +85,11 @@ export function compactionBlob(messages: ReadonlyArray<{ role: string; content?:
     .join("\n");
 }
 
-/** 绑定判定的下限：至少两条对得上才认，一条短消息（"收到"）在多个会话里都可能出现。 */
-export const MIN_FINGERPRINT_HITS = 2;
+/**
+ * 绑定判定的下限：一条就够——短会话（只聊了一轮）本来就只有一条够长的指纹。
+ * 防误绑靠的不是这个数，是「唯一最高」：并列就报错，不挑。
+ */
+export const MIN_FINGERPRINT_HITS = 1;
 
 export type SessionPick =
   | { kind: "hit"; sessionId: string; hits: number }

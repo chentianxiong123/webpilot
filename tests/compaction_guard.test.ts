@@ -12,8 +12,16 @@ import {
 
 const sys = { role: "system", content: "You are a context summarization assistant. Summarize." };
 
-test("compaction: 三种压缩请求都认出来", () => {
+test("compaction: 三种压缩请求都认出来（首压实测是 update 那类措辞）", () => {
   assert.equal(compactionKind([sys, { role: "user", content: "Here is the conversation to summarize:\n\n..." }]), "history");
+  assert.equal(
+    compactionKind([
+      sys,
+      { role: "user", content: "# Conversation\n[User]: …\n\n# Instructions\nThe messages above are earlier context from an ongoing conversation." },
+    ]),
+    "update",
+    "实测首压用的是这句",
+  );
   assert.equal(
     compactionKind([sys, { role: "user", content: "These are NEW conversation messages to incorporate: ..." }]),
     "prefix",
@@ -28,7 +36,8 @@ test("compaction: 普通对话不误判", () => {
   assert.equal(compactionKind([{ role: "user", content: "帮我总结这段对话" }]), null);
   assert.equal(compactionKind([{ role: "system", content: "You are a coding assistant." }, { role: "user", content: "你好" }]), null);
   assert.equal(compactionKind([]), null);
-  assert.equal(compactionKind([sys, { role: "user", content: "只回复两个字：收到" }]), null);
+  // system 是定盘星：普通对话没有这条 system 就不会被认成压缩
+  assert.equal(compactionKind([{ role: "system", content: "You are a coding assistant." }, { role: "user", content: "summarize this" }]), null);
 });
 
 test("compaction: content 是 parts 数组时也能认（pi 的图片/文本混排）", () => {
@@ -77,12 +86,13 @@ test("compaction: 判定规则——唯一最高才绑，并列或不够就报�
     pickSession([{ sessionId: "sid-A", hits: 5 }, { sessionId: "sid-B", hits: 2 }]),
     { kind: "hit", sessionId: "sid-A", hits: 5 },
   );
-  assert.equal(pickSession([{ sessionId: "sid-A", hits: 1 }]).kind, "none");
+  assert.equal(pickSession([{ sessionId: "sid-A", hits: 0 }]).kind, "none");
+  assert.deepEqual(pickSession([{ sessionId: "sid-A", hits: 1 }]), { kind: "hit", sessionId: "sid-A", hits: 1 });
   assert.equal(pickSession([]).kind, "none");
   const tied = pickSession([{ sessionId: "sid-A", hits: 4 }, { sessionId: "sid-B", hits: 4 }]);
   assert.equal(tied.kind, "tied");
   assert.deepEqual(tied.kind === "tied" ? tied.candidates : [], ["sid-A", "sid-B"]);
-  assert.equal(MIN_FINGERPRINT_HITS, 2);
+  assert.equal(MIN_FINGERPRINT_HITS, 1);
 });
 
 test("compaction: 压缩指令是中文、不提协议细节", () => {
