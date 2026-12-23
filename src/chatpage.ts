@@ -583,6 +583,41 @@ export class PlaywrightChatPage {
     }, { done, answers });
   }
 
+  /**
+   * 最后一个回答里有没有「代码块外壳已出现、正文还没渲染」的结构。
+   * 真机（New API 游乐场）实测：气泡创建瞬间只有语言标签 "bash"，几十毫秒后正文才进 DOM；
+   * 这时如果拿文本当答案，工具块就丢了。判据是结构性的：容器里有短标识符标签，
+   * 但没有代码正文（`pre` / CodeMirror `.cm-content`）。
+   */
+  private async codeBlockShellPending(): Promise<boolean> {
+    const answers = selectorCandidates(this.config.assistant_selector ?? this.config.message_selector);
+    if (answers.length === 0) return false;
+    return await this.page.evaluate((answers) => {
+      const visible = (el: Element): boolean => {
+        const style = getComputedStyle(el);
+        return style.display !== "none" && style.visibility !== "hidden" && (el as HTMLElement).offsetParent !== null;
+      };
+      let lastAnswer: Element | null = null;
+      for (const selector of answers) {
+        const nodes = Array.from(document.querySelectorAll(selector)).filter(visible);
+        if (nodes.length > 0) lastAnswer = nodes[nodes.length - 1]!;
+      }
+      if (!lastAnswer) return false;
+      // 已经有渲染好的代码正文，就不算“外壳未渲染”
+      if (lastAnswer.querySelector("pre, .cm-content")) return false;
+      for (const el of Array.from(lastAnswer.querySelectorAll("*"))) {
+        const cls = typeof el.className === "string" ? el.className : "";
+        if (!/code|cm-|editor|highlight/i.test(cls)) continue;
+        if ((el.textContent || "").trim().length > 32) continue;
+        if (el.querySelector("pre, .cm-content")) continue;
+        const leaves = Array.from(el.querySelectorAll("*")).filter((child) => child.children.length === 0);
+        const labelOnly = leaves.length > 0 && leaves.every((leaf) => /^[A-Za-z0-9+#._-]{1,16}$/.test((leaf.textContent || "").trim()));
+        if (labelOnly) return true;
+      }
+      return false;
+    }, answers);
+  }
+
   private async generating(): Promise<boolean> {
     const selectors = selectorCandidates(this.config.generating_selector);
     if (selectors.length === 0) return false;
@@ -785,8 +820,14 @@ export class PlaywrightChatPage {
       ? cfg.stable_rounds
       : (cfg.fallback_stable_rounds > 0 ? cfg.fallback_stable_rounds : cfg.stable_rounds);
     const deadline = Date.now() + timeout;
-    let stable = 0;
+    // 稳定判据按**时间**算，不按采样次数：DOM 一变我们就醒，采样间隔可能只有几毫秒，
+    // 数次数会把「代码块外壳刚出现、正文还没渲染」的中间态当成最终答案（真机实测抓到过
+    // 只有语言标签 "bash" 的假回答）。安静够久才算完成。
+    const settleMs = cfg.poll_ms;
+    const settleSlowMs = Math.max(cfg.poll_ms, cfg.poll_ms * needStable);
+    const clamp = (text: string): string => (cfg.answer_max_len > 0 ? text.slice(0, cfg.answer_max_len) : text);
     let last = "";
+    let changedAt = Date.now();
 
     while (Date.now() < deadline) {
       await this.assertNoCaptcha();
@@ -803,37 +844,36 @@ export class PlaywrightChatPage {
         ? lastText
         : (lastText !== this.baseline!.last ? lastText : "");
       const candidate = rawCandidate ? this.normalizeAnswer(rawCandidate, cfg.anchor_normalize) : "";
-      const doneHit = Boolean(cfg.done_text) && candidate.includes(cfg.done_text);
-      const hasDoneSelector = selectorCandidates(cfg.done_selector).length > 0;
-
-      if (hasDoneSelector) {
-        // 有完成 DOM 信号：只看标记是否出现在最后一个回答之后，不看稳定轮数。
-        if (!candidate || !(await this.doneMarker())) {
-          stable = 0;
-          last = candidate;
-          await this.waitForDomEvent(cfg.poll_ms);
-          continue;
-        }
-        return cfg.answer_max_len > 0 ? candidate.slice(0, cfg.answer_max_len) : candidate;
-      }
-
-      if (!candidate || (!doneHit && (/^(思考中|正在思考|正在执行|生成中)/.test(candidate) || await this.generating()))) {
-        stable = 0;
+      if (candidate !== last) {
         last = candidate;
+        changedAt = Date.now();
+      }
+      const quietFor = Date.now() - changedAt;
+
+      if (!candidate) {
         await this.waitForDomEvent(cfg.poll_ms);
         continue;
       }
-      if (doneHit) return cfg.answer_max_len > 0 ? candidate.slice(0, cfg.answer_max_len) : candidate;
+      if (Boolean(cfg.done_text) && candidate.includes(cfg.done_text)) return clamp(candidate);
+      if (process.env.WP_DEBUG_WAIT) console.error("WAIT", JSON.stringify({ candidate: candidate.slice(0, 40), quietFor, pending: await this.codeBlockShellPending() }));
+      // 只有语言标签的代码块外壳：还没渲染出正文，别把它当答案
+      if (await this.codeBlockShellPending()) {
+        await this.waitForDomEvent(cfg.poll_ms);
+        continue;
+      }
 
-      const comparable = norm(candidate);
-      if (comparable === norm(last)) stable += 1;
-      else {
-        stable = 0;
-        last = candidate;
+      if (selectorCandidates(cfg.done_selector).length > 0) {
+        // 完成 DOM 标记 + 文本安静：两者都要，光有标记不够（标记在气泡创建时就出现了）。
+        if ((await this.doneMarker()) && quietFor >= settleMs) return clamp(candidate);
+        await this.waitForDomEvent(cfg.poll_ms);
+        continue;
       }
-      if (stable >= needStable) {
-        return cfg.answer_max_len > 0 ? candidate.slice(0, cfg.answer_max_len) : candidate;
+
+      if (/^(思考中|正在思考|正在执行|生成中)/.test(candidate) || await this.generating()) {
+        await this.waitForDomEvent(cfg.poll_ms);
+        continue;
       }
+      if (quietFor >= settleSlowMs) return clamp(candidate);
       await this.waitForDomEvent(cfg.poll_ms);
     }
     throw new WebPilotError("TIMEOUT", `等待回答超时（${timeout}ms，平台 ${this.config.key}）`);

@@ -21,6 +21,8 @@ export class MockChatSite {
   mangleUser = false;
   /** 模拟 CodeMirror 代码块：带行号栏和语言标签栏（真实站点会这样） */
   codeMirror = false;
+  /** 模拟真实站点：代码块外壳（只有语言标签）先出现，正文晚一点才渲染。 */
+  shellFirstMs = 0;
   delayMs = 20;
   active = 0;
   maxActive = 0;
@@ -58,12 +60,14 @@ export class MockChatSite {
       const BASE = ${JSON.stringify(base)};
       const MANGLE = ${this.mangleUser ? "true" : "false"};
       const CODEMIRROR = ${this.codeMirror ? "true" : "false"};
+      const SHELL_MS = ${this.shellFirstMs};
       let cid = (location.pathname.match(/\\/chat\\/([a-f0-9]+)/) || [])[1] || "";
       const messages = document.getElementById("messages");
       const loading = document.getElementById("loading");
       const input = document.getElementById("input");
       const sessions = document.getElementById("sessions");
       const FENCE = String.fromCharCode(96).repeat(3);
+      const NL = String.fromCharCode(10);
       function renderCodeBlocks(root, text) {
         const parts = text.split(FENCE);
         parts.forEach((part, index) => {
@@ -87,7 +91,8 @@ export class MockChatSite {
           label.className = "cm-lang";
           label.textContent = lang;
           const copy = document.createElement("button");
-          copy.textContent = "复制代码";
+          // 真站点的复制按钮是纯图标（只有 aria-label），文字会干扰代码块识别
+          copy.setAttribute("aria-label", "复制代码");
           header.appendChild(label);
           header.appendChild(copy);
           block.appendChild(header);
@@ -146,6 +151,10 @@ export class MockChatSite {
       async function send() {
         const text = input.value.trim();
         if (!text) return;
+        // 渲染开关由服务端实时给出：测试里改了 site.codeMirror / shellFirstMs 要立刻生效
+        const flags = await (await fetch(BASE + "/api/flags")).json();
+        const codeMirrorNow = flags.codeMirror;
+        const shellMs = flags.shellFirstMs;
         input.value = "";
         add("user", text);
         loading.style.display = "block";
@@ -157,9 +166,26 @@ export class MockChatSite {
         cid = data.cid;
         history.pushState({}, "", BASE + "/chat/" + cid);
         const bubble = add("assistant", "");
+        if (shellMs > 0 && codeMirrorNow && data.answer.includes(FENCE)) {
+          // 真站点行为：先挂出代码块外壳（语言标签），正文过一会儿才渲染
+          const lang = (data.answer.split(FENCE)[1] || "").split(NL)[0].trim() || "plaintext";
+          const shell = document.createElement("div");
+          shell.className = "cm-block";
+          const label = document.createElement("div");
+          label.className = "cm-lang";
+          label.textContent = lang;
+          shell.appendChild(label);
+          bubble.appendChild(shell);
+          await new Promise((r) => setTimeout(r, shellMs));
+          bubble.innerHTML = "";
+        }
         for (let i = 0; i < data.answer.length; i += 3) {
           bubble.textContent += data.answer.slice(i, i + 3);
           await new Promise((r) => setTimeout(r, 4));
+        }
+        if (codeMirrorNow && data.answer.includes(FENCE)) {
+          bubble.innerHTML = "";
+          renderCodeBlocks(bubble, data.answer);
         }
         loading.style.display = "none";
         renderSessions(data.sessions, cid);
@@ -203,6 +229,10 @@ export class MockChatSite {
     if (req.method === "GET" && url.pathname === "/captcha") {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       res.end(this.html(`http://${req.headers.host}`, true));
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/flags") {
+      respondJson(res, 200, { codeMirror: this.codeMirror, shellFirstMs: this.shellFirstMs });
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/history") {

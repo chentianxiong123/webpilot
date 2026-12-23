@@ -116,7 +116,7 @@
 - `tests/config_profiles_more.test.ts`：多平台配置、profile 启动参数
 - `tests/e2e_mock.test.ts`：真实 Chrome headless + mock 网页 + 真实 HTTP/SSE 网关 + 模拟 pi 外部执行工具/回灌
 
-最近一次全量结果：**449 passed，0 failed，typecheck 0 错**。
+最近一次全量结果：**450 passed，0 failed，typecheck 0 错**。
 
 ## 3. 关键决策记录
 
@@ -331,6 +331,20 @@
    - ~~token 估算/usage~~（已做：`src/usage.ts` + `docs/usage.md` + 账本）
    - 模型别名与多平台映射
    - 若未来真要做流式，只考虑“无 tools 的普通聊天”路径，并加开关；工具路径继续完整缓冲解析。
+
+### 真机踩到的第三个真 bug：抓到「只有语言标签的代码块外壳」
+
+- 现象：`S7`（SSE 工具轮）真机失败，API 返回 `content="bash"`、`finish_reason=stop`，没有 tool_calls。
+- 根因：New API 游乐场渲染代码块分两步——气泡创建瞬间只有外壳（语言标签 `bash`），
+  **完成标记 `time` 同时就出现了**，约 50ms 后正文才进 DOM。老逻辑「有完成标记就返回」
+  正好抓在这 50ms 窗口里；把等待改成事件驱动（DOM 一变就醒）后命中概率大幅上升。
+- 修法（两层）：
+  1. 稳定判据改成**按时间**：文本要安静够 `poll_ms` 才算完成，不按采样次数数（唤醒可能只隔几毫秒）。
+  2. 结构判据 `codeBlockShellPending()`：最后一个回答里存在「代码块容器（class 含 code/cm-/editor）
+     但没有 `pre` / `.cm-content` 正文」→ 继续等，别把语言标签当答案。
+- 回归测试：`tests/browser_mock.test.ts` 的「代码块外壳先出现、正文后渲染时不能把语言标签当答案」
+  （mock 站点新增 `shellFirstMs` + `/api/flags`，外壳撑 2s；关掉守卫该用例必失败）。
+- 实测：修复后 `SCENARIO=S7` 通过（工具轮 1 个调用、最终轮 5 字符增量）。
 
 ### 真机前的体检脚本
 

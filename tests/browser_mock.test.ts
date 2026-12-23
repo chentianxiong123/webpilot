@@ -570,6 +570,26 @@ suite("chatpage: 等待回答只序列化最后一个气泡（count 仍是全部
   assert.deepEqual(all.texts, ["第一条", "第二条", "第三条"]);
 });
 
+suite("chatpage: 代码块外壳先出现、正文后渲染时不能把语言标签当答案", async () => {
+  // 真机（New API 游乐场）实测：新气泡创建时先只有代码块外壳（语言标签 bash），
+  // 完成标记 time 同时也出现了，几十毫秒后正文才渲染。按“有完成标记就返回”会抓到 "bash"。
+  site.codeMirror = true;
+  site.shellFirstMs = 2000;
+  site.defaultReply = '```bash\n{"command":"echo hi","timeout":5}\n```';
+  try {
+    // 真站点没有“生成中”指示器，只有完成标记 time：靠这个才能复现抓半截的问题
+    const chat = new PlaywrightChatPage(page, platform({ generating_selector: "" }));
+    await chat.waitReady();
+    await chat.send("给我一个 bash 工具块");
+    const answer = await chat.waitAnswer("给我一个 bash 工具块");
+    assert.notEqual(answer.trim(), "bash", "抓到了只有语言标签的中间态");
+    assert.ok(answer.includes('"command":"echo hi"'), `答案不完整: ${answer}`);
+  } finally {
+    site.codeMirror = false;
+    site.shellFirstMs = 0;
+  }
+});
+
 suite("chatpage: 同一回复里多个编辑器代码块相邻时各自围栏不能被粘在一起", async () => {
   site.codeMirror = true;
   site.defaultReply = '```read\n{"path":"a.txt"}\n```\n```bash\n{"command":"ls"}\n```';
