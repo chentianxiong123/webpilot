@@ -17,6 +17,7 @@
     "smoke:jimmy:multi": "node scripts/smoke_jimmy_multi.ts",
     "smoke:newapi": "node scripts/smoke_newapi_tools.ts",
     "test:browser": "node scripts/smoke_newapi_scenarios.ts",
+    "preflight:newapi": "node scripts/preflight_newapi.ts",
     "smoke:newapi:pi": "node scripts/smoke_newapi_pi_tools.ts"
   },
   "devDependencies": {

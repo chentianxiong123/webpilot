@@ -52,6 +52,7 @@ npm run smoke:jimmy   # 真实 chatjimmy.ai 纯对话冒烟（不测工具，需
 npm run smoke:jimmy:multi  # 真实 chatjimmy.ai 双 tab/双平台/多轮/SSE 冒烟
 npm run smoke:newapi      # New API 游乐场真机工具闭环（需你自己开着 CDP 的 Chrome）
 npm run test:browser      # New API 游乐场真机多场景（同上，等价老项目 pytest -m browser）
+npm run preflight:newapi  # 真机前的只读体检：CDP/登录态/模型/按钮/限速与账本（不发消息、不烧额度）
 ```
 
 ### 真机测试约定（对齐 AIweb2mcp）
@@ -72,6 +73,22 @@ NEWAPI_CDP=http://127.0.0.1:9334 npm run test:browser
 ```
 
 脚本只做页面交互：找不到 `/playground` 直接报错（不新开 tab），看到 `/sign-in` 直接报错（不代登录），场景之间用页面自带「清空聊天历史」（不 reload）。`npm test` 保持全离线 mock。
+
+开跑前先体检（只读，不发任何消息）：
+
+```bash
+npm run preflight:newapi
+NEWAPI_MODEL=agnes/agnes-3.0-flash NEWAPI_STATE_DIR=/tmp/webpilot-newapi-service/state npm run preflight:newapi
+```
+
+它输出 CDP 地址、页面 URL、当前模型、输入框/发送/清空按钮状态、页面上已有几条回答、
+`limits.json`（每日轮次与冷却）和 `usage.json`（累计 token 账本）；有问题就 `ok:false` 并列出 `problems`。
+
+### usage 与 tool_choice
+
+- `usage` 是按字符估算的（汉字 1 字 1 token、其余 2 字 1 token），口径见 `docs/usage.md`；`serve` 还会累计到 `state_dir/usage.json`。
+- `tool_choice`：`none` 不发工具；`auto`/省略走全量工具；指定函数时只暴露那一个工具；`required` 但模型没输出工具调用 → **明确 400**（不重发、不兜底）。
+- `stream:true` 是合成 SSE（网页答完再分块吐出），响应头 `x-webpilot-stream: synthetic` 标明。
 
 ## 协议
 

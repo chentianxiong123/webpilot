@@ -116,7 +116,7 @@
 - `tests/config_profiles_more.test.ts`：多平台配置、profile 启动参数
 - `tests/e2e_mock.test.ts`：真实 Chrome headless + mock 网页 + 真实 HTTP/SSE 网关 + 模拟 pi 外部执行工具/回灌
 
-最近一次全量结果：**438 passed，0 failed，typecheck 0 错**。
+最近一次全量结果：**446 passed，0 failed，typecheck 0 错**。
 
 ## 3. 关键决策记录
 
@@ -330,6 +330,16 @@
    - ~~token 估算/usage~~（已做：`src/usage.ts` + `docs/usage.md` + 账本）
    - 模型别名与多平台映射
    - 若未来真要做流式，只考虑“无 tools 的普通聊天”路径，并加开关；工具路径继续完整缓冲解析。
+
+### 真机前的体检脚本
+
+`npm run preflight:newapi`（`scripts/preflight_newapi.ts`）：接管已有 Chrome，**只读**检查
+CDP 连通、tab 是否在 `/playground`、登录态、当前模型、输入框/发送/清空按钮、
+页面上已有回答条数、`limits.json`（每日轮次与冷却）、`usage.json`（累计账本）。
+不发送任何消息，因此不烧额度；不通过就打印 `problems` 并以非 0 退出。
+
+`S1–S10` 脚本已按新协议改：只暴露 `bash`、不传 `pollIntervalMs`（走生产默认的事件驱动 reconcile）、
+断言 `usage.prompt_tokens > 0`、S10 增加「tool_choice 指定不存在的工具 → 400」。
 
 ## 真机 10 场景（New API 游乐场 / agnes-3.0-flash）
 

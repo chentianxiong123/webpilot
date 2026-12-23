@@ -20,18 +20,15 @@ const run = promisify(execFile);
 const MODEL = process.env.NEWAPI_MODEL ?? "agnes/agnes-3.0-flash";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// 只暴露 bash：网页提示词是写死的 bash-only 说明，多给工具模型也用不上。
 const TOOLS: ToolDefinition[] = [
-  { type: "function", function: { name: "bash", description: "执行 shell 命令并返回输出", parameters: { properties: { command: { type: "string" } } } } },
-  { type: "function", function: { name: "read", description: "读取文本文件", parameters: { properties: { path: { type: "string" } } } } },
+  { type: "function", function: { name: "bash", description: "执行 shell 命令并返回输出", parameters: { properties: { command: { type: "string" }, timeout: { type: "integer" } } } } },
 ];
 
 async function execTool(name: string, args: Record<string, string>): Promise<string> {
-  if (name === "bash") {
-    const { stdout, stderr } = await run("bash", ["-lc", args.command ?? ""]);
-    return `${stdout}${stderr}`.trim();
-  }
-  const { stdout } = await run("cat", [args.path ?? ""]);
-  return stdout.trim();
+  if (name !== "bash") throw new Error(`只暴露 bash，却收到工具 ${name}`);
+  const { stdout, stderr } = await run("bash", ["-lc", args.command ?? ""]);
+  return `${stdout}${stderr}`.trim();
 }
 
 interface Ctx {
@@ -155,7 +152,8 @@ try {
   const page = handle.page;
   await ensurePlayground(page);
   await selectModel(page, MODEL);
-  supervisor = new TargetSupervisor({ cdpUrl, platforms: [platform], stateDir, pollIntervalMs: 60_000 });
+  // 不传 pollIntervalMs：走生产默认的纯事件驱动 reconcile
+  supervisor = new TargetSupervisor({ cdpUrl, platforms: [platform], stateDir });
   await supervisor.start();
   server = new OpenAiServer({
     backend: { models: () => [platform.key], ask: (model, text) => supervisor!.chat(model, text) },
@@ -182,6 +180,9 @@ try {
     console.log(`  [S1] 轮1=${JSON.stringify(answer1)} 轮2=${JSON.stringify(answer2)}`);
     // 网页会话自己带上下文：第二轮必须能引用第一轮原话，否则说明续接没接上
     assert.ok(answer2.includes("第一轮完成"), `第二轮没能引用上一句话：${JSON.stringify(answer2)}`);
+    // usage 按字符估算，不能是 0
+    assert.ok(first.json.usage.prompt_tokens > 0, "usage.prompt_tokens 未估算");
+    assert.ok(first.json.usage.total_tokens >= first.json.usage.prompt_tokens, "usage 字段自相矛盾");
     return `轮1=${JSON.stringify(answer1)} 轮2引用原话=true`;
   });
 
@@ -327,12 +328,19 @@ try {
   });
 
   // 10. 错误码
-  await scenario("S10 错误码（未知模型 / 空 messages）", ctx, async () => {
+  await scenario("S10 错误码（未知模型 / 空 messages / 非法 tool_choice）", ctx, async () => {
     const unknown = await post(ctx.api, { model: "不存在的模型", messages: [{ role: "user", content: "hi" }] });
     assert.equal(unknown.status, 404, JSON.stringify(unknown.json));
     const empty = await post(ctx.api, { model: platform.key, messages: [] });
     assert.equal(empty.status, 400, JSON.stringify(empty.json));
-    return `未知模型=${unknown.status} 空 messages=${empty.status}`;
+    const badChoice = await post(ctx.api, {
+      model: platform.key,
+      tools: TOOLS,
+      tool_choice: { type: "function", function: { name: "不存在的工具" } },
+      messages: [{ role: "user", content: "hi" }],
+    });
+    assert.equal(badChoice.status, 400, JSON.stringify(badChoice.json));
+    return `未知模型=${unknown.status} 空 messages=${empty.status} 非法 tool_choice=${badChoice.status}`;
   });
 } finally {
   await server?.close();
