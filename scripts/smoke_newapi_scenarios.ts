@@ -123,11 +123,14 @@ async function reset(ctx: Ctx): Promise<void> {
 
 
 const results: Array<{ name: string; ok: boolean; detail: string }> = [];
-/** 只跑指定场景：SCENARIO=S4 npm run test:browser */
+/** 只跑指定场景：SCENARIO=S4 npm run test:browser（S1 不会误匹配 S10） */
 const ONLY = process.env.SCENARIO ?? "";
 
 async function scenario(name: string, ctx: Ctx, fn: () => Promise<string>): Promise<void> {
-  if (ONLY && !name.startsWith(ONLY)) return;
+  if (ONLY) {
+    const id = name.split(" ")[0] ?? "";
+    if (id !== ONLY) return;
+  }
   process.stdout.write(`\n=== ${name}\n`);
   try {
     await reset(ctx);
