@@ -77,7 +77,11 @@ export interface UsageTotals {
   tokens_out: number;
 }
 
+/** 账本格式版本（照老项目归档：字段只增不改语义，改口径要升版本号）。 */
+export const USAGE_SCHEMA_VERSION = 1;
+
 export interface UsageLedgerFile extends UsageTotals {
+  schema_version: number;
   by_platform: Record<string, UsageTotals>;
   /** 按会话（cid）分项，对应老项目的 sessions.json 里的每会话用量。 */
   by_conversation: Record<string, UsageTotals>;
@@ -88,7 +92,7 @@ function emptyTotals(): UsageTotals {
 }
 
 function emptyFile(): UsageLedgerFile {
-  return { ...emptyTotals(), by_platform: {}, by_conversation: {} };
+  return { schema_version: USAGE_SCHEMA_VERSION, ...emptyTotals(), by_platform: {}, by_conversation: {} };
 }
 
 /** 老账本缺字段（尤其 tokens_cached / tokens_fresh）时补 0，别让读账本的人崩。 */
@@ -121,11 +125,18 @@ export class UsageLedger {
   private async load(): Promise<UsageLedgerFile> {
     try {
       const parsed = JSON.parse(await readFile(this.file, "utf8")) as Partial<UsageLedgerFile>;
+      const { schema_version: version, by_platform, by_conversation, ...totals } = parsed;
       const byPlatform: Record<string, UsageTotals> = {};
-      for (const [key, totals] of Object.entries(parsed.by_platform ?? {})) byPlatform[key] = normalizeTotals(totals);
+      for (const [key, value] of Object.entries(by_platform ?? {})) byPlatform[key] = normalizeTotals(value);
       const byConversation: Record<string, UsageTotals> = {};
-      for (const [key, totals] of Object.entries(parsed.by_conversation ?? {})) byConversation[key] = normalizeTotals(totals);
-      return { ...normalizeTotals(parsed), by_platform: byPlatform, by_conversation: byConversation };
+      for (const [key, value] of Object.entries(by_conversation ?? {})) byConversation[key] = normalizeTotals(value);
+      // 老账本没有版本号：认成 1（字段口径没变过），下次落盘就带上。
+      return {
+        schema_version: version ?? USAGE_SCHEMA_VERSION,
+        ...normalizeTotals(totals),
+        by_platform: byPlatform,
+        by_conversation: byConversation,
+      };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return emptyFile();
       throw error;

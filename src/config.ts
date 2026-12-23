@@ -121,6 +121,11 @@ export interface ChatPlatformConfig {
   last_message_only?: boolean;
   /** 移除回答区里的噪声节点 */
   exclude_selectors?: string[];
+  /**
+   * 思考区选择器。配了就把思考区原文取出来，**并入输出 token**（老项目口径：
+   * 思考区是输出的一部分，不单列字段）。不配 = 不算，选择器不猜。
+   */
+  thinking_selectors?: string[];
 }
 
 export interface BrowserRuntimeConfig {
@@ -137,6 +142,7 @@ export const DEFAULT_UPLOAD_BUSY_MARKERS = [
 export const DEFAULT_PLATFORM: Required<Pick<ChatPlatformConfig,
   "conversation_mode" | "stable_rounds" | "poll_ms" | "answer_timeout_ms" |
   "typing_min_ms" | "typing_max_ms" | "paste_threshold" | "captcha_texts" | "captcha_css" | "exclude_selectors" |
+  "thinking_selectors" |
   "pick_largest_input" | "login_free" | "done_text" | "fallback_stable_rounds" | "answer_max_len" |
   "anchor_normalize" | "upload_chip_selector" | "upload_close_selector" | "upload_busy_markers" | "ready_timeout_ms"
 >> = {
@@ -160,6 +166,7 @@ export const DEFAULT_PLATFORM: Required<Pick<ChatPlatformConfig,
   captcha_texts: ["安全验证", "拖动滑块", "请完成验证"],
   captcha_css: ['iframe[src*="captcha" i]', 'iframe[src*="verify" i]', 'iframe[src*="geetest" i]', '[class*="captcha" i]'],
   exclude_selectors: [],
+  thinking_selectors: [],
 };
 
 export function validatePlatformConfig(cfg: ChatPlatformConfig): ChatPlatformConfig {

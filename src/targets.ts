@@ -385,8 +385,28 @@ export class TargetSupervisor {
         log(`  ${target.platform} 已发送 ${Date.now() - t0}ms（缓存前缀 ${cachedTokens} token）`);
         // 发出去了就把设定标记记上（页面里已经有了，后面别再重复发）。
         if (stage) await this.sessions.markSetup(key, { [stage]: true });
-        const answer = await target.chat.waitAnswer(text);
-        log(`  ${target.platform} 收到回答 ${Date.now() - t0}ms（${answer.length} 字）`);
+        let answer: string;
+        try {
+          answer = await target.chat.waitAnswer(text);
+        } catch (error) {
+          // 发进去了就得记账：那些字确实进了网页，模型之后每一轮都要重读。
+          // 回答没拿到就按 0 算（宁少不多，不造账），然后把错原样抛出去。
+          await this.sessions.recordTurn(key, {
+            platform: platformKey,
+            sessionId: sessionId ?? "",
+            cid: cidBefore,
+            url: target.page.url(),
+            sent: text,
+            answer: "",
+            ...(opts.compaction ? { countTurn: false } : {}),
+          });
+          throw error;
+        }
+        const thinking = await target.chat.thinkingText().catch((error: unknown) => {
+          log(`  ${target.platform} 思考区没读出来：${error instanceof Error ? error.message : String(error)}`);
+          return "";
+        });
+        log(`  ${target.platform} 收到回答 ${Date.now() - t0}ms（${answer.length} 字${thinking ? ` + 思考区 ${thinking.length} 字` : ""}）`);
         const cid = await target.chat.currentCid().catch(() => "");
         const url = target.page.url();
         target.cid = cid;
@@ -397,6 +417,7 @@ export class TargetSupervisor {
           url,
           sent: text,
           answer,
+          thinking,
           ...(opts.compaction ? { countTurn: false } : {}),
           ...(stage === "identity" ? { title: text.split("\n")[0] ?? "" } : {}),
         });

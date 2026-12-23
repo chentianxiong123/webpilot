@@ -17,7 +17,7 @@ import {
 import { buildOpenAiToolCall, parseToolBlocks, type ToolDefinition } from "./tool_format.ts";
 import { buildFirstRoundPrompt, buildHandoverPrompt, buildToolsMessage } from "./tool_prompt.ts";
 import { log } from "./log.ts";
-import { estimateUsage, type UsageLedger } from "./usage.ts";
+import { estimateTokens, estimateUsage, type Usage, type UsageLedger } from "./usage.ts";
 import { findForeignToolCall } from "./protocol_guard.ts";
 import {
   COMPACTION_PROMPT,
@@ -249,6 +249,12 @@ export class OpenAiServer {
       // 之后同一个会话里的请求只发用户的话（设定已经在上下文里了，不再每轮重复）。
       const sent: string[] = [];
       const startedAt = Date.now();
+      // 记账状态：账要记「花掉的」，不是「成功的」。
+      // 一次 HTTP 请求里可能问网页好几轮（身份、工具说明、协议纠正），每轮单独记一笔；
+      // 抛错的那一轮也记——那些字确实进了网页，模型之后每一轮都要重读。
+      let cachedBase: number | null = null; // 本次请求开始时网页里的上下文
+      let carried = 0; // 本次请求内前面几轮已经产生、下一问要重读的部分
+      let lastUsage: Usage | null = null;
       let result;
       // 压缩完 pi 下一轮会带一条带 `<summary>` 的 user 消息回来：这时才换会话。
       // 为什么等这一轮：pi 可能发 1～2 个压缩请求，第二个还要靠旧页面的指纹绑定，不能提前清。
@@ -274,42 +280,66 @@ export class OpenAiServer {
         + ` 设定[身份=${setup.identity ? "已发" : "未发"} 工具=${setup.tools ? "已发" : "未发"}]`,
       );
       const askOpts = { probes };
+      /**
+       * 发一次给网页：返回就记账，抛错也记账。
+       * 抛错那一轮回答按 0 算（宁少不多，不造账），但发进去的字照样进账。
+       */
+      const askWeb = async (
+        text: string,
+        stage?: "identity" | "tools",
+        compacting = false,
+      ): Promise<Awaited<ReturnType<typeof this.opts.backend.ask>>> => {
+        sent.push(text);
+        try {
+          const result = await this.opts.backend.ask(
+            platform,
+            text,
+            stage,
+            sessionId,
+            compacting ? { ...askOpts, compaction: true } : askOpts,
+          );
+          if (cachedBase === null) cachedBase = result.cachedTokens ?? 0;
+          const usage = estimateUsage(text, result.answer, cachedBase + carried);
+          await this.opts.usage?.record(platform, usage, result.cid ?? "");
+          carried += estimateTokens(text) + estimateTokens(result.answer);
+          lastUsage = usage;
+          return result;
+        } catch (error) {
+          const usage = estimateUsage(text, "", (cachedBase ?? 0) + carried);
+          await this.opts.usage?.record(platform, usage, "");
+          throw error;
+        }
+      };
       if (compaction) {
         // pi 分两种请求：历史/更新要全量交接摘要；切点在一轮中间时另发一个
         // turn-prefix，它只要「这一轮开头」，用全量指令会让 pi 存两份重复摘要。
         const compactionPrompt = compaction === "prefix" ? PREFIX_PROMPT : COMPACTION_PROMPT;
         log(`  压缩（${compaction}）：发给网页写摘要，不发设定、不计轮数`);
-        sent.push(compactionPrompt);
-        result = await this.opts.backend.ask(platform, compactionPrompt, undefined, sessionId, { ...askOpts, compaction: true });
+        result = await askWeb(compactionPrompt, undefined, true);
         // 摘要已经回给 pi 了：下一次正常请求（带 `<summary>`）时清页面换会话。
         await this.opts.backend.markRotation?.(platform, sessionId);
       } else if (toolMessages.length > 0) {
-        sent.push(pageText);
-        result = await this.opts.backend.ask(platform, pageText, undefined, sessionId, askOpts);
+        result = await askWeb(pageText);
       } else if (body.tool_choice !== "none" && tools && tools.length > 0 && setup.turns === 0 && !setup.identity) {
         const firstPrompt = buildFirstRoundPrompt(pageText);
-        sent.push(firstPrompt);
         log(`  轮1：用户的话 + 身份提示（这一轮不给工具）`);
-        await this.opts.backend.ask(platform, firstPrompt, "identity", sessionId, askOpts);
+        await askWeb(firstPrompt, "identity");
         const toolsMessage = buildToolsMessage(tools);
         if (!toolsMessage) {
           return json(res, 400, makeOpenAiError("tools 里没有可用的工具名"));
         }
-        sent.push(toolsMessage);
         log(`  轮2：工具说明`);
-        result = await this.opts.backend.ask(platform, toolsMessage, "tools", sessionId, askOpts);
+        result = await askWeb(toolsMessage, "tools");
       } else if (body.tool_choice !== "none" && tools && tools.length > 0 && setup.turns === 1 && !setup.tools) {
         // 身份已经介绍过、工具还没给过：只补工具说明，不重复自我介绍。
         const toolsMessage = buildToolsMessage(tools);
         if (!toolsMessage) {
           return json(res, 400, makeOpenAiError("tools 里没有可用的工具名"));
         }
-        sent.push(toolsMessage);
         log(`  轮1：只补工具说明`);
-        result = await this.opts.backend.ask(platform, toolsMessage, undefined, sessionId, askOpts);
+        result = await askWeb(toolsMessage);
       } else {
-        sent.push(pageText);
-        result = await this.opts.backend.ask(platform, pageText, undefined, sessionId, askOpts);
+        result = await askWeb(pageText);
       }
       let parsed = compaction ? { calls: [], text: result.answer } : parseToolBlocks(result.answer, tools);
       let toolCalls = parsed.calls.map((call) => buildOpenAiToolCall(call));
@@ -317,8 +347,7 @@ export class OpenAiServer {
       let foreign = compaction ? null : findForeignToolCall(result.answer);
       if (!compaction && foreign && toolCalls.length === 0) {
         log(`⚠ ${platform} 回答里出现 ${foreign}，往网页里纠正一次`);
-        sent.push(PROTOCOL_CORRECTION);
-        result = await this.opts.backend.ask(platform, PROTOCOL_CORRECTION, undefined, sessionId, askOpts);
+        result = await askWeb(PROTOCOL_CORRECTION);
         parsed = parseToolBlocks(result.answer, tools);
         toolCalls = parsed.calls.map((call) => buildOpenAiToolCall(call));
         foreign = findForeignToolCall(result.answer);
@@ -341,8 +370,8 @@ export class OpenAiServer {
         : { role: "assistant", content: parsed.text || null };
       log(`← ${platform} ${Date.now() - startedAt}ms 回答=${result.answer.length}字 工具调用=${toolCalls.length}`);
       // 老项目口径：全部自己累计，不读站点后台、不查它的日志。
-      const usage = estimateUsage(sent.join("\n\n"), result.answer, result.cachedTokens ?? 0);
-      await this.opts.usage?.record(platform, usage, result.cid ?? "");
+      // 逐轮的账在 askWeb 里已经记完了（失败轮也记），这里只把最后一轮的 usage 回给客户端。
+      const usage = lastUsage ?? estimateUsage(sent.join("\n\n"), result.answer, result.cachedTokens ?? 0);
       const cached = usage.cached_tokens ?? 0;
       const wireUsage = {
         prompt_tokens: usage.prompt_tokens,

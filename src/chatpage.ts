@@ -647,6 +647,40 @@ export class PlaywrightChatPage {
   }
 
   /**
+   * 思考区原文。老项目口径：思考区并入输出 token（它是输出的一部分，不单列字段）。
+   * 没配 `thinking_selectors` 的平台返回空串——选择器不猜。
+   */
+  async thinkingText(): Promise<string> {
+    const thinking = selectorCandidates(this.config.thinking_selectors ?? []);
+    if (thinking.length === 0) return "";
+    const answers = selectorCandidates(this.config.assistant_selector ?? this.config.message_selector);
+    return await this.page.evaluate(({ answers, thinking }) => {
+      const pick = (list: string[]): Element[] => {
+        for (const sel of list) {
+          try {
+            const found = Array.from(document.querySelectorAll(sel));
+            if (found.length > 0) return found;
+          } catch {
+            continue;
+          }
+        }
+        return [];
+      };
+      const nodes = pick(answers);
+      const last = nodes[nodes.length - 1];
+      if (!last) return "";
+      const parts: string[] = [];
+      for (const sel of thinking) {
+        for (const el of Array.from(last.querySelectorAll(sel))) {
+          const text = ((el as HTMLElement).innerText || el.textContent || "").trim();
+          if (text) parts.push(text);
+        }
+      }
+      return parts.join("\n");
+    }, { answers, thinking });
+  }
+
+  /**
    * 读回答区。`lastOnly=true` 时只序列化最后一个气泡并附带总数——
    * 等待回答的循环每醒一次都要调，长回答下没必要把前面所有气泡重算一遍。
    */

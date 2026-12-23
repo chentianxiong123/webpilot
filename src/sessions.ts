@@ -35,6 +35,8 @@ import { estimateTokens } from "./usage.ts";
  */
 const PROBE_CAP = 2000;
 const KEEP_TURNS = 200;
+/** 空条目（建过但一轮都没走）留多久（小时）。老项目 `idle_token_ttl` 默认 1 小时。 */
+export const IDLE_TTL_HOURS = 1;
 
 export interface SessionSetup {
   identity: boolean;
@@ -140,6 +142,22 @@ function normalizeEntry(platform: string, raw: Partial<SessionEntry> | undefined
 }
 
 /**
+ * 惰性清理空条目：只删 turns=0（建过但一轮都没走）且超过 cutoff 的。
+ * 有轮数的会话一个不碰——那是真会话（老项目 prune_idle 的红线）。
+ */
+function pruneIdleEntries(data: SessionsFile, cutoff: number): string[] {
+  const dead: string[] = [];
+  for (const [key, entry] of Object.entries(data.sessions)) {
+    if (entry.turns > 0) continue;
+    const used = Date.parse(entry.last_used || entry.created_at);
+    if (!Number.isFinite(used) || used >= cutoff) continue;
+    delete data.sessions[key];
+    dead.push(key);
+  }
+  return dead;
+}
+
+/**
  * 会话键：客户端给的 session id 优先（pi 的 `x-session-id`，粘性靠它），
  * 没带才退回按平台粘——那时候就只剩「一个平台一个会话」。
  */
@@ -196,6 +214,8 @@ export class SessionPool {
     info: { cid?: string; url?: string; calls?: number; platform?: string; sessionId?: string } = {},
   ): Promise<SessionEntry> {
     return await this.mutate((data) => {
+      // 惰性清理（老项目 prune_idle 同款）：只删建过但一轮都没走的空条目，有轮数的一律不碰。
+      pruneIdleEntries(data, Date.now() - IDLE_TTL_HOURS * 3600_000);
       const entry = emptyEntry(info.platform ?? key, info.cid ?? "", info.url ?? "");
       entry.session_id = info.sessionId ?? "";
       if (info.calls) entry.calls = info.calls;
@@ -316,6 +336,8 @@ export class SessionPool {
       url: string;
       sent: string;
       answer: string;
+      /** 思考区原文：并入输出 token（老项目口径，思考区是输出的一部分，不单列字段）。 */
+      thinking?: string;
       title?: string;
       platform?: string;
       sessionId?: string;
@@ -325,7 +347,8 @@ export class SessionPool {
   ): Promise<SessionEntry> {
     // 老项目口径：全部自己累计，不读站点后台、不查它的日志。
     const sentTokens = estimateTokens(input.sent);
-    const answerTokens = estimateTokens(input.answer);
+    const thinking = input.thinking ?? "";
+    const answerTokens = estimateTokens(input.answer) + estimateTokens(thinking);
     return await this.mutate((data) => {
       const entry = normalizeEntry(key, data.sessions[key]);
       if (input.platform) entry.platform = input.platform;
@@ -344,7 +367,7 @@ export class SessionPool {
         cid: input.cid,
         sent_chars: input.sent.length,
         sent_tokens: sentTokens,
-        answer_chars: input.answer.length,
+        answer_chars: input.answer.length + thinking.length,
         answer_tokens: answerTokens,
       });
       if (entry.log.length > KEEP_TURNS) entry.log = entry.log.slice(-KEEP_TURNS);
@@ -354,6 +377,13 @@ export class SessionPool {
   }
 
   /** 页面上的对话没了：这个平台的所有会话账一起作废（否则旧的高轮数账会挡住重新发设定）。 */
+  /** 惰性清理的空条目（建过但一轮都没走、且超过 TTL）。有轮数的一个不删。 */
+  async pruneIdle(ttlHours: number = IDLE_TTL_HOURS): Promise<string[]> {
+    if (!(ttlHours > 0)) return [];
+    const cutoff = Date.now() - ttlHours * 3600_000;
+    return await this.mutate((data) => pruneIdleEntries(data, cutoff));
+  }
+
   async clearPlatform(platform: string): Promise<void> {
     await this.mutate((data) => {
       for (const [key, entry] of Object.entries(data.sessions)) {
