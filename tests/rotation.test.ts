@@ -49,3 +49,20 @@ test("rotation: 旧账本没有 pending_rotation 字段也能读", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("rotation: 标记挂在 session id 上——别的 id 不算，同一个 id 才算", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "webpilot-rotation-"));
+  try {
+    const pool = new SessionPool(dir);
+    await pool.markRotation("newapi/agnes", "sid-A");
+    assert.equal(await pool.hasRotation("newapi/agnes", "sid-A"), true, "同一个 id 才换会话");
+    assert.equal(await pool.hasRotation("newapi/agnes", "sid-B"), false, "换了 id 不许清别人的会话");
+    assert.equal(await pool.hasRotation("newapi/agnes"), false, "没带 id 的请求也不匹配");
+    // 客户端全程不带 id：平台键上记空串，不带 id 的请求照样能匹配
+    await pool.markRotation("newapi/agnes", "");
+    assert.equal(await pool.hasRotation("newapi/agnes", ""), true);
+    assert.equal(await pool.hasRotation("newapi/agnes", "sid-A"), false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -58,9 +58,9 @@ export interface ChatBackend {
    */
   setupState?(platform: string, sessionId?: string): Promise<{ identity: boolean; tools: boolean; turns: number }>;
   rankSessions?(blob: string): Promise<Array<{ sessionId: string; hits: number }>>;
-  /** 压缩完打标记：下一次正常请求带摘要回来时换会话。 */
-  markRotation?(platform: string): Promise<void>;
-  hasRotation?(platform: string): Promise<boolean>;
+  /** 压缩完打标记：记下压缩时绑定的 session id（会话身份只有它一个来源）。 */
+  markRotation?(platform: string, sessionId?: string): Promise<void>;
+  hasRotation?(platform: string, sessionId?: string): Promise<boolean>;
   /** 换会话：清空页面 + 账本重开（摘要随后当开场发进去）。 */
   rotate?(platform: string, sessionId?: string): Promise<void>;
   /** 会话池快照（对账用）。 */
@@ -254,7 +254,7 @@ export class OpenAiServer {
       // 为什么等这一轮：pi 可能发 1～2 个压缩请求，第二个还要靠旧页面的指纹绑定，不能提前清。
       let pageText = pagePrompt;
       const handover = compaction ? null : compactionSummary(messages);
-      if (handover && (await this.opts.backend.hasRotation?.(platform))) {
+      if (handover && (await this.opts.backend.hasRotation?.(platform, sessionId))) {
         await this.opts.backend.rotate?.(platform, sessionId);
         pageText = buildHandoverPrompt(handover, pagePrompt);
         log(`  压缩后第一轮：换会话，摘要当开场（${handover.length} 字）`);
@@ -282,7 +282,7 @@ export class OpenAiServer {
         sent.push(compactionPrompt);
         result = await this.opts.backend.ask(platform, compactionPrompt, undefined, sessionId, { ...askOpts, compaction: true });
         // 摘要已经回给 pi 了：下一次正常请求（带 `<summary>`）时清页面换会话。
-        await this.opts.backend.markRotation?.(platform);
+        await this.opts.backend.markRotation?.(platform, sessionId);
       } else if (toolMessages.length > 0) {
         sent.push(pageText);
         result = await this.opts.backend.ask(platform, pageText, undefined, sessionId, askOpts);

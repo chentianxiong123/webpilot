@@ -21,7 +21,7 @@ async function start(
   const prompts: Array<{ platform: string; text: string }> = [];
   const calls: Array<{ text: string; opts?: { probes?: string[]; compaction?: boolean } }> = [];
   let turns = opts.setupTurns ?? 0;
-  let rotationPending = false;
+  let rotationPending: string | null = null;
   const rotations: Array<{ platform: string; sessionId?: string }> = [];
   const queue = [...(opts.answers ?? [])];
   const server = new OpenAiServer({
@@ -43,11 +43,11 @@ async function start(
   });
   const backend = (server as unknown as { opts: { backend: Record<string, unknown> } }).opts.backend;
   if (opts.rotation) {
-    backend.markRotation = async () => { rotationPending = true; };
-    backend.hasRotation = async () => rotationPending;
+    backend.markRotation = async (_platform: string, sessionId?: string) => { rotationPending = sessionId ?? ""; };
+    backend.hasRotation = async (_platform: string, sessionId?: string) => rotationPending !== null && rotationPending === (sessionId ?? "");
     backend.rotate = async (platform: string, sessionId?: string) => {
       rotations.push({ platform, ...(sessionId ? { sessionId } : {}) });
-      rotationPending = false;
+      rotationPending = null;
       turns = 0;
     };
   }
@@ -517,13 +517,14 @@ test("server: 压缩轮打标记；下一轮带 <summary> 才换会话，摘要�
     });
     assert.equal(compacted.status, 200);
     assert.equal(rotations.length, 0, "压缩轮不许换会话（第二个压缩请求还要靠旧页面的指纹）");
-    assert.equal(isRotationPending(), true);
+    assert.equal(isRotationPending(), "sid-A", "标记要挂在压缩时绑定的 session id 上");
 
     // ② pi 压缩后第一轮：带 <summary> 的 user 消息
     const marker = "The conversation history before this point was compacted into the following summary:";
     const res = await fetch(`${base}/v1/chat/completions`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      // 压缩后依旧是以前那个 session id：这就是它该换会话的依据
+      headers: { "content-type": "application/json", "x-session-id": "sid-A" },
       body: JSON.stringify({
         model: "mock",
         tools,
@@ -541,7 +542,7 @@ test("server: 压缩轮打标记；下一轮带 <summary> 才换会话，摘要�
     assert.match(first, /把压缩提示词改成交接摘要/, "摘要要带进去");
     assert.match(first, /接着改 chatpage 的换会话/, "用户的话要带进去");
     assert.match(first, /这一轮还没有工具/, "账本归零 → 重新发身份");
-    assert.equal(isRotationPending(), false, "标记用掉就清");
+    assert.equal(isRotationPending(), null, "标记用掉就清");
   } finally {
     await server.close();
   }
@@ -565,6 +566,40 @@ test("server: 没打过换会话标记时，带 <summary> 的请求原样处理�
     assert.equal(res.status, 200);
     assert.equal(rotations.length, 0, "没标记就不许清页面");
     assert.ok(!prompts.at(-1)!.text.includes("接着上面这段继续做"), "也不许把摘要拼进开场");
+  } finally {
+    await server.close();
+  }
+});
+
+test("server: 压缩后来了另一个 session id → 不许清那个会话，标记留着", async () => {
+  const { base, server, rotations, isRotationPending } = await start({
+    answer: "好",
+    ranked: [{ sessionId: "sid-A", hits: 3 }],
+    setupTurns: 3,
+    rotation: true,
+  });
+  try {
+    await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: compactionBody(),
+    });
+    assert.equal(isRotationPending(), "sid-A");
+    const marker = "The conversation history before this point was compacted into the following summary:";
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-session-id": "sid-B" },
+      body: JSON.stringify({
+        model: "mock",
+        messages: [
+          { role: "user", content: `${marker}\n\n<summary>\n摘要\n</summary>` },
+          { role: "user", content: "我是另一个会话" },
+        ],
+      }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(rotations.length, 0, "不是这个 id 的会话，不许清");
+    assert.equal(isRotationPending(), "sid-A", "标记要留着等它自己的那一轮");
   } finally {
     await server.close();
   }

@@ -85,10 +85,11 @@ export interface SessionEntry {
 export interface SessionsFile {
   sessions: Record<string, SessionEntry>;
   /**
-   * 压缩完了、等着换会话的平台。下一次正常请求带着 pi 的 `<summary>` 回来时，
-   * 清空页面、把摘要当开场，账本从 0 轮重开。
+   * 压缩完了、等着换会话的平台 → **压缩时绑定的那个 session id**。
+   * 为什么记 id 不记 true：会话身份只有 `x-session-id` 一个东西，压缩后它还是原来那个；
+   * 只按平台记的话，标记在、来的却是另一个 id，就会把别人的会话清掉。
    */
-  pending_rotation?: Record<string, boolean>;
+  pending_rotation?: Record<string, string>;
 }
 
 function now(): string {
@@ -367,15 +368,17 @@ export class SessionPool {
     });
   }
 
-  /** 压缩完了：这个平台下一次正常请求要清页面、摘要当开场。 */
-  async markRotation(platform: string): Promise<void> {
+  /** 压缩完了：记下压缩时绑定的 session id，下一次**同一个 id** 的正常请求才换会话。 */
+  async markRotation(platform: string, sessionId = ""): Promise<void> {
     await this.mutate((data) => {
-      data.pending_rotation = { ...(data.pending_rotation ?? {}), [platform]: true };
+      data.pending_rotation = { ...(data.pending_rotation ?? {}), [platform]: sessionId };
     });
   }
 
-  async hasRotation(platform: string): Promise<boolean> {
-    return Boolean((await this.load()).pending_rotation?.[platform]);
+  async hasRotation(platform: string, sessionId = ""): Promise<boolean> {
+    const pending = (await this.load()).pending_rotation?.[platform];
+    // 没标记、或者标记是给别的 session id 的，都不许换会话。
+    return pending !== undefined && pending === sessionId;
   }
 
   async clearRotation(platform: string): Promise<void> {

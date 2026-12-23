@@ -266,13 +266,13 @@ export class TargetSupervisor {
     return await this.sessions.rankByProbes(blob);
   }
 
-  /** 压缩完了：打标记，等 pi 下一轮带摘要回来时换会话。 */
-  async markRotation(platformKey: string): Promise<void> {
-    await this.sessions.markRotation(platformKey);
+  /** 压缩完了：把压缩时绑定的 session id 记上，等同一个 id 的下一轮请求回来时换会话。 */
+  async markRotation(platformKey: string, sessionId?: string): Promise<void> {
+    await this.sessions.markRotation(platformKey, sessionId ?? "");
   }
 
-  async hasRotation(platformKey: string): Promise<boolean> {
-    return await this.sessions.hasRotation(platformKey);
+  async hasRotation(platformKey: string, sessionId?: string): Promise<boolean> {
+    return await this.sessions.hasRotation(platformKey, sessionId ?? "");
   }
 
   /**
