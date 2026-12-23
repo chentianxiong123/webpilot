@@ -19,6 +19,13 @@ import { buildFirstRoundPrompt, buildToolsMessage } from "./tool_prompt.ts";
 import { log } from "./log.ts";
 import { estimateUsage, type UsageLedger } from "./usage.ts";
 import { findForeignToolCall } from "./protocol_guard.ts";
+import {
+  COMPACTION_PROMPT,
+  MIN_FINGERPRINT_HITS,
+  compactionKind,
+  pickSession,
+  requestFingerprints,
+} from "./compaction_guard.ts";
 import { PROTOCOL_CORRECTION } from "./tool_prompt.ts";
 
 /** 这一轮发的是哪一种设定：identity=自我介绍、tools=工具说明。 */
@@ -35,6 +42,7 @@ export interface ChatBackend {
     text: string,
     stage?: SetupStage,
     sessionId?: string,
+    opts?: { fingerprints?: string[]; compaction?: boolean },
   ): Promise<{
     answer: string;
     cid?: string;
@@ -46,6 +54,7 @@ export interface ChatBackend {
    * 给了就按它决定这轮要不要重发；不给（测试里的假后端）就当都没发过。
    */
   setupState?(platform: string, sessionId?: string): Promise<{ identity: boolean; tools: boolean; turns: number }>;
+  rankSessions?(hashes: string[]): Promise<Array<{ sessionId: string; hits: number }>>;
   /** 会话池快照（对账用）。 */
   sessionStatus?(): Promise<unknown[]>;
   /** 基线对齐：拿页面现在的真实内容重算上下文起点。 */
@@ -199,7 +208,28 @@ export class OpenAiServer {
 
       // 会话粘性只认 x-session-id（照 agentline：pi 的 openrouter 亲和格式发这个头）。
       // 没带就退回按平台粘，并在日志里说清楚——不假装自己有会话。
-      const sessionId = headerSessionId(req);
+      const compaction = compactionKind(messages);
+      const fingerprints = requestFingerprints(messages);
+      let sessionId = headerSessionId(req);
+      if (compaction && !sessionId) {
+        // pi 压缩时不挂 x-session-id（cacheRetention: "none"），只能靠指纹找回是哪个会话。
+        const ranked = (await this.opts.backend.rankSessions?.(fingerprints)) ?? [];
+        const pick = pickSession(ranked);
+        if (pick.kind === "none") {
+          throw new WebPilotError(
+            "COMPACTION_UNBOUND",
+            `压缩请求绑不上会话：指纹最高只命中 ${pick.best} 条（要求 ≥ ${MIN_FINGERPRINT_HITS}）`,
+          );
+        }
+        if (pick.kind === "tied") {
+          throw new WebPilotError(
+            "COMPACTION_UNBOUND",
+            `压缩请求绑不上会话：指纹并列命中 ${pick.best} 条 → ${pick.candidates.join(" / ")}`,
+          );
+        }
+        sessionId = pick.sessionId || undefined;
+        log(`  压缩请求（${compaction}）：指纹命中 ${pick.hits} 条 → 会话 ${sessionId ? sessionId.slice(0, 12) : "未带 id 的那个"}`);
+      }
       // 外部客户端（如 pi）执行工具；webpilot 只把网页输出转成 tool_calls。
       // 渐进式暴露：一个网页会话里只做一次——先发用户的话 + 身份提示（不带工具），
       // 再发工具清单（只认 markdown 代码块），取这一轮回答。
@@ -221,21 +251,26 @@ export class OpenAiServer {
         + ` 会话=${sessionId ? sessionId.slice(0, 12) : "未带(按平台粘)"} 轮=${setup.turns}`
         + ` 设定[身份=${setup.identity ? "已发" : "未发"} 工具=${setup.tools ? "已发" : "未发"}]`,
       );
-      if (toolMessages.length > 0) {
+      const askOpts = { fingerprints };
+      if (compaction) {
+        log(`  压缩（${compaction}）：发给网页写摘要，不发设定、不计轮数`);
+        sent.push(COMPACTION_PROMPT);
+        result = await this.opts.backend.ask(platform, COMPACTION_PROMPT, undefined, sessionId, { ...askOpts, compaction: true });
+      } else if (toolMessages.length > 0) {
         sent.push(pagePrompt);
-        result = await this.opts.backend.ask(platform, pagePrompt, undefined, sessionId);
+        result = await this.opts.backend.ask(platform, pagePrompt, undefined, sessionId, askOpts);
       } else if (body.tool_choice !== "none" && tools && tools.length > 0 && setup.turns === 0 && !setup.identity) {
         const firstPrompt = buildFirstRoundPrompt(pagePrompt);
         sent.push(firstPrompt);
         log(`  轮1：用户的话 + 身份提示（这一轮不给工具）`);
-        await this.opts.backend.ask(platform, firstPrompt, "identity", sessionId);
+        await this.opts.backend.ask(platform, firstPrompt, "identity", sessionId, askOpts);
         const toolsMessage = buildToolsMessage(tools);
         if (!toolsMessage) {
           return json(res, 400, makeOpenAiError("tools 里没有可用的工具名"));
         }
         sent.push(toolsMessage);
         log(`  轮2：工具说明`);
-        result = await this.opts.backend.ask(platform, toolsMessage, "tools", sessionId);
+        result = await this.opts.backend.ask(platform, toolsMessage, "tools", sessionId, askOpts);
       } else if (body.tool_choice !== "none" && tools && tools.length > 0 && setup.turns === 1 && !setup.tools) {
         // 身份已经介绍过、工具还没给过：只补工具说明，不重复自我介绍。
         const toolsMessage = buildToolsMessage(tools);
@@ -244,10 +279,10 @@ export class OpenAiServer {
         }
         sent.push(toolsMessage);
         log(`  轮1：只补工具说明`);
-        result = await this.opts.backend.ask(platform, toolsMessage, undefined, sessionId);
+        result = await this.opts.backend.ask(platform, toolsMessage, undefined, sessionId, askOpts);
       } else {
         sent.push(pagePrompt);
-        result = await this.opts.backend.ask(platform, pagePrompt, undefined, sessionId);
+        result = await this.opts.backend.ask(platform, pagePrompt, undefined, sessionId, askOpts);
       }
       let parsed = parseToolBlocks(result.answer, tools);
       let toolCalls = parsed.calls.map((call) => buildOpenAiToolCall(call));
@@ -257,7 +292,7 @@ export class OpenAiServer {
       if (foreign && toolCalls.length === 0) {
         log(`⚠ ${platform} 回答里出现 ${foreign}，往网页里纠正一次`);
         sent.push(PROTOCOL_CORRECTION);
-        result = await this.opts.backend.ask(platform, PROTOCOL_CORRECTION, undefined, sessionId);
+        result = await this.opts.backend.ask(platform, PROTOCOL_CORRECTION, undefined, sessionId, askOpts);
         parsed = parseToolBlocks(result.answer, tools);
         toolCalls = parsed.calls.map((call) => buildOpenAiToolCall(call));
         foreign = findForeignToolCall(result.answer);

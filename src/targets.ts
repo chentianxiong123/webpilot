@@ -261,6 +261,11 @@ export class TargetSupervisor {
    * 这一页对话的设定状态 + 已经聊了几轮。
    * 键是**客户端给的会话 id**（`x-session-id`），粘性靠它；没带才退回按平台粘。
    */
+  /** 压缩请求没带 session id：按指纹看它属于哪个会话（判定规则在 compaction_guard）。 */
+  async rankSessions(hashes: string[]): Promise<Array<{ sessionId: string; hits: number }>> {
+    return await this.sessions.rankByFingerprint(hashes);
+  }
+
   async setupState(platformKey: string, sessionId?: string): Promise<{ identity: boolean; tools: boolean; turns: number }> {
     const target = [...this.targets.values()].find((item) => item.platform === platformKey);
     if (!target) throw new BrowserError(`平台 ${platformKey} 没有打开的 tab`);
@@ -283,7 +288,13 @@ export class TargetSupervisor {
     return donor ? { ...donor.setup, turns: donor.turns } : { identity: false, tools: false, turns: 0 };
   }
 
-  async chat(platformKey: string, text: string, stage?: SetupStage, sessionId?: string): Promise<ChatResult> {
+  async chat(
+    platformKey: string,
+    text: string,
+    stage?: SetupStage,
+    sessionId?: string,
+    opts: { fingerprints?: string[]; compaction?: boolean } = {},
+  ): Promise<ChatResult> {
     const target = [...this.targets.values()].find((item) => item.platform === platformKey);
     if (!target) throw new BrowserError(`平台 ${platformKey} 没有打开的 tab`);
     const key = sessionKey(platformKey, sessionId);
@@ -346,9 +357,13 @@ export class TargetSupervisor {
           url,
           sent: text,
           answer,
+          ...(opts.compaction ? { countTurn: false } : {}),
           ...(stage === "identity" ? { title: text.split("\n")[0] ?? "" } : {}),
         });
         target.calls = entry.calls;
+        if (opts.fingerprints && opts.fingerprints.length > 0) {
+          await this.sessions.addFingerprints(key, opts.fingerprints);
+        }
         await this.limiter.recordSuccess(platformKey);
         return { answer, cid, url, cachedTokens };
       } catch (error) {

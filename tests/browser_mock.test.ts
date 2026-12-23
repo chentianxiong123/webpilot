@@ -847,7 +847,7 @@ suite("browser: 账本没了但页面有历史 → 设定不许重发（先看�
     try {
       await second.start();
       const state = await second.setupState("mock");
-      assert.deepEqual(state.setup ?? { identity: state.identity, tools: state.tools }, { identity: true, tools: true }, "页面里有字，就等于设定发过了");
+      assert.deepEqual({ identity: state.identity, tools: state.tools }, { identity: true, tools: true }, "页面里有字，就等于设定发过了");
       const entry = await new SessionPool(dirB).get("mock");
       assert.equal(entry?.seeded, true, "顺手把页面现量记成种子");
       assert.ok((entry?.context_tokens ?? 0) > 0);

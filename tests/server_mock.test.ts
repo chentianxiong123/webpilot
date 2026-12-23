@@ -11,15 +11,22 @@ async function start(
     fail?: Error;
     answers?: string[];
     answersFor?: (text: string) => string;
+    /** 压缩请求的指纹命中排行（假后端直接给定） */
+    ranked?: Array<{ sessionId: string; hits: number }>;
+    setupTurns?: number;
   } = {},
 ) {
   const prompts: Array<{ platform: string; text: string }> = [];
+  const calls: Array<{ text: string; opts?: { fingerprints?: string[]; compaction?: boolean } }> = [];
   const queue = [...(opts.answers ?? [])];
   const server = new OpenAiServer({
     backend: {
       models: () => ["mock", "mock2"],
-      ask: async (platform, text) => {
+      rankSessions: async () => opts.ranked ?? [],
+      setupState: async () => ({ identity: (opts.setupTurns ?? 0) >= 1, tools: (opts.setupTurns ?? 0) >= 2, turns: opts.setupTurns ?? 0 }),
+      ask: async (platform, text, _stage, _sessionId, askOpts) => {
         prompts.push({ platform, text });
+        calls.push({ text, ...(askOpts ? { opts: askOpts } : {}) });
         if (opts.rateLimit) throw new RateLimitError("cooling");
         if (opts.fail) throw opts.fail;
         const answer = opts.answersFor ? opts.answersFor(text) : (queue.shift() ?? opts.answer ?? `answer:${text}`);
@@ -30,7 +37,7 @@ async function start(
     port: 0,
   });
   const base = await server.listen();
-  return { base, server, prompts };
+  return { base, server, prompts, calls };
 }
 
 const tools = [
@@ -395,6 +402,90 @@ test("server: 有合法代码块调用、只是混了外来语法 → 正常返�
     const body = await res.json() as any;
     assert.equal(body.choices[0].finish_reason, "tool_calls");
     assert.equal(body.choices[0].message.tool_calls[0].function.name, "Bash");
+  } finally {
+    await server.close();
+  }
+});
+
+const summarizerSystem = "You are a context summarization assistant. Summarize the conversation.";
+
+function compactionBody(text = "Here is the conversation to summarize:\n\nuser: 你好\nassistant: 收到"): string {
+  return JSON.stringify({
+    model: "mock",
+    messages: [
+      { role: "system", content: summarizerSystem },
+      { role: "user", content: text },
+    ],
+  });
+}
+
+test("server: 压缩请求没带 x-session-id → 按指纹找回会话，发给网页写摘要", async () => {
+  const { base, server, prompts, calls } = await start({
+    answer: "这是摘要",
+    ranked: [{ sessionId: "sid-A", hits: 5 }, { sessionId: "sid-B", hits: 1 }],
+    setupTurns: 3,
+  });
+  try {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: compactionBody(),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json() as any;
+    assert.equal(body.choices[0].message.content, "这是摘要");
+    assert.equal(prompts.length, 1, "压缩只发一次，不重发、不补设定");
+    assert.match(prompts[0]!.text, /把上面这段对话压成一段摘要/);
+    assert.equal(calls[0]!.opts?.compaction, true, "标成压缩轮：不计轮数");
+    assert.ok((calls[0]!.opts?.fingerprints ?? []).length > 0, "指纹要带给后端记账");
+  } finally {
+    await server.close();
+  }
+});
+
+test("server: 压缩请求指纹一条都没命中 → 明确报错，不猜", async () => {
+  const { base, server, prompts } = await start({ ranked: [{ sessionId: "sid-A", hits: 1 }] });
+  try {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: compactionBody(),
+    });
+    assert.equal(res.status, 400);
+    const body = await res.json() as any;
+    assert.match(body.error.message, /绑不上会话/);
+    assert.equal(prompts.length, 0, "绑不上就不许往网页里发");
+  } finally {
+    await server.close();
+  }
+});
+
+test("server: 压缩请求指纹并列命中 → 明确报错，不猜", async () => {
+  const { base, server } = await start({ ranked: [{ sessionId: "sid-A", hits: 4 }, { sessionId: "sid-B", hits: 4 }] });
+  try {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: compactionBody(),
+    });
+    assert.equal(res.status, 400);
+    const body = await res.json() as any;
+    assert.match(body.error.message, /并列命中/);
+  } finally {
+    await server.close();
+  }
+});
+
+test("server: 普通请求把指纹带给后端（下次压缩靠它找回会话）", async () => {
+  const { base, server, calls } = await start({ answer: "好" });
+  try {
+    await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "mock", messages: [{ role: "user", content: "你好" }] }),
+    });
+    assert.ok((calls[0]!.opts?.fingerprints ?? []).length > 0);
+    assert.equal(calls[0]!.opts?.compaction, undefined);
   } finally {
     await server.close();
   }
