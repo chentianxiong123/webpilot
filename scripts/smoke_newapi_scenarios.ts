@@ -204,10 +204,10 @@ try {
   });
 
   // 3. 一次多个工具块 → 多个 tool_calls
-  await scenario("S3 一次两个工具块 → 两个 tool_calls", ctx, async () => {
+  await scenario("S3 一次两个 bash 代码块 → 两个 tool_calls", ctx, async () => {
     const turn1 = await post(ctx.api, { model: platform.key, tools: TOOLS, messages: [{
       role: "user",
-      content: "请在一次回复里输出两个独立的工具块：第一个用 bash 执行 echo A，第二个用 read 读取 /etc/hostname。不要输出其它文字。",
+      content: "请在一次回复里输出两个 bash 代码块：第一个执行 echo A，第二个执行 cat /etc/hostname。不要输出其它文字。",
     }] });
     assert.equal(turn1.status, 200, JSON.stringify(turn1.json));
     const calls = turn1.json.choices[0].message.tool_calls ?? [];
@@ -220,7 +220,7 @@ try {
 
   // 4. 三轮工具循环
   await scenario("S4 三轮工具循环", ctx, async () => {
-    const messages: any[] = [{ role: "user", content: "分三次调用 bash 工具：第一次执行 echo 1，第二次执行 echo 2，第三次执行 echo 3。每次只调用一个工具，等我回灌结果再继续。" }];
+    const messages: any[] = [{ role: "user", content: "分三次调用 bash：第一次执行 echo 1，第二次执行 echo 2，第三次执行 echo 3。每次只输出一个 bash 代码块，等我回灌结果再继续。" }];
     const seen: string[] = [];
     for (let round = 1; round <= 3; round += 1) {
       const res = await post(ctx.api, { model: platform.key, tools: TOOLS, messages });

@@ -25,7 +25,7 @@
 - **账号池 / MCP 明确不做**
 - **不造新协议**：对话全中文自然语言，唯一标记是 markdown 代码块（语言标记=工具名，正文=参数 JSON）；见 `docs/对话格式.md`
 - **失败显式报错**，不做静默兜底
-- **协议上多工具用多个文本块表达**，不要求网页输出 JSON 围栏
+- **协议**：全中文提示词（第一句只给身份+想清楚+本轮无工具；第二句给 bash-only 工具说明，用户接话口吻）+ 唯一标记 markdown 代码块；见 `docs/对话格式.md`
 
 ## 2. 当前已实现
 
@@ -41,13 +41,9 @@
 - `stream: true` 时返回 OpenAI SSE 协议兼容输出
 - `tools`（请求里带的工具 schema）用于解析网页工具块时做参数类型转换
 - 网页工具块转为 `assistant.tool_calls`，`finish_reason = "tool_calls"`
-- 末尾 `role=tool` 消息：
-  - 单条直接作为网页输入
-  - 多条按老项目格式合并回灌：
-    ```text
-    刚才你调用了一次工具，下面是它的结果。
-    ...
-    ```
+- 渐进式暴露：首轮带 `tools` 时先发「用户原话 + 身份/思考/本轮无工具」，收到复述后再自动发第二句（写死的 bash-only 工具说明），取第二句回答做解析
+- 末尾 `role=tool` 消息：`工具名 的结果：` + markdown 代码块包原始输出（不加提示语；裸贴会被站点 markdown 吃掉缩进/星号/引号）
+- 解析器：只认 markdown 代码块（语言标记=已声明工具名，正文一行 JSON）；弯引号还原；`json` 围栏里的 `tool`/`name`/`function` 包套形状也能还原
 
 ### 浏览器自动化
 
@@ -120,7 +116,7 @@
 - `tests/config_profiles_more.test.ts`：多平台配置、profile 启动参数
 - `tests/e2e_mock.test.ts`：真实 Chrome headless + mock 网页 + 真实 HTTP/SSE 网关 + 模拟 pi 外部执行工具/回灌
 
-最近一次全量结果：**430 passed，0 failed，typecheck 0 错**。
+最近一次全量结果：**431 passed，0 failed，typecheck 0 错**。
 
 ## 3. 关键决策记录
 
@@ -227,7 +223,7 @@
   - 侧边栏标题续接
   - 真实 tool_calls 回灌闭环
 
-### 4.1.1 真机踩到的三个真实缺陷（已修）
+### 4.1.1 真机踩到的三个真实缺陷（已修，旧 `工具 名称` + `key=value` 协议时期记录）
 
 1. **网页模型不知道 OpenAI tools schema**：请求带 `tools` 时，网页侧只收到用户文本，模型不会自发输出工具块。
    → 新增 `src/tool_prompt.ts`，首轮把工具清单 + `工具 名称` + `key=value` 格式说明前置到网页 prompt（`tool_choice: "none"` 不注入）。
@@ -342,8 +338,8 @@
 
 ## 真机 10 场景（New API 游乐场 / agnes-3.0-flash）
 
-`npm run test:browser` 全绿 10/10（S1 纯对话多轮、S2 单工具闭环、S3 一次多工具块、S4 三轮工具循环、
-S5 大输出回灌、S6 正文+工具块、S7 SSE、S8 tool_choice=none、S9 同平台并发串行、S10 错误码）。
+> 注：S1–S10 的 10/10 是旧协议时期（`工具 名称` + `key=value`）的结果；协议改成 markdown 代码块
+> + bash-only 之后脚本里 S3/S4 的提示已按新协议改写，但尚未重新跑真机。
 
 跑通前踩的两个坑，都是产品代码的 bug，不是脚本问题：
 
