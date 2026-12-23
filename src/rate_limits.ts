@@ -1,7 +1,8 @@
 /** 平台冷却 + 每日轮次上限。状态落盘，进程重启继续生效。 */
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { RateLimitError } from "./errors.ts";
+import { FileMutex, atomicWriteFile } from "./file_lock.ts";
 import { KeyedMutex } from "./locks.ts";
 
 interface LimitsFile {
@@ -25,10 +26,16 @@ export class PlatformRateLimiter {
   private readonly file: string;
   private readonly now: () => number;
   private readonly mutex = new KeyedMutex();
+  private readonly fileLock: FileMutex;
 
   constructor(stateDir: string, now: () => number = () => Date.now()) {
     this.file = join(stateDir, "limits.json");
+    this.fileLock = new FileMutex(`${this.file}.lock`);
     this.now = now;
+  }
+
+  private async withFile<T>(fn: () => Promise<T>): Promise<T> {
+    return await this.mutex.run("limits", () => this.fileLock.run(fn));
   }
 
   private async load(): Promise<LimitsFile> {
@@ -50,12 +57,11 @@ export class PlatformRateLimiter {
   }
 
   private async save(data: LimitsFile): Promise<void> {
-    await mkdir(dirname(this.file), { recursive: true });
-    await writeFile(this.file, JSON.stringify(data, null, 2), "utf8");
+    await atomicWriteFile(this.file, JSON.stringify(data, null, 2));
   }
 
   async assertAvailable(platform: string, settings: Partial<RateLimitSettings> = {}): Promise<void> {
-    return await this.mutex.run("limits", async () => {
+    return await this.withFile(async () => {
       const merged = { ...DEFAULTS, ...settings };
       const data = await this.load();
       const until = data.cooldown_until[platform] ?? 0;
@@ -71,7 +77,7 @@ export class PlatformRateLimiter {
   }
 
   async recordSuccess(platform: string): Promise<void> {
-    await this.mutex.run("limits", async () => {
+    await this.withFile(async () => {
       const data = await this.load();
       data.daily[platform] = (data.daily[platform] ?? 0) + 1;
       delete data.cooldown_until[platform];
@@ -82,7 +88,7 @@ export class PlatformRateLimiter {
   async recordFailure(platform: string, settings: Partial<RateLimitSettings> = {}): Promise<void> {
     const merged = { ...DEFAULTS, ...settings };
     if (merged.platform_cooldown_s <= 0) return;
-    await this.mutex.run("limits", async () => {
+    await this.withFile(async () => {
       const data = await this.load();
       data.cooldown_until[platform] = this.now() + merged.platform_cooldown_s * 1000;
       await this.save(data);
@@ -90,7 +96,7 @@ export class PlatformRateLimiter {
   }
 
   async status(): Promise<{ daily: Record<string, number>; cooldown_s: Record<string, number> }> {
-    return await this.mutex.run("limits", async () => {
+    return await this.withFile(async () => {
       const data = await this.load();
       const cooldown_s: Record<string, number> = {};
       for (const [platform, until] of Object.entries(data.cooldown_until)) {

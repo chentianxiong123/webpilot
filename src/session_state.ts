@@ -1,6 +1,7 @@
 /** 浏览器续接状态：每个平台独立 JSON，进程重启后可续。 */
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { FileMutex, atomicWriteFile } from "./file_lock.ts";
 
 export interface SessionRecord {
   platform: string;
@@ -12,12 +13,14 @@ export interface SessionRecord {
 
 export class SessionStateStore {
   private readonly file: string;
+  private readonly fileLock: FileMutex;
   readonly platform: string;
 
   constructor(stateDir: string, platform: string) {
     if (!platform) throw new Error("platform 不能为空");
     this.platform = platform;
     this.file = join(stateDir, "sessions", `${platform.replace(/[^a-zA-Z0-9_.-]/g, "_")}.json`);
+    this.fileLock = new FileMutex(`${this.file}.lock`);
   }
 
   async load(): Promise<SessionRecord | null> {
@@ -36,8 +39,7 @@ export class SessionStateStore {
       platform: this.platform,
       updated_at: new Date().toISOString(),
     };
-    await mkdir(dirname(this.file), { recursive: true });
-    await writeFile(this.file, JSON.stringify(full, null, 2), "utf8");
+    await this.fileLock.run(() => atomicWriteFile(this.file, JSON.stringify(full, null, 2)));
     return full;
   }
 }

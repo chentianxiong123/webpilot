@@ -7,6 +7,8 @@ import { KeyedMutex } from "../src/locks.ts";
 import { PlatformRateLimiter } from "../src/rate_limits.ts";
 import { ProfileManager } from "../src/profiles.ts";
 import { RateLimitError } from "../src/errors.ts";
+import { SessionStateStore } from "../src/session_state.ts";
+import { FileMutex } from "../src/file_lock.ts";
 
 async function tmp(): Promise<string> {
   return await mkdtemp(join(tmpdir(), "webpilot-infra-"));
@@ -107,6 +109,57 @@ test("RateLimiter: 不同平台并发记录不丢更新", async () => {
     ]);
     const status = await limiter.status();
     assert.deepEqual(status.daily, { a: 1, b: 1, c: 1, d: 1 });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("跨进程状态锁：两个 limiter 实例并发写 limits.json 不丢更新", async () => {
+  const dir = await tmp();
+  try {
+    const a = new PlatformRateLimiter(dir, () => 1_000_000);
+    const b = new PlatformRateLimiter(dir, () => 1_000_000);
+    await Promise.all([
+      ...Array.from({ length: 10 }, () => a.recordSuccess("p")),
+      ...Array.from({ length: 10 }, () => b.recordSuccess("p")),
+    ]);
+    const status = await a.status();
+    assert.equal(status.daily.p, 20);
+    assert.deepEqual((await readdir(dir)).filter((f) => f.includes(".tmp") || f.endsWith(".lock")), []);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("跨进程状态锁：并发写 session 文件不损坏 JSON", async () => {
+  const dir = await tmp();
+  try {
+    const a = new SessionStateStore(dir, "mock");
+    const b = new SessionStateStore(dir, "mock");
+    await Promise.all(Array.from({ length: 20 }, (_, i) => (i % 2 === 0 ? a : b).save({ cid: `c${i}`, url: `u${i}`, calls: i })));
+    const loaded = await a.load();
+    assert.ok(loaded && /^c\d+$/.test(loaded.cid));
+    assert.deepEqual((await readdir(join(dir, "sessions"))).filter((f) => f.endsWith(".tmp") || f.endsWith(".lock")), []);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("FileMutex: 未释放期间超时报错；残留的旧锁会被清理并抢到", async () => {
+  const dir = await tmp();
+  try {
+    const { utimes, writeFile } = await import("node:fs/promises");
+    const lock = join(dir, "x.lock");
+    await writeFile(lock, "999999 0\n", "utf8");
+    let ran = false;
+    const noStale = new FileMutex(lock, { timeoutMs: 200, staleMs: 10_000, retryMs: 10 });
+    await assert.rejects(() => noStale.run(async () => { ran = true; }), /超时/);
+    assert.equal(ran, false);
+    const old = new Date(Date.now() - 60_000);
+    await utimes(lock, old, old);
+    const stale = new FileMutex(lock, { timeoutMs: 500, staleMs: 50, retryMs: 10 });
+    await stale.run(async () => { ran = true; });
+    assert.equal(ran, true);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
