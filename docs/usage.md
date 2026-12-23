@@ -121,10 +121,13 @@
 | `prompt_tokens`（`tokens_in`） | `cached + fresh` |
 | `completion_tokens`（`tokens_out`） | 这一轮回答 |
 
-**归零规则**（两种，都会重开一份流水账）：
+**归零规则**（重开一份流水账，只由会话池决定，**不看 DOM 条数**）：
 
-1. 页面一条消息都没有了（用户点了「清空聊天历史」）；
-2. 会话 id 变了（换了会话）。
+1. 会话 id 变了（换了会话）；
+2. 页面回到首页（cid 没了 = 开了新会话）。
+
+> 早先版本用「页面一条消息都没有了」判清空，这条已废：站点会**虚拟化**（只渲染最近
+> 十几个气泡，加新的删旧的），条数时多时少，拿它判断就会每问两句当成新会话。
 
 另外还有一条**一次性**的补救：流水账为空、但页面上已经有历史（你手动聊过，或换个进程接手），
 就用页面量出来的**下限**当起点，文件里记 `"seeded": true` 留痕。之后一律纯自己累计。
@@ -145,3 +148,44 @@
 
 结论：这是「我们这一侧的精确账」（发出去多少、收回来多少，一笔一笔都在 `log` 里），
 不是上游 tokenizer 的账单；字符系数本身仍偏「高估」（见开头）。用来限速、看趋势、跟网关对量级。
+
+## 基线对齐：/v1/sessions 与 /v1/sessions/rebase
+
+页面现量只能当**下限**：站点会把老气泡裁掉不渲染。所以基线口径是「自己逐轮累计」，
+页面量出来的数单独留痕，不覆盖累计值。
+
+```bash
+# 看账（每个平台一条）
+curl -s localhost:8787/v1/sessions -H 'authorization: Bearer webpilot'
+
+# 对齐基线，四种口径
+curl -s -X POST localhost:8787/v1/sessions/rebase -H 'authorization: Bearer webpilot' \
+     -H 'content-type: application/json' -d '{"mode":"max"}'
+```
+
+| `mode` | 行为 |
+|---|---|
+| `max`（默认） | `context_tokens = max(自己累计, 页面现量)`——只增不减 |
+| `page` | 强制按页面现量（下限，站点裁剪时会偏小） |
+| `turns` | 保持自己累计不动（只刷新 `page_tokens`） |
+| `set` | 人工给定：`{"mode":"set","tokens":3720}` |
+
+每次对齐都会把页面现量写进 `page_tokens` 留痕。
+
+### 一次实测对照（2026-12-23）
+
+| 来源 | 数 | 说明 |
+|---|---|---|
+| `seed_tokens` | 3,528 | 接手那一刻页面量的一次（之后不再改） |
+| `sent_tokens` | 317 | 7 轮逐笔累加的发进去的量 |
+| `answer_tokens` | 238 | 7 轮逐笔累加的收回来的量 |
+| `context_tokens` | 4,083 | = `seed + sent + answer`（不变量，有测试） |
+| `page_tokens` | 1,739 | 页面**现量**：站点裁掉旧气泡后只剩这么多，只能当下限 |
+| New API `prompt_tokens` | 3,667 / 3,559 | 网关直接采信我们响应里的 `usage`，所以等于我们自己的数 |
+| New API `completion_tokens` | 92 / 53 | 与我们记的 `answer_tokens` **完全一致** |
+
+不变量写死在代码和测试里：`context_tokens == seed_tokens + sent_tokens + answer_tokens`。
+`rebase` 改的是 `seed_tokens`（基线），已经发出去的流水一笔都不会被抹掉。
+
+结论：输出侧对得上；输入侧 New API 用的是我们的数，页面现量是裁剪后的下限，
+所以 `context_tokens` 才是唯一前后一致的基线。

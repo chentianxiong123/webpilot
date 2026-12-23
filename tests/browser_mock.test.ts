@@ -781,3 +781,50 @@ suite("chatpage: 站点虚拟化（删旧气泡、回答文字又一样）时也
     await page.close();
   }
 });
+
+suite("browser: 基线对齐——自己累计只增不减，页面现量只当下限", async () => {
+  site.replies.length = 0;
+  site.defaultReply = "收到";
+  site.delayMs = 0;
+  const dir = await mkdtemp(join(tmpdir(), "webpilot-rebase-"));
+  const supervisor = new TargetSupervisor({ cdpUrl, platforms: [platform()], stateDir: dir, pollIntervalMs: 60_000 });
+  const store = new SessionPool(dir);
+  try {
+    await supervisor.start();
+    const page = supervisor.pages()[0]!;
+    await page.goto(base, { waitUntil: "domcontentloaded" });
+    await supervisor.chat("mock", "第一句");
+    await supervisor.chat("mock", "第二句");
+    const before = (await store.get("mock"))!;
+    assert.ok(before.context_tokens > 0);
+
+    // 页面气泡被清空 → 页面现量 0，但自己累计不能被拉低（默认 max 口径）
+    await page.evaluate(() => {
+      const box = document.getElementById("messages");
+      if (box) box.innerHTML = "";
+    });
+    const kept = await supervisor.rebaseSession("mock");
+    assert.equal(kept.page, 0, "页面现量确实是 0");
+    assert.equal(kept.after, before.context_tokens, "max 口径不许把基线往下改");
+    assert.equal((await store.get("mock"))!.context_tokens, before.context_tokens);
+
+    // 显式要 page 口径：基线归零，但**已经发出去的流水不会被抹掉**（不变量）
+    const byPage = await supervisor.rebaseSession("mock", "page");
+    assert.equal(byPage.after, before.sent_tokens + before.answer_tokens);
+    const entry = (await store.get("mock"))!;
+    assert.equal(entry.seed_tokens, 0);
+    assert.equal(
+      entry.context_tokens,
+      entry.seed_tokens + entry.sent_tokens + entry.answer_tokens,
+      "context_tokens 必须等于 seed + sent + answer",
+    );
+
+    // set 口径：人工给定
+    const bySet = await supervisor.rebaseSession("mock", "set", 1234);
+    assert.equal(bySet.after, 1234);
+    assert.equal((await store.get("mock"))!.page_tokens, 0, "上次页面现量要留痕");
+  } finally {
+    await supervisor.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -54,7 +54,14 @@ export interface SessionEntry {
   last_used: string;
   setup: SessionSetup;
   turns: number;
+  /**
+   * 基线：我们开始记之前，页面里就已经有的内容（接手时量一次 / 人工对齐）。
+   * 不变量：`context_tokens == seed_tokens + sent_tokens + answer_tokens`。
+   */
+  seed_tokens: number;
   context_tokens: number;
+  /** 上一次页面现量（下限，诊断用；站点会裁剪气泡，所以它可能小于 context_tokens）。 */
+  page_tokens?: number;
   sent_tokens: number;
   answer_tokens: number;
   /** true = 起点那部分是从页面补的（账本为空但页面已有历史），不是我们记的。 */
@@ -81,6 +88,7 @@ function emptyEntry(platform: string, cid = "", url = ""): SessionEntry {
     last_used: now(),
     setup: { identity: false, tools: false },
     turns: 0,
+    seed_tokens: 0,
     context_tokens: 0,
     sent_tokens: 0,
     answer_tokens: 0,
@@ -92,13 +100,18 @@ function emptyEntry(platform: string, cid = "", url = ""): SessionEntry {
 function normalizeEntry(platform: string, raw: Partial<SessionEntry> | undefined): SessionEntry {
   const base = emptyEntry(platform);
   if (!raw) return base;
-  return {
+  const merged = {
     ...base,
     ...raw,
     platform,
     setup: { ...base.setup, ...(raw.setup ?? {}) },
     log: raw.log ?? [],
   };
+  // 老账本没有 seed_tokens：用「上下文 - 已记流水」倒推，保证不变量成立。
+  if (raw.seed_tokens === undefined) {
+    merged.seed_tokens = Math.max(0, merged.context_tokens - merged.sent_tokens - merged.answer_tokens);
+  }
+  return merged;
 }
 
 export class SessionPool {
@@ -163,11 +176,32 @@ export class SessionPool {
     await this.mutate((data) => {
       const entry = normalizeEntry(platform, data.sessions[platform]);
       if (entry.turns > 0 || entry.context_tokens > 0) return;
-      entry.context_tokens = tokens;
+      entry.seed_tokens = tokens;
+      entry.context_tokens = entry.seed_tokens + entry.sent_tokens + entry.answer_tokens;
+      entry.page_tokens = tokens;
       entry.seeded = true;
       if (opts.setupSent !== false) entry.setup = { identity: true, tools: true };
       entry.last_used = now();
       data.sessions[platform] = entry;
+    });
+  }
+
+  /**
+   * 对齐基线。`context_tokens` 是**只增不减**的自己累计（发出去的 + 收回来的）；
+   * 页面现量只是下限（站点会裁剪气泡），所以默认取两者较大者。
+   * `tokens` 传了就按给定值设定（人工校准用）。
+   */
+  async rebase(platform: string, tokens: number, opts: { page?: number } = {}): Promise<SessionEntry> {
+    return await this.mutate((data) => {
+      const entry = normalizeEntry(platform, data.sessions[platform]);
+      // 基线 = 给定的总数 - 已记流水；基线不可能小于已记流水（那些确实发出去了）。
+      entry.seed_tokens = Math.max(0, Math.max(0, tokens) - entry.sent_tokens - entry.answer_tokens);
+      entry.context_tokens = entry.seed_tokens + entry.sent_tokens + entry.answer_tokens;
+      if (opts.page !== undefined) entry.page_tokens = Math.max(0, opts.page);
+      entry.seeded = true;
+      entry.last_used = now();
+      data.sessions[platform] = entry;
+      return entry;
     });
   }
 
@@ -198,7 +232,7 @@ export class SessionPool {
       entry.turns += 1;
       entry.sent_tokens += sentTokens;
       entry.answer_tokens += answerTokens;
-      entry.context_tokens += sentTokens + answerTokens;
+      entry.context_tokens = entry.seed_tokens + entry.sent_tokens + entry.answer_tokens;
       entry.last_used = now();
       entry.log.push({
         at: entry.last_used,

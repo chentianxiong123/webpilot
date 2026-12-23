@@ -3,7 +3,7 @@ import type { BrowserContext, Page } from "playwright";
 import { CdpSession } from "./browser.ts";
 import { PlaywrightChatPage } from "./chatpage.ts";
 import type { ChatPlatformConfig } from "./config.ts";
-import { SessionPool, type SessionSetup } from "./sessions.ts";
+import { SessionPool, type SessionEntry, type SessionSetup } from "./sessions.ts";
 import { log } from "./log.ts";
 
 /** 这一轮发的是哪一种设定：identity=自我介绍、tools=工具说明。 */
@@ -217,6 +217,38 @@ export class TargetSupervisor {
    * 只负责把文本送进网页并拿回原始回答；不解析/不执行工具块。
    * 工具块由 OpenAI 入口转成 tool_calls 交给外部客户端（如 pi）执行。
    */
+  /** 会话池快照（诊断/对账用）。 */
+  async sessionStatus(): Promise<SessionEntry[]> {
+    return await this.sessions.list();
+  }
+
+  /**
+   * 对齐基线：拿页面现在的真实内容重算上下文起点。
+   * 我们自己的流水是「从我开始记」算起；页面上的历史可能更早（换进程、用户手动聊过），
+   * 这里就用页面量一次把起点对齐过去。
+   */
+  async rebaseSession(
+    platformKey: string,
+    mode: "max" | "page" | "turns" | "set" = "max",
+    tokens?: number,
+  ): Promise<{ platform: string; before: number; after: number; page: number; turns: number }> {
+    const target = [...this.targets.values()].find((item) => item.platform === platformKey);
+    if (!target) throw new BrowserError(`平台 ${platformKey} 没有打开的 tab`);
+    return await this.locks.run(platformKey, async () => {
+      const entry0 = await this.sessions.get(platformKey);
+      const before = entry0?.context_tokens ?? 0;
+      const page = await target.chat.conversationTokens();
+      // 站点会裁剪气泡（旧消息不渲染），页面量出来的只是**下限**；
+      // 我们自己逐轮累加的流水是「发出去 + 收回来的」总量。默认取两者较大者。
+      const after = mode === "set" && tokens !== undefined
+        ? tokens
+        : mode === "page" ? page : mode === "turns" ? before : Math.max(before, page);
+      const entry = await this.sessions.rebase(platformKey, after, { page });
+      log(`  ${platformKey} 基线对齐[${mode}]：${before} → ${entry.context_tokens} token（页面现量 ${page}）`);
+      return { platform: platformKey, before, after: entry.context_tokens, page, turns: entry.turns };
+    });
+  }
+
   /**
    * 这一页对话里已经发过哪些设定。**从会话池读，不扫页面**——
    * 站点会把旧气泡卸载，扫页面就会把老会话误判成新会话，然后每两句话重发一次工具说明。

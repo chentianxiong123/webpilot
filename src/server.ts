@@ -38,6 +38,10 @@ export interface ChatBackend {
    * 给了就按它决定这轮要不要重发；不给（测试里的假后端）就当都没发过。
    */
   setupState?(platform: string): Promise<{ identity: boolean; tools: boolean }>;
+  /** 会话池快照（对账用）。 */
+  sessionStatus?(): Promise<unknown[]>;
+  /** 基线对齐：拿页面现在的真实内容重算上下文起点。 */
+  rebaseSession?(platform: string, mode?: "max" | "page" | "turns" | "set", tokens?: number): Promise<unknown>;
 }
 
 export interface ServerOptions {
@@ -134,6 +138,22 @@ export class OpenAiServer {
     try {
       const url = new URL(req.url ?? "/", "http://localhost");
       if (req.method === "GET" && url.pathname === "/health") return json(res, 200, { ok: true });
+      if (req.method === "GET" && url.pathname === "/v1/sessions") {
+        if (!this.checkAuth(req)) return json(res, 401, makeOpenAiError("unauthorized"));
+        const sessions = (await this.opts.backend.sessionStatus?.()) ?? [];
+        return json(res, 200, { object: "list", data: sessions });
+      }
+      if (req.method === "POST" && url.pathname === "/v1/sessions/rebase") {
+        if (!this.checkAuth(req)) return json(res, 401, makeOpenAiError("unauthorized"));
+        const rawRebase = await readBody(req, this.opts.maxBodyBytes ?? MAX_BODY);
+        const wanted = rawRebase.trim()
+          ? (JSON.parse(rawRebase) as { model?: string; mode?: "max" | "page" | "turns" | "set"; tokens?: number })
+          : {};
+        const targets = wanted.model ? [wanted.model] : this.opts.backend.models();
+        const out: unknown[] = [];
+        for (const model of targets) out.push(await this.opts.backend.rebaseSession?.(model, wanted.mode, wanted.tokens));
+        return json(res, 200, { object: "list", data: out });
+      }
       if (req.method === "GET" && url.pathname === "/v1/models") {
         if (!this.checkAuth(req)) return json(res, 401, makeOpenAiError("unauthorized"));
         return json(res, 200, {

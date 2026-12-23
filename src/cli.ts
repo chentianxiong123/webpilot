@@ -122,6 +122,8 @@ async function main(): Promise<void> {
         models: () => platforms.map((p) => p.key),
         ask: (model, text, stage) => supervisor.chat(model, text, stage),
         setupState: (model) => supervisor.setupState(model),
+        sessionStatus: () => supervisor.sessionStatus(),
+        rebaseSession: (model, mode, tokens) => supervisor.rebaseSession(model, mode, tokens),
       },
       port,
       usage: new UsageLedger(stateDir),
