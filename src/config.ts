@@ -126,6 +126,16 @@ export interface ChatPlatformConfig {
    * 思考区是输出的一部分，不单列字段）。不配 = 不算，选择器不猜。
    */
   thinking_selectors?: string[];
+  /**
+   * 弹出安全验证后等人工处理多少秒（0 = 立即报错，默认）。
+   * 有头模式下人可以把窗口弄出来手动过验证码，过完这里继续，不用整轮重来。
+   */
+  captcha_wait_s?: number;
+  /**
+   * 快速输入：不拟人（不点轨迹、不逐字打），直接 click + fill。
+   * 老项目用它给 mock/测试提速；真机别开。
+   */
+  fast_mode?: boolean;
 }
 
 export interface BrowserRuntimeConfig {
@@ -142,7 +152,7 @@ export const DEFAULT_UPLOAD_BUSY_MARKERS = [
 export const DEFAULT_PLATFORM: Required<Pick<ChatPlatformConfig,
   "conversation_mode" | "stable_rounds" | "poll_ms" | "answer_timeout_ms" |
   "typing_min_ms" | "typing_max_ms" | "paste_threshold" | "captcha_texts" | "captcha_css" | "exclude_selectors" |
-  "thinking_selectors" |
+  "thinking_selectors" | "captcha_wait_s" | "fast_mode" |
   "pick_largest_input" | "login_free" | "done_text" | "fallback_stable_rounds" | "answer_max_len" |
   "anchor_normalize" | "upload_chip_selector" | "upload_close_selector" | "upload_busy_markers" | "ready_timeout_ms"
 >> = {
@@ -167,6 +177,8 @@ export const DEFAULT_PLATFORM: Required<Pick<ChatPlatformConfig,
   captcha_css: ['iframe[src*="captcha" i]', 'iframe[src*="verify" i]', 'iframe[src*="geetest" i]', '[class*="captcha" i]'],
   exclude_selectors: [],
   thinking_selectors: [],
+  captcha_wait_s: 0,
+  fast_mode: false,
 };
 
 export function validatePlatformConfig(cfg: ChatPlatformConfig): ChatPlatformConfig {

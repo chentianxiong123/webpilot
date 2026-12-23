@@ -65,12 +65,15 @@
   接管用户的 Chrome 时一行窗口操作都不做
 - **鼠标全局串行**：CDP 鼠标是浏览器全局状态，跨平台一把可重入锁（`ReentrantInputLock`）；
   轨迹是 12～22 步三次缓动 + ±1.5px 抖动 + 8～20ms 随机节奏，点不动时同坐标 CDP 按下/抬起
-- 拟人打字：逐字随机间隔 + 长停 + 标点后多停；长文本/换行直接 `fill`
+- 拟人打字：逐字随机间隔 + 长停 + 标点后多停；长文本/换行直接 `fill`；`fast_mode` 给 mock 用
+- 验证码：默认抛 `CaptchaError`；`captcha_wait_s > 0` 时等人工处理完继续（每 2s 复查）
+- 续接：侧边栏点击走拟人点击，点完等消息区真渲染出内容；`sessionAlive()` 判会话是否还活着
 - 详见 [`浏览器运行.md`](浏览器运行.md)
 - 同平台整轮串行（`KeyedMutex`）；reconcile 事件驱动（`page` / `close` / `framenavigated`），不轮询
 - 发送判据：用户行数增长（站点 markdown 会改写文本，纯文本比对会死等）
-- 回答等待三判据：文本按**时间**安静够 `poll_ms`、完成标记（`done_selector` / `done_text`）、
-  **代码块外壳未渲染正文时继续等**（语言标签不是答案）
+- 回答等待：**整段状态机在页面里**（`src/page_wait.ts`，40ms 一帧 + DOM 一变立刻推进）。
+  DOM 锚定本轮 prompt、只认可见节点、代码块外壳未渲染不算完成、占位文本不算、完成文本只认本轮卡片、
+  验证码优先返回；稳定按**时间**算。详见 [`浏览器运行.md`](浏览器运行.md)
 - 截断检测：markdown 围栏不成对 → `ANSWER_TRUNCATED`；`answer_max_len` 超长也报错
 - 代码块正文从 `cmTile.view.state.doc` 取（站点虚拟化只渲染视口附近的行）
 - 清空会话：点「清空聊天历史」→ alertdialog 里点「清空」→ 等气泡归零；**绝不 reload**
@@ -131,5 +134,7 @@ HTTP 侧另有 `GET /v1/sessions`、`POST /v1/sessions/rebase`（对齐页面现
 7. **`##` 标记从 DOM 取回会丢**（站点渲染成 `<h2>`，`innerText` 拿到裸标题）。
    要不要从 DOM 重建 markdown 待定。
 8. **思考区默认不算**：只有平台配了 `thinking_selectors` 才进输出 token。
-9. `parallel_tool_calls` 无语义（网页一次吐几个就是几个）；`model` 没有别名；
+9. **真机还没跑过新状态机**：`npm test` 518 条全过（mock），但真站点的 DOM 锚定、
+   验证码等待、续接等历史渲染都还没在真机上验证过。
+10. `parallel_tool_calls` 无语义（网页一次吐几个就是几个）；`model` 没有别名；
    非文本 content parts 被忽略；`serve` 不自动启 Chrome（先 `profiles launch`）。

@@ -20,6 +20,7 @@ import {
 import { ReentrantInputLock } from "./locks.ts";
 import { log } from "./log.ts";
 import { estimateTokens } from "./usage.ts";
+import { awaitAnswer, installWait } from "./page_wait.ts";
 
 interface AnswerBaseline {
   count: number;
@@ -249,8 +250,9 @@ export class PlaywrightChatPage {
       for (let i = 0; i < count; i += 1) {
         const item = items.nth(i);
         const title = norm((await item.textContent().catch(() => "")) ?? "");
+        // 侧边栏截断标题：完整 prompt 以它开头也算命中（老项目同款前缀匹配）
         if (title === cid || title.startsWith(cid) || cid.startsWith(title)) {
-          await item.click({ timeout: 5_000 });
+          await this.humanClick(item);
           clicked = true;
           break;
         }
@@ -258,6 +260,7 @@ export class PlaywrightChatPage {
       if (clicked) break;
     }
     if (!clicked) throw new SessionLostError(`侧边栏找不到会话「${cid.slice(0, 30)}」`);
+    await this.waitHistoryRendered();
     await this.waitReady();
     const deadline = Date.now() + 10_000;
     let after = "";
@@ -269,33 +272,68 @@ export class PlaywrightChatPage {
     throw new SessionLostError(`切换会话后标题不一致：期望「${cid}」当前「${after || "(空)"}」`);
   }
 
+  /** 点会话后等消息区真渲染出内容（事件驱动，最多 30s；不猜时间）。 */
+  private async waitHistoryRendered(timeoutMs = 30_000): Promise<void> {
+    const selectors = selectorCandidates(this.config.message_selector);
+    if (selectors.length === 0) return;
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const rendered = await this.page.evaluate((selectors) => {
+        for (const sel of selectors) {
+          for (const el of Array.from(document.querySelectorAll(sel))) {
+            const text = ((el as HTMLElement).innerText || "").trim();
+            if (text) return true;
+          }
+        }
+        return false;
+      }, selectors);
+      if (rendered) return;
+      await this.waitForDomEvent(200);
+    }
+    throw new SessionLostError(`平台 ${this.config.key} 会话切换后消息区一直是空的`);
+  }
+
+  /**
+   * 这个会话还活着吗（消息区有没有历史内容）。
+   * 平台对失效会话静默降级、不报错也不重定向，唯一可靠信号就是「消息区渲染出东西了」。
+   */
+  async sessionAlive(timeoutMs = 30_000): Promise<boolean> {
+    try {
+      await this.waitHistoryRendered(timeoutMs);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** 输入框被下拉/遮罩挡住时按 Escape + 点击空白；3 次仍挡住明确报错。 */
   private async dismissOverlays(box: Locator): Promise<void> {
     const bb = await box.boundingBox().catch(() => null);
     if (!bb) return;
     const tx = bb.x + bb.width / 2;
     const ty = bb.y + bb.height / 2;
-    const blockerJs = `([x, y]) => {
-      const el = document.elementFromPoint(x, y);
-      if (!el) return '';
+    const blockerAt = (point: [number, number]): string => {
+      const [x, y] = point;
+      const el = document.elementFromPoint(x!, y!);
+      if (!el) return "";
       const inp = document.querySelector('textarea, input, [contenteditable="true"]');
-      if (inp && (inp === el || inp.contains(el) || el.contains(inp))) return '';
+      if (inp && (inp === el || inp.contains(el) || el.contains(inp))) return "";
       const cs = getComputedStyle(el);
-      if (cs.display === 'none' || cs.visibility === 'hidden') return '';
-      const cls = (el.className && el.className.toString ? el.className.toString() : '');
+      if (cs.display === "none" || cs.visibility === "hidden") return "";
+      const cls = typeof el.className === "string" ? el.className : "";
       const overlay = /dropdown|modal|overlay|popover|menu|popup|drawer|mask|pop/i.test(cls)
-        || el.getAttribute('role') === 'dialog' || el.getAttribute('role') === 'menu';
-      if (!overlay) return '';
+        || el.getAttribute("role") === "dialog" || el.getAttribute("role") === "menu";
+      if (!overlay) return "";
       return (cls || el.tagName).slice(0, 80);
-    }`;
+    };
     for (let i = 0; i < 3; i += 1) {
-      const blocker = await this.page.evaluate(blockerJs, [tx, ty]);
+      const blocker = await this.page.evaluate(blockerAt, [tx, ty] as [number, number]);
       if (!blocker) return;
       await this.page.keyboard.press("Escape").catch(() => undefined);
       await this.page.mouse.click(4, 4).catch(() => undefined);
       await sleep(400);
     }
-    const still = await this.page.evaluate(blockerJs, [tx, ty]);
+    const still = await this.page.evaluate(blockerAt, [tx, ty] as [number, number]);
     if (still) throw new BrowserError(`输入框被浮层遮挡且无法关闭: ${JSON.stringify(still)}`);
   }
 
@@ -380,6 +418,16 @@ export class PlaywrightChatPage {
     const box = await this.pickInput(15_000);
     await box.waitFor({ state: "visible", timeout: 15_000 }).catch(() => undefined);
     await inputGuard.run(async () => {
+      if (cfg.fast_mode) {
+        // 快速输入（老项目同款，给 mock/测试用）：不拟人、不点轨迹，直接 click + fill
+        await this.page.bringToFront().catch(() => undefined);
+        await box.click();
+        await box.fill(text);
+        const fastSend = selectorCandidates(this.config.send_selector);
+        if (fastSend.length > 0) await this.page.locator(fastSend[0]!).first().click();
+        else await this.page.keyboard.press("Enter");
+        return;
+      }
       await this.dismissOverlays(box);
       await this.humanClick(box);
       if (text.length > cfg.paste_threshold || text.includes("\n")) {
@@ -812,100 +860,8 @@ export class PlaywrightChatPage {
     };
   }
 
-  private async promptVisible(prompt: string): Promise<boolean> {
-    const selectors = selectorCandidates(this.config.user_selector);
-    if (selectors.length === 0) return true;
-    // 1) 用户行数量增长 = 消息确实发出去了。文本会被站点 markdown 改写（丢行、合并空白、
-    //    把纯数字行吃掉），拿它当唯一判据会把正常的发送误判成没发出去 → 死等超时。
-    if (this.baseline && (await this.userRowCount()) > this.baseline.users) return true;
-    // 2) 文本比对作为兜底（行数没变但内容变了，例如站点复用同一行渲染）。
-    const texts = await this.page.evaluate((selectors) => {
-      const out: string[] = [];
-      for (const sel of selectors) {
-        for (const el of Array.from(document.querySelectorAll(sel))) out.push((el as HTMLElement).innerText || "");
-      }
-      return out;
-    }, selectors);
-    const promptKeys = promptVariants(prompt);
-    return texts.some((text) => {
-      const renderedKeys = promptVariants(text);
-      return renderedKeys.some((rendered) => promptKeys.some((key) => rendered === key || rendered.includes(key)));
-    });
-  }
-
-  /** 完成标记是否已出现在最后一个回答元素之后（DOM 锚定，不受历史行影响）。 */
-  private async doneMarker(): Promise<boolean> {
-    const done = selectorCandidates(this.config.done_selector);
-    if (done.length === 0) return true;
-    const answers = selectorCandidates(this.config.assistant_selector ?? this.config.message_selector);
-    if (answers.length === 0) return true;
-    return await this.page.evaluate(({ done, answers }) => {
-      const visible = (el: Element): boolean => {
-        const style = getComputedStyle(el);
-        return style.display !== "none" && style.visibility !== "hidden" && (el as HTMLElement).offsetParent !== null;
-      };
-      let lastAnswer: Element | null = null;
-      for (const selector of answers) {
-        const nodes = Array.from(document.querySelectorAll(selector)).filter(visible);
-        if (nodes.length > 0) lastAnswer = nodes[nodes.length - 1]!;
-      }
-      if (!lastAnswer) return false;
-      return done.some((selector) => Array.from(document.querySelectorAll(selector)).some((mark) => {
-        if (!visible(mark)) return false;
-        const position = lastAnswer!.compareDocumentPosition(mark);
-        return (position & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
-      }));
-    }, { done, answers });
-  }
-
-  /**
-   * 最后一个回答里有没有「代码块外壳已出现、正文还没渲染」的结构。
-   * 真机（New API 游乐场）实测：气泡创建瞬间只有语言标签 "bash"，几十毫秒后正文才进 DOM；
-   * 这时如果拿文本当答案，工具块就丢了。判据是结构性的：容器里有短标识符标签，
-   * 但没有代码正文（`pre` / CodeMirror `.cm-content`）。
-   */
-  private async codeBlockShellPending(): Promise<boolean> {
-    const answers = selectorCandidates(this.config.assistant_selector ?? this.config.message_selector);
-    if (answers.length === 0) return false;
-    return await this.page.evaluate((answers) => {
-      const visible = (el: Element): boolean => {
-        const style = getComputedStyle(el);
-        return style.display !== "none" && style.visibility !== "hidden" && (el as HTMLElement).offsetParent !== null;
-      };
-      let lastAnswer: Element | null = null;
-      for (const selector of answers) {
-        const nodes = Array.from(document.querySelectorAll(selector)).filter(visible);
-        if (nodes.length > 0) lastAnswer = nodes[nodes.length - 1]!;
-      }
-      if (!lastAnswer) return false;
-      // 已经有渲染好的代码正文，就不算“外壳未渲染”
-      if (lastAnswer.querySelector("pre, .cm-content")) return false;
-      for (const el of Array.from(lastAnswer.querySelectorAll("*"))) {
-        const cls = typeof el.className === "string" ? el.className : "";
-        if (!/code|cm-|editor|highlight/i.test(cls)) continue;
-        if ((el.textContent || "").trim().length > 32) continue;
-        if (el.querySelector("pre, .cm-content")) continue;
-        const leaves = Array.from(el.querySelectorAll("*")).filter((child) => child.children.length === 0);
-        const labelOnly = leaves.length > 0 && leaves.every((leaf) => /^[A-Za-z0-9+#._-]{1,16}$/.test((leaf.textContent || "").trim()));
-        if (labelOnly) return true;
-      }
-      return false;
-    }, answers);
-  }
-
-  private async generating(): Promise<boolean> {
-    const selectors = selectorCandidates(this.config.generating_selector);
-    if (selectors.length === 0) return false;
-    return await this.page.evaluate((selectors) => {
-      const visible = (el: Element): boolean => {
-        const style = getComputedStyle(el);
-        return style.display !== "none" && style.visibility !== "hidden" && (el as HTMLElement).offsetParent !== null;
-      };
-      return selectors.some((selector) => Array.from(document.querySelectorAll(selector)).some(visible));
-    }, selectors);
-  }
-
-  private async assertNoCaptcha(): Promise<void> {
+  /** 有没有验证码：返回命中的特征（没有返回 null）。 */
+  private async captchaHit(): Promise<string | null> {
     const cfg = this.cfg();
     const css = cfg.captcha_css;
     if (css.length > 0) {
@@ -915,12 +871,34 @@ export class PlaywrightChatPage {
           return style.display !== "none" && style.visibility !== "hidden" && (el as HTMLElement).offsetParent !== null;
         }));
       }, css);
-      if (visible) throw new CaptchaError(`平台 ${this.config.key} 出现安全验证（CSS）`);
+      if (visible) return "CSS 命中的验证码元素";
     }
     const body = await this.page.evaluate(() => document.body?.innerText ?? "");
-    const hit = cfg.captcha_texts.find((text) => body.includes(text));
-    if (hit) throw new CaptchaError(`平台 ${this.config.key} 出现安全验证：${hit}`);
+    return cfg.captcha_texts.find((text) => body.includes(text)) ?? null;
   }
+
+  /**
+   * 验证码：默认检测到就抛（不静默继续）。
+   * 配了 `captcha_wait_s` 就等人工处理完再继续——有头模式下人把窗口弄出来过验证码，
+   * 过完这里自动接着跑，不用整轮重来。等超时仍然明确报错。
+   */
+  private async assertNoCaptcha(): Promise<void> {
+    const hit = await this.captchaHit();
+    if (!hit) return;
+    const waitS = this.cfg().captcha_wait_s;
+    if (waitS <= 0) throw new CaptchaError(`平台 ${this.config.key} 出现安全验证：${hit}`);
+    log(`[captcha] ${this.config.key} 出现安全验证（${hit}），等人工处理最多 ${waitS}s`);
+    const deadline = Date.now() + waitS * 1000;
+    while (Date.now() < deadline) {
+      await sleep(2_000);
+      if (!(await this.captchaHit())) {
+        log(`[captcha] ${this.config.key} 验证码已消失，继续`);
+        return;
+      }
+    }
+    throw new CaptchaError(`平台 ${this.config.key} 验证码人工处理超时（等了 ${waitS}s）：${hit}`);
+  }
+
 
   /** 等待登录态/未登录态任一可见；超时不抛，交给 checkLoggedIn 明确判定。 */
   async waitLoginState(timeoutMs = 10_000): Promise<void> {
@@ -1087,6 +1065,10 @@ export class PlaywrightChatPage {
     await this.uploadPayloads([{ name: basename(path), buffer, mimeType: "application/octet-stream" }]);
   }
 
+  /**
+   * 等回答：状态机整段在页面里跑（`src/page_wait.ts`），Node 只 await 一个 Promise。
+   * 完成后只读一次最终文本，再校验围栏完整性 / 长度。
+   */
   async waitAnswer(prompt: string, timeoutMs?: number): Promise<string> {
     if (!this.baseline) await this.captureBaseline(prompt);
     const cfg = this.cfg();
@@ -1094,80 +1076,57 @@ export class PlaywrightChatPage {
     const needStable = cfg.generating_selector
       ? cfg.stable_rounds
       : (cfg.fallback_stable_rounds > 0 ? cfg.fallback_stable_rounds : cfg.stable_rounds);
-    const deadline = Date.now() + timeout;
-    // 稳定判据按**时间**算，不按采样次数：DOM 一变我们就醒，采样间隔可能只有几毫秒，
-    // 数次数会把「代码块外壳刚出现、正文还没渲染」的中间态当成最终答案（真机实测抓到过
-    // 只有语言标签 "bash" 的假回答）。安静够久才算完成。
-    const settleMs = cfg.poll_ms;
-    const settleSlowMs = Math.max(cfg.poll_ms, cfg.poll_ms * needStable);
-    const clamp = (text: string): string => {
-      const out = cfg.answer_max_len > 0 ? text.slice(0, cfg.answer_max_len) : text;
-      PlaywrightChatPage.assertAnswerComplete(out, this.config.key);
-      return out;
-    };
-    let last = "";
-    let changedAt = Date.now();
-    const startedAt = Date.now();
-    let lastBeat = startedAt;
-
-    while (Date.now() < deadline) {
-      await this.assertNoCaptcha();
-      // 不要按 prompt 过滤答案：模型可能原样回复用户输入（如“你好”→“你好”）。
-      // 只取最后一个气泡：新气泡出现（count 变大）就是本轮回答，没变大就看末条是否变了。
-      const snapshot = await this.assistantScan(true);
-      const lastText = snapshot.texts.at(-1) ?? "";
-      const newBubble = snapshot.count > this.baseline!.count
-        || (this.baseline!.pinned && !snapshot.sameNode)
-        || Boolean(snapshot.stamp && this.baseline!.stamp && snapshot.stamp !== this.baseline!.stamp);
-      // 判「发出去了没有」有两个证据：用户行变多，或者**回答气泡已经多了一个**。
-      // 后者更强——站点会把旧气泡卸载、把代码块渲染成带行号/语言标签的样子，
-      // 光比文本会判失败（真机踩过：消息发出去了、模型也答完了，这里却一直认为没发出，等到超时）。
-      const visible = newBubble || (await this.promptVisible(prompt));
-      if (Date.now() - lastBeat > 10_000) {
-        lastBeat = Date.now();
-        log(
-          `[wait] ${this.config.key} 已等 ${Math.round((Date.now() - startedAt) / 1000)}s：`
-          + `发出=${visible ? "是" : "否"} 气泡=${snapshot.count}(基线 ${this.baseline!.count}) 新气泡=${newBubble ? "是" : "否"}`,
-        );
-      }
-      if (!visible) {
-        await this.waitForDomEvent(cfg.poll_ms);
-        continue;
-      }
-      const rawCandidate = newBubble ? lastText : (lastText !== this.baseline!.last ? lastText : "");
-      const candidate = rawCandidate ? this.normalizeAnswer(rawCandidate, cfg.anchor_normalize) : "";
-      if (candidate !== last) {
-        last = candidate;
-        changedAt = Date.now();
-      }
-      const quietFor = Date.now() - changedAt;
-
-      if (!candidate) {
-        await this.waitForDomEvent(cfg.poll_ms);
-        continue;
-      }
-      if (Boolean(cfg.done_text) && candidate.includes(cfg.done_text)) return clamp(candidate);
-      // 只有语言标签的代码块外壳：还没渲染出正文，别把它当答案
-      if (await this.codeBlockShellPending()) {
-        await this.waitForDomEvent(cfg.poll_ms);
-        continue;
-      }
-
-      if (selectorCandidates(cfg.done_selector).length > 0) {
-        // 完成 DOM 标记 + 文本安静：两者都要，光有标记不够（标记在气泡创建时就出现了）。
-        if ((await this.doneMarker()) && quietFor >= settleMs) return clamp(candidate);
-        await this.waitForDomEvent(cfg.poll_ms);
-        continue;
-      }
-
-      if (/^(思考中|正在思考|正在执行|生成中)/.test(candidate) || await this.generating()) {
-        await this.waitForDomEvent(cfg.poll_ms);
-        continue;
-      }
-      if (quietFor >= settleSlowMs) return clamp(candidate);
-      await this.waitForDomEvent(cfg.poll_ms);
+    const settleMs = Math.max(cfg.poll_ms, cfg.poll_ms * needStable);
+    await installWait(this.page, {
+      messageSelector: await this.pickSelector(cfg.message_selector, true),
+      answerSelector: await this.pickSelector(cfg.assistant_selector, false),
+      userSelector: await this.pickSelector(cfg.user_selector, false),
+      generatingSelector: await this.pickSelector(cfg.generating_selector, false),
+      excludeSelectors: cfg.exclude_selectors ?? [],
+      captchaCss: selectorCandidates(cfg.captcha_css).join(","),
+      captchaTexts: cfg.captcha_texts ?? [],
+      promptVariants: promptVariants(prompt),
+      userRowBaseline: this.baseline!.users,
+      doneText: cfg.done_text ?? "",
+      needStable,
+      settleMs,
+    });
+    const result = await awaitAnswer(this.page, timeout);
+    const where = `平台 ${this.config.key}`;
+    if (result.state === "captcha") {
+      throw new CaptchaError(`${where} 等回答期间弹出安全验证，这一轮不算`);
     }
-    throw new WebPilotError("TIMEOUT", `等待回答超时（${timeout}ms，平台 ${this.config.key}）`);
+    if (result.state !== "done") {
+      const detail = result.state === "timeout"
+        ? `${timeout}ms 内没有新的 DOM 变化`
+        : `状态机异常（${result.state}）`;
+      throw new WebPilotError(
+        "TIMEOUT",
+        `等待回答超时（${detail}，${where}）：发出=${result.sawPrompt ? "是" : "否"}`
+        + ` 见过生成=${result.sawGenerating ? "是" : "否"} 尾巴=${JSON.stringify((result.text || "").slice(-80))}`,
+      );
+    }
+    const snapshot = await this.assistantScan(true);
+    const answer = this.normalizeAnswer(snapshot.texts.at(-1) ?? "", cfg.anchor_normalize);
+    if (!answer) throw new WebPilotError("TIMEOUT", `等待回答超时（${where} 回答区为空）`);
+    log(`[wait] ${where} 答完 ${Math.round(result.elapsedMs / 1000)}s（${answer.length} 字）`);
+    const out = cfg.answer_max_len > 0 ? answer.slice(0, cfg.answer_max_len) : answer;
+    PlaywrightChatPage.assertAnswerComplete(out, this.config.key);
+    return out;
+  }
+
+  /** 候选里第一个在页面上命中的选择器（状态机只吃一个字符串）。必填项缺配置直接报错。 */
+  private async pickSelector(value: SelectorValue | undefined, required: boolean): Promise<string> {
+    const candidates = selectorCandidates(value);
+    if (candidates.length === 0) {
+      if (required) throw new SelectorError(`平台 ${this.config.key} 缺少消息区选择器: ${JSON.stringify(value ?? null)}`);
+      return "";
+    }
+    for (const sel of candidates) {
+      const count = await this.page.locator(sel).count().catch(() => 0);
+      if (count > 0) return sel;
+    }
+    return candidates[0]!; // 页面上还没渲染：先装上，状态机自己等节点出现
   }
 
   async screenshot(path: string): Promise<void> {

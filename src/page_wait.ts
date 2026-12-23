@@ -1,0 +1,233 @@
+import type { Page } from "playwright";
+
+/**
+ * 等回答：**整段状态机放在页面里**，Node 只 await 一个 Promise。
+ *
+ * 这套是从老项目 AIweb2mcp `core/async_driver.py` 的 `_OBSERVER_TICK_JS` /
+ * `_WAIT_PROMISE_JS` 搬来的（真机踩出来的，不是设计出来的）：
+ *
+ * - **不用 MutationObserver 数轮数**：它只在 DOM 变化时触发，最后一段写完就再没有事件，
+ *   稳定计数会卡在 0（老项目实测超时 60s）。这里用 rAF 每帧推进，与 DOM 是否变化无关。
+ * - **DOM 锚定**：先把本轮 prompt 在用户区找到（`sawPrompt`），本轮回答 = 锚点**之后**的节点。
+ *   多轮续接时页面里躺着上一轮的答案，不锚定就会拿旧答案冒充本轮（老项目 Kimi 串轮实测根因）。
+ * - **只认可见节点**：智谱每轮两个 markdown 容器（隐藏的思考块 + 正式回答），
+ *   隐藏的不算回答，否则完成判定会拿到思考过程。
+ * - **占位文本不算完成**：`思考中 / 正在思考 / 正在执行 / 生成中` 开头的不是答案。
+ * - **生成信号消失也要稳定够久**：信号消失那一刻正文往往刚开始写（老项目实测只拿到半句）。
+ * - **完成文本只认本轮卡片**：老轮次的「思考已完成」躺在 body 里，按 body 差分判必误触发。
+ * - **验证码优先**：命中就立刻返回，让 Node 侧抛 `CaptchaError`（不继续等一个永远不来的回答）。
+ *
+ * Node 侧不轮询、不每 80ms 序列化一遍整段回答；完成后只读一次最终文本。
+ */
+
+export interface PageWaitConfig {
+  /** 消息节点选择器（必填）。 */
+  messageSelector: string;
+  /** 回答卡选择器（可选）。配了就以回答卡为节点域，基线按卡计数。 */
+  answerSelector?: string;
+  /** 用户消息选择器（可选）。配了就按用户区精确匹配本轮 prompt，并做 DOM 锚定。 */
+  userSelector?: string;
+  /** 生成中信号（任一匹配元素可见即算在生成）。 */
+  generatingSelector?: string;
+  /** 要剔除的噪声节点。 */
+  excludeSelectors?: string[];
+  /** 验证码 CSS 选择器（逗号分隔）。 */
+  captchaCss?: string;
+  /** 验证码文案。 */
+  captchaTexts?: string[];
+  /** 本轮 prompt 的归一化变体（折叠空白 / 再剥行首 markdown 标记）：站点会改写文本。 */
+  promptVariants: string[];
+  /** 发送前的用户行数：行数增长比文本比对可靠得多（真机踩过死等超时）。 */
+  userRowBaseline: number;
+  /** 完成文本信号（如 Kimi「思考已完成」）。 */
+  doneText?: string;
+  /** 连续稳定轮数。 */
+  needStable: number;
+  /** 文本安静够多久才算完成（毫秒）。按帧数数会把中间态当答案。 */
+  settleMs: number;
+}
+
+export interface PageWaitResult {
+  state: "done" | "captcha" | "timeout";
+  /** 稳定判定时看到的最后文本（诊断用；最终答案由 Node 侧重新读一次）。 */
+  text: string;
+  /** 是否看到过生成信号。 */
+  sawGenerating: boolean;
+  /** 是否确认本轮 prompt 已进会话。 */
+  sawPrompt: boolean;
+  elapsedMs: number;
+}
+
+/** 装状态机（每轮一次）。 */
+export const WAIT_INIT_JS = String.raw`(cfg) => {
+  window.__wpWait = { cfg, state: { last: '', stable: 0, since: 0, sawGen: false, sawPrompt: false,
+    anchor: null, baselineCount: -1, baselineLast: '' } };
+}`;
+
+/**
+ * 推进一帧。返回 'done' / 'captcha' / false。
+ * 所有判据都在页面里算，Node 侧零开销。
+ */
+export const WAIT_TICK_JS = String.raw`() => {
+  const w = window.__wpWait;
+  if (!w) return false;
+  const c = w.cfg, st = w.state;
+  const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
+  const visible = (e) => {
+    const s = getComputedStyle(e);
+    return s.display !== 'none' && s.visibility !== 'hidden' && e.offsetParent !== null;
+  };
+
+  // 1. 验证码优先：命中立刻返回，Node 侧抛 CaptchaError
+  if (c.captchaCss) {
+    for (const e of document.querySelectorAll(c.captchaCss)) if (visible(e)) return 'captcha';
+  }
+  if (c.captchaTexts && c.captchaTexts.length) {
+    const body = norm(document.body ? document.body.innerText : '');
+    if (c.captchaTexts.some((t) => body.includes(t))) return 'captcha';
+  }
+
+  if (!c.messageSelector) return false;
+  const nodes = [...document.querySelectorAll(c.messageSelector)];
+  const ansNodes = c.answerSelector ? [...document.querySelectorAll(c.answerSelector)] : [];
+  const visAns = ansNodes.filter((e) => e.offsetWidth > 0 && e.offsetHeight > 0
+    && getComputedStyle(e).display !== 'none' && getComputedStyle(e).visibility !== 'hidden');
+  const pool = c.answerSelector ? (visAns.length ? visAns : ansNodes) : nodes;
+
+  // 2. 发送确认：本轮 prompt 真的进了会话，才允许判完成（绝不拿旧节点判稳）
+  if (!st.sawPrompt) {
+    const variants = (c.promptVariants || []).filter(Boolean);
+    const rows = c.userSelector ? [...document.querySelectorAll(c.userSelector)] : [];
+    let ok = false;
+    if (rows.length > c.userRowBaseline) ok = true;              // 行数增长：最可靠
+    if (!ok && variants.length) {                                 // 文本比对只作兜底
+      ok = c.userSelector
+        ? rows.some((e) => { const t = norm(e.innerText); return variants.some((v) => t === v || t.includes(v)); })
+        : nodes.some((e) => { const t = norm(e.innerText); return variants.some((v) => t.includes(v)); });
+    }
+    if (!ok) return false;
+    st.anchor = rows.length ? rows[rows.length - 1] : null; // DOM 锚定：本轮回答 = 锚点之后的节点
+    st.sawPrompt = true;
+    st.baselineCount = Math.max(0, pool.length - 1);
+    st.baselineLast = st.baselineCount > 0 ? norm(pool[st.baselineCount - 1].innerText) : '';
+    st.last = ''; st.stable = 0; st.sawGen = false;
+  }
+
+  // 3. 本轮回答节点：锚定优先，否则按基线计数往后取
+  const freshPool = pool.length ? pool : nodes;
+  let fresh;
+  if (st.anchor) {
+    // DOCUMENT_POSITION_FOLLOWING = 4：只取锚点之后的节点，旧卡永不冒充本轮
+    fresh = freshPool.filter((n) => (st.anchor.compareDocumentPosition(n) & 4));
+    if (!fresh.length) return false;
+  } else {
+    fresh = freshPool.slice(Math.max(0, st.baselineCount));
+  }
+  const lastNode = fresh[fresh.length - 1];
+  if (!lastNode) return false;
+  const strip = (n) => {
+    const x = n.cloneNode(true);
+    if (c.excludeSelectors && c.excludeSelectors.length) {
+      for (const sel of c.excludeSelectors) {
+        try { x.querySelectorAll(sel).forEach((e) => e.remove()); } catch {}
+      }
+    }
+    return norm(x.innerText);
+  };
+  const joined = fresh.map(strip).join(' | ');
+  const lastText = strip(lastNode);
+  // 只把 prompt 原样复读出来，不算回答
+  if (joined && norm(joined) === norm(c.prompt)) return false;
+  if (!lastText) return false;
+
+  // 4. 代码块外壳：容器里有短标签、但没有代码正文 → 继续等
+  //    （真机实测：气泡创建瞬间只有语言标签 "bash"，几十毫秒后正文才进 DOM）
+  if (!lastNode.querySelector('pre, .cm-content')) {
+    for (const el of [...lastNode.querySelectorAll('*')]) {
+      const cls = typeof el.className === 'string' ? el.className : '';
+      if (!/code|cm-|editor|highlight/i.test(cls)) continue;
+      if ((el.textContent || '').trim().length > 32) continue;
+      if (el.querySelector('pre, .cm-content')) continue;
+      const leaves = [...el.querySelectorAll('*')].filter((child) => child.children.length === 0);
+      const labelOnly = leaves.length > 0
+        && leaves.every((leaf) => /^[A-Za-z0-9+#._-]{1,16}$/.test((leaf.textContent || '').trim()));
+      if (labelOnly) return false;
+    }
+  }
+
+  // 5. 完成文本信号：只认本轮卡片（老轮次的完成文本躺在 body 里，差分判必误触发）
+  if (c.doneText && fresh.map(strip).join(' | ').includes(c.doneText)) return 'done';
+
+  // 6. 占位文本（思考中/正在执行）不是答案
+  if (/^(思考中|正在思考|正在执行|生成中)/.test(lastText)) { st.stable = 0; st.last = lastText; return false; }
+
+  // 7. 生成中：任一匹配元素**可见**才算（页面前面常有常驻隐藏的 loading）
+  let gen = false;
+  if (c.generatingSelector) {
+    for (const e of document.querySelectorAll(c.generatingSelector)) {
+      if (visible(e)) { gen = true; break; }
+    }
+  }
+  if (gen) { st.sawGen = true; st.stable = 0; st.last = lastText; return false; }
+
+  // 8. 没有新节点（流式追加同一个节点）时，必须见过生成信号或文本已变，否则还是旧答案
+  const changedSinceBaseline = lastText !== (st.baselineLast || '');
+  if (fresh.length === 0 && !st.sawGen && !changedSinceBaseline) return false;
+
+  if (lastText === st.last && lastText) st.stable += 1;
+  else { st.stable = 0; st.last = lastText; st.since = Date.now(); }
+
+  // 稳定既要够轮数也要够**时间**：按帧数数会把「代码块外壳刚出现、正文没渲染」当答案
+  if (lastText && st.stable >= c.needStable && Date.now() - (st.since || 0) >= c.settleMs) return 'done';
+  return false;
+}`;
+
+/**
+ * 等一个结果：rAF 每帧推进；**有 DOM 变化就重置空闲计时**，
+ * 连续 `idleTimeoutMs` 没有变化才算超时（模型慢慢写但只要还在写就不算超时）。
+ */
+export const WAIT_PROMISE_JS = String.raw`([idleTimeoutMs, tickSrc]) => new Promise((resolve) => {
+  const tick = eval('(' + tickSrc + ')');
+  const start = Date.now();
+  const st = (window.__wpWait && window.__wpWait.state) || {};
+  let finished = false;
+  let lastSig = '';
+  let idle = Date.now();
+  let timer = null;
+  const finish = (v) => {
+    if (finished) return;
+    finished = true;
+    if (timer) clearInterval(timer);
+    obs.disconnect();
+    resolve({ state: v, text: st.last || '', sawGenerating: !!st.sawGen,
+              sawPrompt: !!st.sawPrompt, elapsedMs: Date.now() - start });
+  };
+  // DOM 一变立刻推进；另有 40ms 心跳兜底（后台 tab 的 rAF 会被挂起，只靠 rAF 会卡死）
+  const obs = new MutationObserver(() => { if (!finished) frame(); });
+  obs.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true });
+  const frame = () => {
+    if (finished) return;
+    const sig = document.body ? document.body.innerText.length + ':' + document.body.childElementCount : '';
+    if (sig !== lastSig) { lastSig = sig; idle = Date.now(); }
+    let out = false;
+    try { out = tick(); } catch (e) { finish('error:' + (e && e.message ? e.message : String(e))); return; }
+    if (out === 'done' || out === 'captcha') { finish(out); return; }
+    if (Date.now() - idle >= idleTimeoutMs) finish('timeout');
+  };
+  timer = setInterval(frame, 40);
+  frame();
+})`;
+
+// Playwright 传字符串只当表达式求值（不会调用），所以这里在 Node 侧 eval 成真函数再传进去。
+const initFn = eval(WAIT_INIT_JS) as (cfg: PageWaitConfig) => void;
+const waitFn = eval(WAIT_PROMISE_JS) as (args: (string | number)[]) => Promise<PageWaitResult>;
+
+/** 装上状态机（每轮一次）。 */
+export async function installWait(page: Page, cfg: PageWaitConfig): Promise<void> {
+  await page.evaluate(initFn, cfg);
+}
+
+/** 等一个结果；空闲 `idleTimeoutMs` 没有 DOM 变化就算超时。 */
+export async function awaitAnswer(page: Page, idleTimeoutMs: number): Promise<PageWaitResult> {
+  return await page.evaluate(waitFn, [idleTimeoutMs, WAIT_TICK_JS]);
+}

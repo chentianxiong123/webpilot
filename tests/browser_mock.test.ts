@@ -366,16 +366,19 @@ suite("browser: 网页 URL 跳转后 reconcile 不重建运行时、不丢 busy"
     await supervisor.start();
     const pending = supervisor.chat("mock", "慢任务");
     const deadline = Date.now() + 10_000;
+    // 等「正在忙 且 URL 已跳到会话页」：mock 是收到回复后才 pushState，
+    // 所以这段窗口就是「慢任务进行中」，正是要抓的时刻。
     while (Date.now() < deadline) {
       const current = supervisor.status()[0];
       if (current?.busy && current.url.includes("/chat/")) break;
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await new Promise((resolve) => setTimeout(resolve, 5));
     }
     assert.equal(supervisor.status()[0]!.busy, true);
     await supervisor.reconcile();
     const after = supervisor.status();
     assert.equal(after.length, 1);
     assert.equal(after[0]!.busy, true);
+    assert.ok(after[0]!.url.includes("/chat/"), `URL 应该已经跳到会话页：${after[0]!.url}`);
     assert.equal((await pending).answer, "慢回答");
   } finally {
     await supervisor.stop();
