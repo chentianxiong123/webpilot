@@ -80,6 +80,29 @@ export async function waitForCdp(cdpUrl: string, timeoutMs = 20_000): Promise<vo
   throw new BrowserError(`CDP 启动超时 (${cdpUrl})`);
 }
 
+/**
+ * 把窗口一次性挪到屏幕外（**不抢用户焦点**）。老项目实测：
+ * CDP 会把 `left` clamp 到显示器外（≈12617），`windowState` 仍是 `normal`——
+ * 所以后续 `bringToFront()` 只切 tab，不会把窗口拉回用户眼前，也不影响 GPU/UA。
+ *
+ * 只用于**我们自己起的浏览器**（`profiles launch`）。接管用户那个 Chrome 时绝不调，
+ * 那是人家的窗口。
+ */
+export async function moveWindowOffscreen(cdpUrl: string): Promise<void> {
+  const browser = await chromium.connectOverCDP(cdpUrl);
+  try {
+    const context = browser.contexts()[0];
+    const page = context?.pages()[0];
+    if (!context || !page) throw new BrowserError("CDP 浏览器没有可用页面，无法移动窗口");
+    const cdp = await context.newCDPSession(page);
+    const { windowId } = (await cdp.send("Browser.getWindowForTarget")) as { windowId: number };
+    await cdp.send("Browser.setWindowBounds", { windowId, bounds: { left: 99_999 } });
+  } finally {
+    // connectOverCDP 拿到的 browser，close() 只是断开连接，不关浏览器
+    await browser.close().catch(() => undefined);
+  }
+}
+
 export async function openExistingPage(cdpUrl: string, urlContains: string): Promise<{ session: CdpSession; page: Page }> {
   const session = new CdpSession(cdpUrl);
   await session.connect();

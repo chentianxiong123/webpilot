@@ -60,6 +60,13 @@
 ## 4. 浏览器层（`src/chatpage.ts` / `src/browser.ts` / `src/targets.ts`）
 
 - `connectOverCDP` 接管现有 Chrome；按 `page_url_contains` 找 tab，找不到报 `BrowserError`，**绝不新开**
+- **不抢焦点**：`profiles launch` 起的浏览器一次性把窗口挪到屏幕外（CDP `Browser.setWindowBounds`
+  left=99999，`windowState` 仍 normal），之后 `bringToFront` 只切 tab、不拉回用户眼前；
+  接管用户的 Chrome 时一行窗口操作都不做
+- **鼠标全局串行**：CDP 鼠标是浏览器全局状态，跨平台一把可重入锁（`ReentrantInputLock`）；
+  轨迹是 12～22 步三次缓动 + ±1.5px 抖动 + 8～20ms 随机节奏，点不动时同坐标 CDP 按下/抬起
+- 拟人打字：逐字随机间隔 + 长停 + 标点后多停；长文本/换行直接 `fill`
+- 详见 [`浏览器运行.md`](浏览器运行.md)
 - 同平台整轮串行（`KeyedMutex`）；reconcile 事件驱动（`page` / `close` / `framenavigated`），不轮询
 - 发送判据：用户行数增长（站点 markdown 会改写文本，纯文本比对会死等）
 - 回答等待三判据：文本按**时间**安静够 `poll_ms`、完成标记（`done_selector` / `done_text`）、
@@ -85,7 +92,7 @@
 ```bash
 node src/cli.ts serve --platform <p.json> --cdp <url> [--port] [--host] [--token] [--state-dir]
                         [--max-rounds-per-day] [--platform-cooldown-s] [--no-usage]
-node src/cli.ts profiles list|create|inspect|launch --root <dir> [name] [--port] [--headless]
+node src/cli.ts profiles list|create|inspect|launch --root <dir> [name] [--port] [--headless] [--visible]
 node src/cli.ts sessions [list] --state-dir state [--platform k]
 node src/cli.ts sessions clear --state-dir state (--platform k | --key 平台#会话id)
 node src/cli.ts usage --state-dir state

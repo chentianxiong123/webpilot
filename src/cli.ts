@@ -9,7 +9,7 @@ import { TargetSupervisor } from "./targets.ts";
 import { RATE_LIMIT_DEFAULTS } from "./rate_limits.ts";
 import { ProfileManager } from "./profiles.ts";
 import { SessionPool, sessionKey } from "./sessions.ts";
-import { waitForCdp } from "./browser.ts";
+import { moveWindowOffscreen, waitForCdp } from "./browser.ts";
 
 function usage(): void {
   console.log(`webpilot
@@ -23,7 +23,7 @@ function usage(): void {
   node src/cli.ts profiles list --root <dir>
   node src/cli.ts profiles create --root <dir> <name>
   node src/cli.ts profiles inspect --root <dir> <name>
-  node src/cli.ts profiles launch --root <dir> <name> --port 9222 [--headless]
+  node src/cli.ts profiles launch --root <dir> <name> --port 9222 [--headless] [--visible]
   node src/cli.ts sessions [list] --state-dir state [--platform <key>]
   node src/cli.ts sessions clear --state-dir state (--platform <key> | --key <平台#会话id>)
   node src/cli.ts usage --state-dir state
@@ -68,7 +68,16 @@ async function main(): Promise<void> {
       const headless = pargs.includes("--headless");
       const launched = await manager.launch(name, port, { headless });
       await waitForCdp(launched.cdp_url);
-      console.log(JSON.stringify({ cdp_url: launched.cdp_url, pid: launched.pid, profile: launched.profile, cache_dir: manager.cacheDir() }, null, 2));
+      // 默认把窗口挪出屏幕：之后 bringToFront 只切 tab，不抢用户焦点。--visible 可关。
+      const visible = pargs.includes("--visible");
+      if (!visible && !headless) await moveWindowOffscreen(launched.cdp_url);
+      console.log(JSON.stringify({
+        cdp_url: launched.cdp_url,
+        pid: launched.pid,
+        profile: launched.profile,
+        cache_dir: manager.cacheDir(),
+        window: visible || headless ? "visible" : "offscreen",
+      }, null, 2));
     } else throw new Error(`未知 profiles 子命令: ${sub}`);
     return;
   }

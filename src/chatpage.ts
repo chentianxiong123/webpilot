@@ -17,7 +17,7 @@ import {
   type ChatPlatformConfig,
   type SelectorValue,
 } from "./config.ts";
-import { KeyedMutex } from "./locks.ts";
+import { ReentrantInputLock } from "./locks.ts";
 import { log } from "./log.ts";
 import { estimateTokens } from "./usage.ts";
 
@@ -39,7 +39,7 @@ export interface UploadPayload {
   mimeType?: string;
 }
 
-const inputGuard = new KeyedMutex();
+const inputGuard = new ReentrantInputLock();
 
 function norm(text: string): string {
   return (text ?? "").replace(/\s+/g, " ").trim();
@@ -299,8 +299,15 @@ export class PlaywrightChatPage {
     if (still) throw new BrowserError(`输入框被浮层遮挡且无法关闭: ${JSON.stringify(still)}`);
   }
 
-  /** 拟人点击：CDP 缓动轨迹 + 普通点击；Playwright click 卡住时用同坐标 CDP 按下/抬起。 */
+  /** 拟人点击：先拿浏览器级输入锁（鼠标是全局状态，跨页面必须串行）。 */
   private async humanClick(box: Locator): Promise<void> {
+    await inputGuard.run(async () => {
+      await this.humanClickLocked(box);
+    });
+  }
+
+  /** 拟人点击：CDP 缓动轨迹 + 普通点击；Playwright click 卡住时用同坐标 CDP 按下/抬起。 */
+  private async humanClickLocked(box: Locator): Promise<void> {
     await this.page.bringToFront().catch(() => undefined);
     let cdp: Awaited<ReturnType<typeof this.page.context extends () => infer C ? never : never>> | null = null;
     try {
@@ -372,7 +379,7 @@ export class PlaywrightChatPage {
     const cfg = this.cfg();
     const box = await this.pickInput(15_000);
     await box.waitFor({ state: "visible", timeout: 15_000 }).catch(() => undefined);
-    await inputGuard.run("input", async () => {
+    await inputGuard.run(async () => {
       await this.dismissOverlays(box);
       await this.humanClick(box);
       if (text.length > cfg.paste_threshold || text.includes("\n")) {

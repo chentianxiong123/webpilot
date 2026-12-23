@@ -91,7 +91,7 @@ node src/cli.ts serve --platform platform.newapi.json --cdp http://127.0.0.1:922
   [--max-rounds-per-day 1000] [--platform-cooldown-s 300] [--no-usage]
 
 node src/cli.ts profiles list --root ./profiles
-node src/cli.ts profiles launch --root ./profiles --port 9222 alice [--headless]
+node src/cli.ts profiles launch --root ./profiles --port 9222 alice [--headless] [--visible]
 node src/cli.ts sessions --state-dir state [--platform newapi/agnes]   # 看会话账
 node src/cli.ts sessions clear --state-dir state --platform newapi/agnes
 node src/cli.ts usage --state-dir state                                 # 看总账
@@ -127,6 +127,7 @@ npm run smoke:newapi       # 单条工具闭环
 - [`docs/压缩与轮换.md`](docs/压缩与轮换.md)：pi 压缩请求怎么认、怎么换会话
 - [`docs/usage.md`](docs/usage.md)：token 记账口径与红线
 - [`docs/平台配置.md`](docs/平台配置.md)：10 家平台配置字段
+- [`docs/浏览器运行.md`](docs/浏览器运行.md)：不抢焦点（窗口挪出屏幕）、鼠标轨迹、全局输入锁
 - [`docs/profile.md`](docs/profile.md)：Chrome profile 与缓存隔离
 
 仅自有账号、个人合规自用；仓库不含站点适配绕过风控实现。
