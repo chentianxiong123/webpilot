@@ -827,3 +827,35 @@ suite("browser: 基线对齐——自己累计只增不减，页面现量只当�
   }
 });
 
+
+suite("browser: 账本没了但页面有历史 → 设定不许重发（先看页面，再看账本）", async () => {
+  site.replies.length = 0;
+  site.defaultReply = "收到";
+  site.delayMs = 0;
+  const dirA = await mkdtemp(join(tmpdir(), "webpilot-lost-a-"));
+  const dirB = await mkdtemp(join(tmpdir(), "webpilot-lost-b-"));
+  const first = new TargetSupervisor({ cdpUrl, platforms: [platform()], stateDir: dirA, pollIntervalMs: 60_000 });
+  try {
+    await first.start();
+    const page = first.pages()[0]!;
+    await page.goto(`${base}/chat/c0lost${Date.now()}`, { waitUntil: "domcontentloaded" });
+    await first.chat("mock", "第一句话");
+    await first.stop();
+
+    // 换一个空账本重起（= 进程重启后账本没了 / 账本被清）：页面里对话还在
+    const second = new TargetSupervisor({ cdpUrl, platforms: [platform()], stateDir: dirB, pollIntervalMs: 60_000 });
+    try {
+      await second.start();
+      const state = await second.setupState("mock");
+      assert.deepEqual(state.setup ?? { identity: state.identity, tools: state.tools }, { identity: true, tools: true }, "页面里有字，就等于设定发过了");
+      const entry = await new SessionPool(dirB).get("mock");
+      assert.equal(entry?.seeded, true, "顺手把页面现量记成种子");
+      assert.ok((entry?.context_tokens ?? 0) > 0);
+    } finally {
+      await second.stop();
+    }
+  } finally {
+    await rm(dirA, { recursive: true, force: true });
+    await rm(dirB, { recursive: true, force: true });
+  }
+});

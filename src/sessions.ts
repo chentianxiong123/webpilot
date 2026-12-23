@@ -305,6 +305,15 @@ export class SessionPool {
     });
   }
 
+  /** 页面上的对话没了：这个平台的所有会话账一起作废（否则旧的高轮数账会挡住重新发设定）。 */
+  async clearPlatform(platform: string): Promise<void> {
+    await this.mutate((data) => {
+      for (const [key, entry] of Object.entries(data.sessions)) {
+        if (entry.platform === platform || key === platform) delete data.sessions[key];
+      }
+    });
+  }
+
   async clear(key: string): Promise<void> {
     await this.mutate((data) => {
       delete data.sessions[key];

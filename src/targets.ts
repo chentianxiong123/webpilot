@@ -189,7 +189,7 @@ export class TargetSupervisor {
       const message = error instanceof Error ? error.message : String(error);
       runtime.warn = `续接 ${cid} 失败，已改用新会话：${message}`;
       runtime.cid = "";
-      await this.sessions.clear(runtime.platform);
+      await this.sessions.clearPlatform(runtime.platform);
     }
   }
 
@@ -266,9 +266,17 @@ export class TargetSupervisor {
     if (!target) throw new BrowserError(`平台 ${platformKey} 没有打开的 tab`);
     const key = sessionKey(platformKey, sessionId);
     const entry = await this.sessions.get(key);
-    if (entry) return { ...entry.setup, turns: entry.turns };
-    // 这个 session id 还没账，但同一个页面上可能已经有别的会话账（换了 id / 客户端没带头）。
-    // 页面还是那一页，设定和轮数都在——按旧账报，别让上层误判成「0 轮新会话」。
+    if (entry && (entry.turns > 0 || entry.seeded)) return { ...entry.setup, turns: entry.turns };
+    // 账本里没有（或者还是个空账）：**直接看页面**。
+    // 页面里已经有字，说明这段对话早就在了——设定一定发过，这一轮不许再发。
+    // 账本丢了、进程重起了、页面是用户自己先聊起来的，都走这一条。
+    const existing = await target.chat.conversationTokens().catch(() => 0);
+    if (existing > 0) {
+      await this.sessions.seed(key, existing);
+      const seeded = await this.sessions.get(key);
+      return { ...(seeded?.setup ?? { identity: true, tools: true }), turns: seeded?.turns ?? 0 };
+    }
+    // 页面上是空的，但同一个平台上还有别的会话账（换了 id、客户端没带头）：按旧账报。
     const donor = (await this.sessions.list())
       .filter((item) => item.platform === platformKey && item.turns > 0)
       .sort((a, b) => b.last_used.localeCompare(a.last_used))[0];
