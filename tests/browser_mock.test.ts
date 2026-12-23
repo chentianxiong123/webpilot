@@ -9,6 +9,7 @@ import test, { after, before } from "node:test";
 import { chromium, type Page } from "playwright";
 import { CdpSession } from "../src/browser.ts";
 import { PlaywrightChatPage } from "../src/chatpage.ts";
+import { COMPACTION_PROMPT } from "../src/compaction_guard.ts";
 import { DEFAULT_PLATFORM, type ChatPlatformConfig } from "../src/config.ts";
 import { BrowserError, CaptchaError, LoginExpiredError, SessionLostError, WebPilotError } from "../src/errors.ts";
 import { SessionPool } from "../src/sessions.ts";
@@ -878,7 +879,7 @@ suite("browser: 压缩轮不算对话轮数、不重置账本", async () => {
     assert.deepEqual(before.probes, ["p1", "p2"]);
 
     // 压缩轮：发一句摘要指令，轮数不动、设定不动、账本不动
-    const answer = await supervisor.chat("mock", "把上面这段对话压成一段摘要。", undefined, "sid-C", {
+    const answer = await supervisor.chat("mock", COMPACTION_PROMPT, undefined, "sid-C", {
       probes: ["p3"],
       compaction: true,
     });

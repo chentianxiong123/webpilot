@@ -435,7 +435,7 @@ test("server: 压缩请求没带 x-session-id → 按指纹找回会话，发给
     const body = await res.json() as any;
     assert.equal(body.choices[0].message.content, "这是摘要");
     assert.equal(prompts.length, 1, "压缩只发一次，不重发、不补设定");
-    assert.match(prompts[0]!.text, /把上面这段对话压成一段摘要/);
+    assert.match(prompts[0]!.text, /从头到尾/);
     assert.equal(calls[0]!.opts?.compaction, true, "标成压缩轮：不计轮数");
     assert.ok((calls[0]!.opts?.probes ?? []).length > 0, "指纹要带给后端记账");
   } finally {

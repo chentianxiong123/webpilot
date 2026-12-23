@@ -100,3 +100,10 @@ test("compaction: 压缩指令是中文、不提协议细节", () => {
   assert.ok(!COMPACTION_PROMPT.includes(String.fromCharCode(96)));
   assert.ok(!/[A-Za-z]{6,}/.test(COMPACTION_PROMPT), "不要冒英文术语");
 });
+
+test("compaction: 压缩指令要求从头到尾全量总结", () => {
+  assert.match(COMPACTION_PROMPT, /第一句/);
+  assert.match(COMPACTION_PROMPT, /从头到尾/);
+  assert.match(COMPACTION_PROMPT, /不要只写最近/);
+  assert.ok(COMPACTION_PROMPT.split("\n").length <= 3, "不要写成规则清单");
+});
