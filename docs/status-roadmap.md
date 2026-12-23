@@ -71,7 +71,7 @@
 - 详见 [`浏览器运行.md`](浏览器运行.md)
 - 同平台整轮串行（`KeyedMutex`）；reconcile 事件驱动（`page` / `close` / `framenavigated`），不轮询
 - 发送判据：用户行数增长（站点 markdown 会改写文本，纯文本比对会死等）
-- 回答等待：**整段状态机在页面里**（`src/page_wait.ts`，40ms 一帧 + DOM 一变立刻推进）。
+- 回答等待：**整段状态机在页面里**（`src/page_wait.ts`，纯事件驱动：MutationObserver + 单次判稳定时器，无固定心跳）。
   DOM 锚定本轮 prompt、只认可见节点、代码块外壳未渲染不算完成、占位文本不算、完成文本只认本轮卡片、
   验证码优先返回；稳定按**时间**算。详见 [`浏览器运行.md`](浏览器运行.md)
 - 截断检测：markdown 围栏不成对 → `ANSWER_TRUNCATED`；`answer_max_len` 超长也报错

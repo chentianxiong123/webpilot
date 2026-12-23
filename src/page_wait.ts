@@ -6,8 +6,9 @@ import type { Page } from "playwright";
  * 这套是从老项目 AIweb2mcp `core/async_driver.py` 的 `_OBSERVER_TICK_JS` /
  * `_WAIT_PROMISE_JS` 搬来的（真机踩出来的，不是设计出来的）：
  *
- * - **不用 MutationObserver 数轮数**：它只在 DOM 变化时触发，最后一段写完就再没有事件，
- *   稳定计数会卡在 0（老项目实测超时 60s）。这里用 rAF 每帧推进，与 DOM 是否变化无关。
+ * - **纯事件驱动**：MutationObserver 只在 DOM 变化时推进；判稳用**单次定时器**
+ *   （每次变化后只调度一个到点的复查，不跑固定心跳）。后台 tab 的 rAF 会被挂起，
+ *   所以不用 rAF。资源开销只在真的等回答那段时间、且只在 DOM 变化时产生。
  * - **DOM 锚定**：先把本轮 prompt 在用户区找到（`sawPrompt`），本轮回答 = 锚点**之后**的节点。
  *   多轮续接时页面里躺着上一轮的答案，不锚定就会拿旧答案冒充本轮（老项目 Kimi 串轮实测根因）。
  * - **只认可见节点**：智谱每轮两个 markdown 容器（隐藏的思考块 + 正式回答），
@@ -60,7 +61,7 @@ export interface PageWaitResult {
 
 /** 装状态机（每轮一次）。 */
 export const WAIT_INIT_JS = String.raw`(cfg) => {
-  window.__wpWait = { cfg, state: { last: '', stable: 0, since: 0, sawGen: false, sawPrompt: false,
+  window.__wpWait = { cfg, state: { last: '', since: 0, sawGen: false, sawPrompt: false,
     anchor: null, baselineCount: -1, baselineLast: '' } };
 }`;
 
@@ -110,7 +111,7 @@ export const WAIT_TICK_JS = String.raw`() => {
     st.sawPrompt = true;
     st.baselineCount = Math.max(0, pool.length - 1);
     st.baselineLast = st.baselineCount > 0 ? norm(pool[st.baselineCount - 1].innerText) : '';
-    st.last = ''; st.stable = 0; st.sawGen = false;
+    st.last = ''; st.since = 0; st.sawGen = false;
   }
 
   // 3. 本轮回答节点：锚定优先，否则按基线计数往后取
@@ -159,7 +160,7 @@ export const WAIT_TICK_JS = String.raw`() => {
   if (c.doneText && fresh.map(strip).join(' | ').includes(c.doneText)) return 'done';
 
   // 6. 占位文本（思考中/正在执行）不是答案
-  if (/^(思考中|正在思考|正在执行|生成中)/.test(lastText)) { st.stable = 0; st.last = lastText; return false; }
+  if (/^(思考中|正在思考|正在执行|生成中)/.test(lastText)) { st.since = 0; st.last = ''; return false; }
 
   // 7. 生成中：任一匹配元素**可见**才算（页面前面常有常驻隐藏的 loading）
   let gen = false;
@@ -168,53 +169,78 @@ export const WAIT_TICK_JS = String.raw`() => {
       if (visible(e)) { gen = true; break; }
     }
   }
-  if (gen) { st.sawGen = true; st.stable = 0; st.last = lastText; return false; }
+  // 生成中：清掉静默起点（st.last 置空），信号消失后从那一刻重新开始计 settleMs
+  if (gen) { st.sawGen = true; st.since = 0; st.last = ''; return false; }
 
   // 8. 没有新节点（流式追加同一个节点）时，必须见过生成信号或文本已变，否则还是旧答案
   const changedSinceBaseline = lastText !== (st.baselineLast || '');
   if (fresh.length === 0 && !st.sawGen && !changedSinceBaseline) return false;
 
-  if (lastText === st.last && lastText) st.stable += 1;
-  else { st.stable = 0; st.last = lastText; st.since = Date.now(); }
+  // 文本变了就重置静默计时；文本没变时 st.last/st.since 保持（由事件驱动调用方按 settleMs 复查）
+  if (lastText !== st.last) { st.last = lastText; st.since = Date.now(); }
 
-  // 稳定既要够轮数也要够**时间**：按帧数数会把「代码块外壳刚出现、正文没渲染」当答案
-  if (lastText && st.stable >= c.needStable && Date.now() - (st.since || 0) >= c.settleMs) return 'done';
+  // 稳定按**时间**算（settleMs = poll_ms × stable_rounds）：单纯按次数会把中间态当答案
+  if (lastText && st.since > 0 && Date.now() - st.since >= c.settleMs) return 'done';
   return false;
 }`;
 
 /**
- * 等一个结果：rAF 每帧推进；**有 DOM 变化就重置空闲计时**，
- * 连续 `idleTimeoutMs` 没有变化才算超时（模型慢慢写但只要还在写就不算超时）。
+ * 等一个结果：**纯事件驱动**。
+ * - MutationObserver 在 DOM 变化时立刻推进一帧；
+ * - 每次推进后只调度**一个**单次定时器，到「静默够 settleMs」的时刻复查一次判稳；
+ * - 空闲超时也是一次单次定时器（有 DOM 变化就重置）。
+ * 不跑固定心跳；没变化就什么都不跑。
  */
 export const WAIT_PROMISE_JS = String.raw`([idleTimeoutMs, tickSrc]) => new Promise((resolve) => {
   const tick = eval('(' + tickSrc + ')');
+  const cfg = (window.__wpWait && window.__wpWait.cfg) || {};
+  const settleMs = Math.max(20, cfg.settleMs || 200);
   const start = Date.now();
   const st = (window.__wpWait && window.__wpWait.state) || {};
   let finished = false;
-  let lastSig = '';
-  let idle = Date.now();
-  let timer = null;
+  let idleTimer = null;
+  let settleTimer = null;
   const finish = (v) => {
     if (finished) return;
     finished = true;
-    if (timer) clearInterval(timer);
+    if (idleTimer) clearTimeout(idleTimer);
+    if (settleTimer) clearTimeout(settleTimer);
     obs.disconnect();
     resolve({ state: v, text: st.last || '', sawGenerating: !!st.sawGen,
               sawPrompt: !!st.sawPrompt, elapsedMs: Date.now() - start });
   };
-  // DOM 一变立刻推进；另有 40ms 心跳兜底（后台 tab 的 rAF 会被挂起，只靠 rAF 会卡死）
-  const obs = new MutationObserver(() => { if (!finished) frame(); });
-  obs.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true });
+  const armIdle = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      if (finished) return;
+      let out = false;
+      try { out = tick(); } catch (e) {
+        finish('error:' + (e && e.message ? e.message : String(e))); return;
+      }
+      if (out === 'done' || out === 'captcha') { finish(out); return; }
+      finish('timeout');
+    }, idleTimeoutMs);
+  };
   const frame = () => {
     if (finished) return;
-    const sig = document.body ? document.body.innerText.length + ':' + document.body.childElementCount : '';
-    if (sig !== lastSig) { lastSig = sig; idle = Date.now(); }
     let out = false;
-    try { out = tick(); } catch (e) { finish('error:' + (e && e.message ? e.message : String(e))); return; }
+    try { out = tick(); } catch (e) {
+      finish('error:' + (e && e.message ? e.message : String(e))); return;
+    }
     if (out === 'done' || out === 'captcha') { finish(out); return; }
-    if (Date.now() - idle >= idleTimeoutMs) finish('timeout');
+    // 到点复查判稳：按 since 算还差多久，只调度一次
+    if (settleTimer) clearTimeout(settleTimer);
+    const since = st.since || Date.now();
+    const wait = Math.max(20, Math.min(settleMs, settleMs - (Date.now() - since)));
+    settleTimer = setTimeout(frame, wait);
   };
-  timer = setInterval(frame, 40);
+  const obs = new MutationObserver(() => {
+    if (finished) return;
+    armIdle();
+    frame();
+  });
+  obs.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true });
+  armIdle();
   frame();
 })`;
 
