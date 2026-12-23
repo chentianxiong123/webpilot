@@ -34,6 +34,7 @@ export interface ChatBackend {
     platform: string,
     text: string,
     stage?: SetupStage,
+    sessionId?: string,
   ): Promise<{
     answer: string;
     cid?: string;
@@ -46,7 +47,7 @@ export interface ChatBackend {
    * 这一页对话里已经发过哪些“设定”（自我介绍 / 工具说明）。
    * 给了就按它决定这轮要不要重发；不给（测试里的假后端）就当都没发过。
    */
-  setupState?(platform: string): Promise<{ identity: boolean; tools: boolean }>;
+  setupState?(platform: string, sessionId?: string): Promise<{ identity: boolean; tools: boolean; turns: number }>;
   /** 会话池快照（对账用）。 */
   sessionStatus?(): Promise<unknown[]>;
   /** 基线对齐：拿页面现在的真实内容重算上下文起点。 */
@@ -198,6 +199,9 @@ export class OpenAiServer {
         return json(res, 400, makeOpenAiError("缺少 user 消息"));
       }
 
+      // 会话粘性只认 x-session-id（照 agentline：pi 的 openrouter 亲和格式发这个头）。
+      // 没带就退回按平台粘，并在日志里说清楚——不假装自己有会话。
+      const sessionId = headerSessionId(req);
       // 外部客户端（如 pi）执行工具；webpilot 只把网页输出转成 tool_calls。
       // 渐进式暴露：一个网页会话里只做一次——先发用户的话 + 身份提示（不带工具），
       // 再发工具清单（只认 markdown 代码块），取这一轮回答。
@@ -205,28 +209,36 @@ export class OpenAiServer {
       const sent: string[] = [];
       const startedAt = Date.now();
       let result;
-      const setup = (await this.opts.backend.setupState?.(platform)) ?? { identity: false, tools: false };
+      const setupRaw = (await this.opts.backend.setupState?.(platform, sessionId))
+        ?? { identity: false, tools: false, turns: 0 };
+      // 轮数是设定决策的唯一依据：只有 0→1（身份）和 1→2（工具说明）这两轮发设定。
+      // 后端没给 turns 时按设定状态推断，兼容测试里的假后端。
+      const setup = {
+        ...setupRaw,
+        turns: setupRaw.turns ?? (setupRaw.tools ? 2 : setupRaw.identity ? 1 : 0),
+      };
       log(
         `→ ${platform} 流式=${body.stream === true ? "是" : "否"} 消息=${messages.length}`
         + ` 工具=${tools?.length ?? 0} 工具结果=${toolMessages.length}`
+        + ` 会话=${sessionId ? sessionId.slice(0, 12) : "未带(按平台粘)"} 轮=${setup.turns}`
         + ` 设定[身份=${setup.identity ? "已发" : "未发"} 工具=${setup.tools ? "已发" : "未发"}]`,
       );
       if (toolMessages.length > 0) {
         sent.push(pagePrompt);
-        result = await this.opts.backend.ask(platform, pagePrompt);
-      } else if (body.tool_choice !== "none" && tools && tools.length > 0 && !setup.identity) {
+        result = await this.opts.backend.ask(platform, pagePrompt, undefined, sessionId);
+      } else if (body.tool_choice !== "none" && tools && tools.length > 0 && setup.turns === 0 && !setup.identity) {
         const firstPrompt = buildFirstRoundPrompt(pagePrompt);
         sent.push(firstPrompt);
         log(`  轮1：用户的话 + 身份提示（这一轮不给工具）`);
-        await this.opts.backend.ask(platform, firstPrompt, "identity");
+        await this.opts.backend.ask(platform, firstPrompt, "identity", sessionId);
         const toolsMessage = buildToolsMessage(tools);
         if (!toolsMessage) {
           return json(res, 400, makeOpenAiError("tools 里没有可用的工具名"));
         }
         sent.push(toolsMessage);
         log(`  轮2：工具说明`);
-        result = await this.opts.backend.ask(platform, toolsMessage, "tools");
-      } else if (body.tool_choice !== "none" && tools && tools.length > 0 && !setup.tools) {
+        result = await this.opts.backend.ask(platform, toolsMessage, "tools", sessionId);
+      } else if (body.tool_choice !== "none" && tools && tools.length > 0 && setup.turns === 1 && !setup.tools) {
         // 身份已经介绍过、工具还没给过：只补工具说明，不重复自我介绍。
         const toolsMessage = buildToolsMessage(tools);
         if (!toolsMessage) {
@@ -234,10 +246,10 @@ export class OpenAiServer {
         }
         sent.push(toolsMessage);
         log(`  轮1：只补工具说明`);
-        result = await this.opts.backend.ask(platform, toolsMessage);
+        result = await this.opts.backend.ask(platform, toolsMessage, undefined, sessionId);
       } else {
         sent.push(pagePrompt);
-        result = await this.opts.backend.ask(platform, pagePrompt);
+        result = await this.opts.backend.ask(platform, pagePrompt, undefined, sessionId);
       }
       let parsed = parseToolBlocks(result.answer, tools);
       let toolCalls = parsed.calls.map((call) => buildOpenAiToolCall(call));
@@ -247,7 +259,7 @@ export class OpenAiServer {
       if (foreign && toolCalls.length === 0) {
         log(`⚠ ${platform} 回答里出现 ${foreign}，往网页里纠正一次`);
         sent.push(PROTOCOL_CORRECTION);
-        result = await this.opts.backend.ask(platform, PROTOCOL_CORRECTION);
+        result = await this.opts.backend.ask(platform, PROTOCOL_CORRECTION, undefined, sessionId);
         parsed = parseToolBlocks(result.answer, tools);
         toolCalls = parsed.calls.map((call) => buildOpenAiToolCall(call));
         foreign = findForeignToolCall(result.answer);
@@ -333,6 +345,14 @@ function selectTools(body: ChatCompletionRequest): ToolDefinition[] | undefined 
 function json(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
   res.end(JSON.stringify(body));
+}
+
+/** 会话 id：只认 `x-session-id`（pi 的 openrouter 亲和格式）。 */
+function headerSessionId(req: IncomingMessage): string | undefined {
+  const raw = req.headers["x-session-id"];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  const trimmed = (value ?? "").trim();
+  return trimmed ? trimmed : undefined;
 }
 
 async function readBody(req: IncomingMessage, max: number): Promise<string> {

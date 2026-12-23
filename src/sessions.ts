@@ -46,6 +46,8 @@ export interface SessionTurn {
 
 export interface SessionEntry {
   platform: string;
+  /** 客户端给的会话 id（pi 的 x-session-id）；粘性就靠它。空 = 没带，退回按平台粘。 */
+  session_id: string;
   cid: string;
   url: string;
   title: string;
@@ -82,6 +84,7 @@ function now(): string {
 function emptyEntry(platform: string, cid = "", url = ""): SessionEntry {
   return {
     platform,
+    session_id: "",
     cid,
     url,
     title: "",
@@ -105,7 +108,8 @@ function normalizeEntry(platform: string, raw: Partial<SessionEntry> | undefined
   const merged = {
     ...base,
     ...raw,
-    platform,
+    // 键是 session id 之后，条目里的 platform 要保留原值（老账本没有就退回键）
+    platform: raw.platform ?? platform,
     setup: { ...base.setup, ...(raw.setup ?? {}) },
     log: raw.log ?? [],
   };
@@ -114,6 +118,15 @@ function normalizeEntry(platform: string, raw: Partial<SessionEntry> | undefined
     merged.seed_tokens = Math.max(0, merged.context_tokens - merged.sent_tokens - merged.answer_tokens);
   }
   return merged;
+}
+
+/**
+ * 会话键：客户端给的 session id 优先（pi 的 `x-session-id`，粘性靠它），
+ * 没带才退回按平台粘——那时候就只剩「一个平台一个会话」。
+ */
+export function sessionKey(platform: string, sessionId?: string | null): string {
+  const id = (sessionId ?? "").trim();
+  return id ? `${platform}#${id}` : platform;
 }
 
 export class SessionPool {
@@ -146,8 +159,8 @@ export class SessionPool {
     });
   }
 
-  async get(platform: string): Promise<SessionEntry | null> {
-    return (await this.load()).sessions[platform] ?? null;
+  async get(key: string): Promise<SessionEntry | null> {
+    return (await this.load()).sessions[key] ?? null;
   }
 
   async list(): Promise<SessionEntry[]> {
@@ -159,11 +172,15 @@ export class SessionPool {
    * 开一个新会话：页面被清空、换了会话（cid 变了）、或第一次接手时调用。
    * 一切归零——设定要重发、上下文从头记。
    */
-  async begin(platform: string, info: { cid?: string; url?: string; calls?: number } = {}): Promise<SessionEntry> {
+  async begin(
+    key: string,
+    info: { cid?: string; url?: string; calls?: number; platform?: string; sessionId?: string } = {},
+  ): Promise<SessionEntry> {
     return await this.mutate((data) => {
-      const entry = emptyEntry(platform, info.cid ?? "", info.url ?? "");
+      const entry = emptyEntry(info.platform ?? key, info.cid ?? "", info.url ?? "");
+      entry.session_id = info.sessionId ?? "";
       if (info.calls) entry.calls = info.calls;
-      data.sessions[platform] = entry;
+      data.sessions[key] = entry;
       return entry;
     });
   }
@@ -173,10 +190,10 @@ export class SessionPool {
    * 用页面下限当上下文起点，并且**认定设定已经发过**——页面里已经有对话，
    * 再从头自我介绍一遍、再给一次工具说明，就是用户骂的「每轮都重复设定」。
    */
-  async seed(platform: string, tokens: number, opts: { setupSent?: boolean } = {}): Promise<void> {
+  async seed(key: string, tokens: number, opts: { setupSent?: boolean } = {}): Promise<void> {
     if (tokens <= 0) return;
     await this.mutate((data) => {
-      const entry = normalizeEntry(platform, data.sessions[platform]);
+      const entry = normalizeEntry(key, data.sessions[key]);
       if (entry.turns > 0 || entry.context_tokens > 0) return;
       entry.seed_tokens = tokens;
       entry.context_tokens = entry.seed_tokens + entry.sent_tokens + entry.answer_tokens;
@@ -184,7 +201,7 @@ export class SessionPool {
       entry.seeded = true;
       if (opts.setupSent !== false) entry.setup = { identity: true, tools: true };
       entry.last_used = now();
-      data.sessions[platform] = entry;
+      data.sessions[key] = entry;
     });
   }
 
@@ -193,34 +210,64 @@ export class SessionPool {
    * 页面现量只是下限（站点会裁剪气泡），所以默认取两者较大者。
    * `tokens` 传了就按给定值设定（人工校准用）。
    */
-  async rebase(platform: string, tokens: number, opts: { page?: number } = {}): Promise<SessionEntry> {
+  async rebase(key: string, tokens: number, opts: { page?: number } = {}): Promise<SessionEntry> {
     return await this.mutate((data) => {
-      const entry = normalizeEntry(platform, data.sessions[platform]);
+      const entry = normalizeEntry(key, data.sessions[key]);
       // 基线 = 给定的总数 - 已记流水；基线不可能小于已记流水（那些确实发出去了）。
       entry.seed_tokens = Math.max(0, Math.max(0, tokens) - entry.sent_tokens - entry.answer_tokens);
       entry.context_tokens = entry.seed_tokens + entry.sent_tokens + entry.answer_tokens;
       if (opts.page !== undefined) entry.page_tokens = Math.max(0, opts.page);
       entry.seeded = true;
       entry.last_used = now();
-      data.sessions[platform] = entry;
+      data.sessions[key] = entry;
+      return entry;
+    });
+  }
+
+  /**
+   * 接手同一个页面上的另一份会话账。
+   *
+   * 客户端换了 session id（新开一个 pi 会话、或干脆没带），但**页面还是那一页**：
+   * 对话内容、设定、流水都还在。这时候新账本要从旧账本接手，
+   * 而不是当成 0 轮新会话——否则又会在聊到一半时重发自我介绍和工具说明。
+   */
+  async adopt(key: string, donor: SessionEntry): Promise<SessionEntry> {
+    return await this.mutate((data) => {
+      const entry = normalizeEntry(key, data.sessions[key]);
+      entry.platform = donor.platform || entry.platform;
+      entry.cid = donor.cid;
+      entry.url = donor.url || entry.url;
+      entry.title = entry.title || donor.title;
+      entry.setup = { ...donor.setup };
+      entry.turns = donor.turns;
+      entry.seed_tokens = donor.seed_tokens;
+      entry.sent_tokens = donor.sent_tokens;
+      entry.answer_tokens = donor.answer_tokens;
+      entry.context_tokens = donor.context_tokens;
+      entry.seeded = donor.seeded;
+      if (donor.page_tokens !== undefined) entry.page_tokens = donor.page_tokens;
+      if (donor.real_prompt_tokens !== undefined) entry.real_prompt_tokens = donor.real_prompt_tokens;
+      entry.log = [...donor.log];
+      entry.last_used = now();
+      data.sessions[key] = entry;
       return entry;
     });
   }
 
   /** 记「这一页对话里发过哪些设定」。发出去就记，失败也不回滚（页面里已经有了）。 */
-  async markSetup(platform: string, patch: Partial<SessionSetup>): Promise<SessionEntry> {
+  async markSetup(key: string, patch: Partial<SessionSetup>): Promise<SessionEntry> {
     return await this.mutate((data) => {
-      const entry = normalizeEntry(platform, data.sessions[platform]);
+      const entry = normalizeEntry(key, data.sessions[key]);
       entry.setup = { ...entry.setup, ...patch };
       entry.last_used = now();
-      data.sessions[platform] = entry;
+      data.sessions[key] = entry;
       return entry;
     });
   }
 
   /** 记一轮：发进去的文本 + 收回来的回答，都算进上下文。 */
   async recordTurn(
-    platform: string,
+    key: string,
     input: {
       cid: string;
       url: string;
@@ -229,13 +276,17 @@ export class SessionPool {
       title?: string;
       realPrompt?: number;
       realCompletion?: number;
+      platform?: string;
+      sessionId?: string;
     },
   ): Promise<SessionEntry> {
     const sentTokens = estimateTokens(input.sent);
     // 站点给了真实完成量就用真实的
     const answerTokens = input.realCompletion ?? estimateTokens(input.answer);
     return await this.mutate((data) => {
-      const entry = normalizeEntry(platform, data.sessions[platform]);
+      const entry = normalizeEntry(key, data.sessions[key]);
+      if (input.platform) entry.platform = input.platform;
+      if (input.sessionId !== undefined) entry.session_id = input.sessionId;
       entry.cid = input.cid;
       entry.url = input.url || entry.url;
       if (input.title && !entry.title) entry.title = input.title.slice(0, 60);
@@ -261,14 +312,14 @@ export class SessionPool {
         answer_tokens: answerTokens,
       });
       if (entry.log.length > KEEP_TURNS) entry.log = entry.log.slice(-KEEP_TURNS);
-      data.sessions[platform] = entry;
+      data.sessions[key] = entry;
       return entry;
     });
   }
 
-  async clear(platform: string): Promise<void> {
+  async clear(key: string): Promise<void> {
     await this.mutate((data) => {
-      delete data.sessions[platform];
+      delete data.sessions[key];
     });
   }
 }

@@ -733,24 +733,24 @@ suite("browser: 设定状态由会话池记——后续提问不再重发自我�
     await supervisor.start();
     const page = supervisor.pages()[0]!;
     await page.goto(base, { waitUntil: "domcontentloaded" });
-    assert.deepEqual(await supervisor.setupState("mock"), { identity: false, tools: false });
+    assert.deepEqual(await supervisor.setupState("mock"), { identity: false, tools: false, turns: 0 });
 
     // 第一问：身份 + 工具说明两轮
     await supervisor.chat("mock", "用户的话\n\n你是一个乐于助人的软件工程助手。", "identity");
     await supervisor.chat("mock", "好的，给你工具：bash ……", "tools");
-    assert.deepEqual(await supervisor.setupState("mock"), { identity: true, tools: true });
+    assert.deepEqual(await supervisor.setupState("mock"), { identity: true, tools: true, turns: 2 });
 
     // 站点把页面气泡卸载干净（真机就是这样）→ 设定状态不能跟着丢
     await page.evaluate(() => {
       const box = document.getElementById("messages");
       if (box) box.innerHTML = "";
     });
-    assert.deepEqual(await supervisor.setupState("mock"), { identity: true, tools: true }, "DOM 清空不影响设定状态");
+    assert.deepEqual(await supervisor.setupState("mock"), { identity: true, tools: true, turns: 2 }, "DOM 清空不影响设定状态");
 
     // 换进程接手（新的 supervisor 读同一份 state）→ 设定状态还在
     const reopened = new TargetSupervisor({ cdpUrl, platforms: [platform()], stateDir: dir, pollIntervalMs: 60_000 });
     await reopened.start();
-    assert.deepEqual(await reopened.setupState("mock"), { identity: true, tools: true }, "重启后不该重新发设定");
+    assert.deepEqual(await reopened.setupState("mock"), { identity: true, tools: true, turns: 2 }, "重启后不该重新发设定");
     await reopened.stop();
   } finally {
     await supervisor.stop();
@@ -901,5 +901,58 @@ suite("chatpage: 抓到半截回答（围栏不成对）要报错，不许当答
     );
   } finally {
     await page.close();
+  }
+});
+
+suite("browser: 换 session id 时接手同一页的账（不重发设定、流水不断）", async () => {
+  site.replies.length = 0;
+  site.defaultReply = "收到";
+  site.delayMs = 0;
+  const dir = await mkdtemp(join(tmpdir(), "webpilot-sid-"));
+  const supervisor = new TargetSupervisor({ cdpUrl, platforms: [platform()], stateDir: dir, pollIntervalMs: 60_000 });
+  const store = new SessionPool(dir);
+  try {
+    await supervisor.start();
+    const page = supervisor.pages()[0]!;
+    await page.goto(`${base}/chat/c0sid${Date.now()}`, { waitUntil: "domcontentloaded" });
+
+    // 会话 A：0→1 身份、1→2 工具说明
+    await supervisor.chat("mock", "用户的话\n\n这一轮还没有工具", "identity", "sid-A");
+    await supervisor.chat("mock", "好的，给你工具：bash", "tools", "sid-A");
+    const a = (await store.get("mock#sid-A"))!;
+    assert.equal(a.turns, 2);
+    assert.deepEqual(a.setup, { identity: true, tools: true });
+    const contextAfterA = a.context_tokens;
+
+    // 会话 B：新 session id、同一页 → 接手 A 的账，不重发设定
+    await supervisor.chat("mock", "第三句", undefined, "sid-B");
+    const b = (await store.get("mock#sid-B"))!;
+    assert.equal(b.turns, 3, "轮数要接着 A 的往下记");
+    assert.deepEqual(b.setup, { identity: true, tools: true }, "设定状态要接手");
+    assert.ok(b.context_tokens > contextAfterA, "上下文要接着累加");
+    assert.deepEqual(await supervisor.setupState("mock", "sid-B"), { identity: true, tools: true, turns: 3 });
+  } finally {
+    await supervisor.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+suite("browser: 新 session id 还没账时，setupState 要按同一页的旧账报（不许误判 0 轮）", async () => {
+  site.replies.length = 0;
+  site.defaultReply = "收到";
+  site.delayMs = 0;
+  const dir = await mkdtemp(join(tmpdir(), "webpilot-donor-"));
+  const supervisor = new TargetSupervisor({ cdpUrl, platforms: [platform()], stateDir: dir, pollIntervalMs: 60_000 });
+  try {
+    await supervisor.start();
+    const page = supervisor.pages()[0]!;
+    await page.goto(`${base}/chat/c0donor${Date.now()}`, { waitUntil: "domcontentloaded" });
+    await supervisor.chat("mock", "用户的话\n\n这一轮还没有工具", "identity", "sid-X");
+    await supervisor.chat("mock", "好的，给你工具：bash", "tools", "sid-X");
+    // 全新的 id，但同一页：必须按 sid-X 的账报（turns 2、设定都发过）
+    assert.deepEqual(await supervisor.setupState("mock", "sid-unknown"), { identity: true, tools: true, turns: 2 });
+  } finally {
+    await supervisor.stop();
+    await rm(dir, { recursive: true, force: true });
   }
 });

@@ -121,8 +121,8 @@ async function main(): Promise<void> {
     const server = new OpenAiServer({
       backend: {
         models: () => platforms.map((p) => p.key),
-        ask: (model, text, stage) => supervisor.chat(model, text, stage),
-        setupState: (model) => supervisor.setupState(model),
+        ask: (model, text, stage, sessionId) => supervisor.chat(model, text, stage, sessionId),
+        setupState: (model, sessionId) => supervisor.setupState(model, sessionId),
         sessionStatus: () => supervisor.sessionStatus(),
         rebaseSession: (model, mode, tokens) => supervisor.rebaseSession(model, mode, tokens),
       },

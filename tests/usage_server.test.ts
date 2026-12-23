@@ -25,16 +25,28 @@ const editTool = {
   },
 };
 
-async function start(opts: { answer?: string; ledger?: UsageLedger; setup?: { identity: boolean; tools: boolean } } = {}) {
-  const prompts: Array<{ platform: string; text: string }> = [];
+async function start(opts: {
+    answer?: string;
+    ledger?: UsageLedger;
+    setup?: { identity: boolean; tools: boolean; turns?: number };
+  } = {}) {
+  const prompts: Array<{ platform: string; text: string; sessionId?: string | undefined }> = [];
   const server = new OpenAiServer({
     backend: {
       models: () => ["mock"],
-      ask: async (platform, text) => {
-        prompts.push({ platform, text });
+      ask: async (platform, text, _stage, sessionId) => {
+        prompts.push({ platform, text, sessionId });
         return { answer: opts.answer ?? "好的" };
       },
-      ...(opts.setup ? { setupState: async () => opts.setup! } : {}),
+      ...(opts.setup
+        ? {
+          setupState: async () => ({
+            identity: opts.setup!.identity,
+            tools: opts.setup!.tools,
+            turns: opts.setup!.turns ?? (opts.setup!.tools ? 2 : opts.setup!.identity ? 1 : 0),
+          }),
+        }
+        : {}),
     },
     port: 0,
     ...(opts.ledger ? { usage: opts.ledger } : {}),
@@ -43,10 +55,10 @@ async function start(opts: { answer?: string; ledger?: UsageLedger; setup?: { id
   return { base, server, prompts };
 }
 
-async function post(base: string, body: unknown): Promise<Response> {
+async function post(base: string, body: unknown, headers: Record<string, string> = {}): Promise<Response> {
   return await fetch(`${base}/v1/chat/completions`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...headers },
     body: JSON.stringify(body),
   });
 }
@@ -281,7 +293,7 @@ test("usage: 响应里带 prompt_tokens_details.cached_tokens（New API 的「�
         prompts.push(text);
         return { answer: "好的", cachedTokens: 500 };
       },
-      setupState: async () => ({ identity: true, tools: true }),
+      setupState: async () => ({ identity: true, tools: true, turns: 5 }),
     },
     port: 0,
   });
@@ -379,5 +391,53 @@ test("sessions: 流水只保留最近 200 轮，累计值不受影响", async ()
     assert.equal(data.context_tokens, 205 * (estimateTokens("问") + estimateTokens("答")));
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("会话粘性：x-session-id 原样传给后端（pi 的 openrouter 亲和格式）", async () => {
+  const { base, server, prompts } = await start({ setup: { identity: true, tools: true } });
+  try {
+    await post(base, { model: "mock", messages: [{ role: "user", content: "一" }] }, { "x-session-id": "sid-abc" });
+    await post(base, { model: "mock", messages: [{ role: "user", content: "二" }] }, { "x-session-id": "sid-abc" });
+    await post(base, { model: "mock", messages: [{ role: "user", content: "三" }] });
+    assert.deepEqual(prompts.map((item) => item.sessionId), ["sid-abc", "sid-abc", undefined]);
+  } finally {
+    await server.close();
+  }
+});
+
+test("轮数 ≥2 时即便设定标记是未发，也不再重发设定（回归：中途重复发工具说明）", async () => {
+  const { base, server, prompts } = await start({ setup: { identity: false, tools: false, turns: 3 } });
+  try {
+    const res = await post(base, {
+      model: "mock",
+      tools: [bashTool],
+      messages: [{ role: "user", content: "看下当前目录" }],
+    });
+    assert.equal(res.status, 200);
+    assert.equal(prompts.length, 1, "只发用户的话");
+    assert.equal(prompts[0]!.text, "看下当前目录");
+    assert.ok(!prompts[0]!.text.includes("这一轮还没有工具"), "不许再自我介绍");
+    assert.ok(!prompts[0]!.text.includes("好的，给你工具："), "不许再发工具说明");
+  } finally {
+    await server.close();
+  }
+});
+
+test("轮数 0→1 发身份、1→2 发工具说明（只有这两轮发设定）", async () => {
+  const first = await start({ setup: { identity: false, tools: false, turns: 0 } });
+  try {
+    await post(first.base, { model: "mock", tools: [bashTool], messages: [{ role: "user", content: "问题" }] });
+    assert.equal(first.prompts.length, 2, "0→1 身份、1→2 工具说明");
+  } finally {
+    await first.server.close();
+  }
+  const second = await start({ setup: { identity: true, tools: false, turns: 1 } });
+  try {
+    await post(second.base, { model: "mock", tools: [bashTool], messages: [{ role: "user", content: "问题" }] });
+    assert.equal(second.prompts.length, 1);
+    assert.ok(second.prompts[0]!.text.includes("好的，给你工具："), "1→2 只补工具说明");
+  } finally {
+    await second.server.close();
   }
 });

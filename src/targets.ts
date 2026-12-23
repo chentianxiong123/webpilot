@@ -3,7 +3,7 @@ import type { BrowserContext, Page } from "playwright";
 import { CdpSession } from "./browser.ts";
 import { PlaywrightChatPage } from "./chatpage.ts";
 import type { ChatPlatformConfig } from "./config.ts";
-import { SessionPool, type SessionEntry, type SessionSetup } from "./sessions.ts";
+import { SessionPool, sessionKey, type SessionEntry, type SessionSetup } from "./sessions.ts";
 import { log } from "./log.ts";
 
 /** 这一轮发的是哪一种设定：identity=自我介绍、tools=工具说明。 */
@@ -240,11 +240,13 @@ export class TargetSupervisor {
     platformKey: string,
     mode: "max" | "page" | "turns" | "set" = "max",
     tokens?: number,
+    sessionId?: string,
   ): Promise<{ platform: string; before: number; after: number; page: number; turns: number }> {
     const target = [...this.targets.values()].find((item) => item.platform === platformKey);
     if (!target) throw new BrowserError(`平台 ${platformKey} 没有打开的 tab`);
     return await this.locks.run(platformKey, async () => {
-      const entry0 = await this.sessions.get(platformKey);
+      const key = sessionKey(platformKey, sessionId);
+      const entry0 = await this.sessions.get(key);
       const before = entry0?.context_tokens ?? 0;
       const page = await target.chat.conversationTokens();
       // 站点会裁剪气泡（旧消息不渲染），页面量出来的只是**下限**；
@@ -252,7 +254,7 @@ export class TargetSupervisor {
       const after = mode === "set" && tokens !== undefined
         ? tokens
         : mode === "page" ? page : mode === "turns" ? before : Math.max(before, page);
-      const entry = await this.sessions.rebase(platformKey, after, { page });
+      const entry = await this.sessions.rebase(key, after, { page });
       log(`  ${platformKey} 基线对齐[${mode}]：${before} → ${entry.context_tokens} token（页面现量 ${page}）`);
       return { platform: platformKey, before, after: entry.context_tokens, page, turns: entry.turns };
     });
@@ -262,16 +264,28 @@ export class TargetSupervisor {
    * 这一页对话里已经发过哪些设定。**从会话池读，不扫页面**——
    * 站点会把旧气泡卸载，扫页面就会把老会话误判成新会话，然后每两句话重发一次工具说明。
    */
-  async setupState(platformKey: string): Promise<{ identity: boolean; tools: boolean }> {
+  /**
+   * 这一页对话的设定状态 + 已经聊了几轮。
+   * 键是**客户端给的会话 id**（`x-session-id`），粘性靠它；没带才退回按平台粘。
+   */
+  async setupState(platformKey: string, sessionId?: string): Promise<{ identity: boolean; tools: boolean; turns: number }> {
     const target = [...this.targets.values()].find((item) => item.platform === platformKey);
     if (!target) throw new BrowserError(`平台 ${platformKey} 没有打开的 tab`);
-    const entry = await this.sessions.get(platformKey);
-    return entry?.setup ?? { identity: false, tools: false };
+    const key = sessionKey(platformKey, sessionId);
+    const entry = await this.sessions.get(key);
+    if (entry) return { ...entry.setup, turns: entry.turns };
+    // 这个 session id 还没账，但同一个页面上可能已经有别的会话账（换了 id / 客户端没带头）。
+    // 页面还是那一页，设定和轮数都在——按旧账报，别让上层误判成「0 轮新会话」。
+    const donor = (await this.sessions.list())
+      .filter((item) => item.platform === platformKey && item.turns > 0)
+      .sort((a, b) => b.last_used.localeCompare(a.last_used))[0];
+    return donor ? { ...donor.setup, turns: donor.turns } : { identity: false, tools: false, turns: 0 };
   }
 
-  async chat(platformKey: string, text: string, stage?: SetupStage): Promise<ChatResult> {
+  async chat(platformKey: string, text: string, stage?: SetupStage, sessionId?: string): Promise<ChatResult> {
     const target = [...this.targets.values()].find((item) => item.platform === platformKey);
     if (!target) throw new BrowserError(`平台 ${platformKey} 没有打开的 tab`);
+    const key = sessionKey(platformKey, sessionId);
     return await this.locks.run(platformKey, async () => {
       await this.limiter.assertAvailable(platformKey, this.opts.rateLimit);
       target.busy = true;
@@ -285,23 +299,40 @@ export class TargetSupervisor {
         // 都由我们自己记。DOM 只在两处被问一句：会话是不是被清空了、cid 是不是变了。
         const platformKey = target.platform;
         const cidBefore = await target.chat.currentCid().catch(() => "");
-        const previous = await this.sessions.get(platformKey);
+        const previous = await this.sessions.get(key);
         // 会话什么时候开始、什么时候结束，由我们自己决定（老项目 SessionPool 的做法）。
         // **不看 DOM 里还剩几条消息**：站点会虚拟化/卸载气泡，数出来时多时少，
         // 拿它判断「是不是新会话」就会每问两句重发一遍设定。
         const backToHome = Boolean(previous?.cid) && !cidBefore; // 页面回到首页 = 开了新会话
         const switched = Boolean(cidBefore && previous?.cid && cidBefore !== previous.cid);
         if (!previous || backToHome || switched) {
-          await this.sessions.begin(platformKey, { cid: cidBefore, url: target.page.url() });
-          // 页面里已经有历史（换进程接手/用户手动聊过）→ 用下限当起点，并认定设定已发。
-          const existing = await target.chat.conversationTokens().catch(() => 0);
-          if (existing > 0) await this.sessions.seed(platformKey, existing);
+          // 同一个页面上换了个 session id（新开 pi 会话、或客户端没带头）：
+          // 页面还是那一页，对话还在，账本要从旧账本接手，别当成 0 轮新会话。
+          const donor = backToHome || switched
+            ? undefined
+            : (await this.sessions.list())
+              .filter((entry) => entry.platform === platformKey && entry !== previous && entry.turns > 0)
+              .sort((a, b) => b.last_used.localeCompare(a.last_used))[0];
+          await this.sessions.begin(key, {
+            cid: cidBefore,
+            url: target.page.url(),
+            platform: platformKey,
+            sessionId: sessionId ?? "",
+          });
+          if (donor) {
+            await this.sessions.adopt(key, donor);
+            log(`  会话 ${sessionId || "(未带)"} 接手页面上的旧账：轮=${donor.turns} 上下文=${donor.context_tokens} token`);
+          } else {
+            // 页面里已经有历史（换进程接手/用户手动聊过）→ 用下限当起点，并认定设定已发。
+            const existing = await target.chat.conversationTokens().catch(() => 0);
+            if (existing > 0) await this.sessions.seed(key, existing);
+          }
         }
-        const cachedTokens = (await this.sessions.get(platformKey))?.context_tokens ?? 0;
+        const cachedTokens = (await this.sessions.get(key))?.context_tokens ?? 0;
         await target.chat.send(text);
         log(`  ${target.platform} 已发送 ${Date.now() - t0}ms（缓存前缀 ${cachedTokens} token）`);
         // 发出去了就把设定标记记上（页面里已经有了，后面别再重复发）。
-        if (stage) await this.sessions.markSetup(platformKey, { [stage]: true });
+        if (stage) await this.sessions.markSetup(key, { [stage]: true });
         const answer = await target.chat.waitAnswer(text);
         // 网站自己的账最准：它把整段对话发出去，那笔 token 只有它知道。
         const usageApi = this.usageApis.get(platformKey);
@@ -314,7 +345,9 @@ export class TargetSupervisor {
         const cid = await target.chat.currentCid().catch(() => "");
         const url = target.page.url();
         target.cid = cid;
-        const entry = await this.sessions.recordTurn(platformKey, {
+        const entry = await this.sessions.recordTurn(key, {
+          platform: platformKey,
+          sessionId: sessionId ?? "",
           cid: cid || cidBefore,
           url,
           sent: text,

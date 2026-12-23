@@ -76,6 +76,8 @@
 
 - 平台 FIFO 整轮锁
 - 失败冷却 `platform_cooldown_s`
+- 会话粘性：键 = `平台#x-session-id`，没带按平台粘；换 id 时新账从旧账接手（`adopt`）
+- 设定只在 `turns` 0→1、1→2 两轮发，之后永不重发
 - 半截回答保险：markdown 围栏不成对 → `ANSWER_TRUNCATED`（不当答案返回）
 - 每日轮次上限 `max_rounds_per_day`
 - 限速状态落盘 `state/limits.json`，内部互斥避免并发覆盖
