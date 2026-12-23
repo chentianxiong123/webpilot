@@ -136,3 +136,30 @@ test("compaction: 从 pi 下一轮请求里取出 <summary> 当开场", () => {
     "新的",
   );
 });
+
+test("compaction: 真实 pi 样本（/tmp/pi-cpt-test/summary-body.json）的形状被认成 prefix", () => {
+  // 实测样本形状：system 定盘 + user parts 数组（整段历史序列化成一条 text part）。
+  // 这条 user 文案里带 "earlier context" → 判成 prefix（turn-prefix 短指令，不跟全量摘要重复）。
+  const messages = [
+    {
+      role: "system",
+      content: "You are a context summarization assistant. Your task is to read a conversation between a user and an AI assistant, then produce a structured summary following the exact format specified.",
+    },
+    {
+      role: "user",
+      content: [
+        {
+          type: "text",
+          text: "# Conversation\n[User]: 第3轮。…\n\n# Instructions\nThe messages above are earlier context from an ongoing conversation. Later messages are stored separately and do not need to be reconstructed.\n\nCreate a concise checkpoint…",
+        },
+      ],
+    },
+  ];
+  assert.equal(compactionKind(messages), "prefix", "真实样本是 turn-prefix，不是全量摘要");
+  // 这段历史就是发给指纹匹配用的 blob：system 不参与、user 的 parts 文本要进得去。
+  assert.equal(
+    compactionBlob(messages),
+    "# Conversation\n[User]: 第3轮。…\n\n# Instructions\nThe messages above are earlier context from an ongoing conversation. Later messages are stored separately and do not need to be reconstructed.\n\nCreate a concise checkpoint…",
+    "blob 只取非 system 消息的文本",
+  );
+});
