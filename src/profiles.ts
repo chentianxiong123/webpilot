@@ -1,8 +1,42 @@
-/** Chrome profile 管理：列出/创建/检查 + 生成启动参数，绝不删除用户数据。 */
+/**
+ * Chrome profile 管理：列出/创建/检查 + 生成启动参数，绝不删除用户数据。
+ *
+ * 膨胀控制照搬老项目 `docs/profile-bloat.md` 的最终方案：**缓存物理隔离**，不删缓存。
+ * - `--disk-cache-dir` 把 HTTP Cache 和 Code Cache 一起挪出登录态 profile（Chromium 内部两者共用 backend）
+ * - 目录优先用 tmpfs（`/dev/shm`，写内存不写盘、重启自清），没有就退回 `<root>/cache`
+ * - `--disk-cache-size` 给独立缓存目录加上限，防它自己无限长
+ *
+ * 用户已否决"删缓存"方案（删了浏览器一跑又写回来 = 刷盘，还有 profile 损坏风险），
+ * 所以这里**没有任何清理逻辑**，`remove()` 也明确拒绝。
+ */
 import { spawn, type ChildProcess } from "node:child_process";
+import { statfsSync } from "node:fs";
 import { mkdir, readdir, stat } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { BrowserError } from "./errors.ts";
+
+/** 独立缓存目录上限（KB，Chrome 参数单位就是 KB）。64MB 足够，防独立目录无限长。 */
+export const DEFAULT_CACHE_SIZE_KB = 65_536;
+/** tmpfs 至少要这么大才用（太小会和别的东西抢内存）。 */
+const TMPFS_MIN_BYTES = 1024 ** 3;
+
+/**
+ * 缓存目录（与登录态 profile 物理隔离）：
+ *   1. 环境变量 `WEBPILOT_CACHE_DIR` 强制覆盖
+ *   2. `/dev/shm/webpilot-cache`（tmpfs：不写盘、重启自清，缓存本来可再生）
+ *   3. 退回 `<profiles 根>/cache`（gitignored，不污染登录态）
+ */
+export function resolveCacheDir(profilesRoot: string, env: NodeJS.ProcessEnv = process.env): string {
+  const forced = (env.WEBPILOT_CACHE_DIR ?? "").trim();
+  if (forced) return resolve(forced);
+  try {
+    const info = statfsSync("/dev/shm");
+    if (info.bsize * info.blocks >= TMPFS_MIN_BYTES) return "/dev/shm/webpilot-cache";
+  } catch {
+    // 没有 /dev/shm（macOS 等）：退回磁盘
+  }
+  return join(resolve(profilesRoot), "cache");
+}
 
 export interface ProfileInfo {
   name: string;
@@ -59,9 +93,14 @@ export class ProfileManager {
     throw new BrowserError("拒绝删除 profile：用户登录态/浏览器数据不可自动清理");
   }
 
+  /** 这个 profiles 根目录对应的独立缓存目录。 */
+  cacheDir(): string {
+    return resolveCacheDir(this.root);
+  }
+
   /** 只生成启动参数；不会自动清理/重建 profile。 */
   launchArgs(name: string, port: number, options: ChromeLaunchOptions = {}): string[] {
-    return buildChromeLaunchArgs(this.pathFor(name), port, options);
+    return buildChromeLaunchArgs(this.pathFor(name), port, { ...options, profileRoot: this.root });
   }
 
   /** 启动用户自有 Chrome（独立 user-data-dir + CDP 端口），不操作现有 tab。 */
@@ -69,7 +108,7 @@ export class ProfileManager {
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new BrowserError(`非法 CDP 端口: ${port}`);
     const profile = await this.inspect(name);
     const binary = options.binary ?? process.env.CHROME_PATH ?? "/usr/bin/google-chrome";
-    const args = buildChromeLaunchArgs(profile.path, port, options);
+    const args = buildChromeLaunchArgs(profile.path, port, { ...options, profileRoot: this.root });
     const child = spawn(binary, args, { stdio: "ignore", detached: true });
     child.unref();
     return { child, pid: child.pid ?? 0, cdp_url: `http://127.0.0.1:${port}`, profile };
@@ -80,6 +119,10 @@ export interface ChromeLaunchOptions {
   binary?: string;
   headless?: boolean;
   extraArgs?: string[];
+  /** 独立缓存目录；不传就按 `resolveCacheDir` 自动选。 */
+  cacheDir?: string;
+  /** profiles 根目录（缓存回退目录要它）；不传取 profile 路径的上一级。 */
+  profileRoot?: string;
 }
 
 export interface ChromeLaunchResult {
@@ -91,11 +134,15 @@ export interface ChromeLaunchResult {
 
 export function buildChromeLaunchArgs(profilePath: string, port: number, options: ChromeLaunchOptions = {}): string[] {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new BrowserError(`非法 CDP 端口: ${port}`);
+  const cacheDir = options.cacheDir ?? resolveCacheDir(options.profileRoot ?? dirname(profilePath));
   const args = [
     `--remote-debugging-port=${port}`,
     `--user-data-dir=${profilePath}`,
     "--no-first-run",
     "--no-default-browser-check",
+    // 缓存物理隔离：没有这两行，profile 会被 Cache/Code Cache 吃到几百兆
+    `--disk-cache-dir=${cacheDir}`,
+    `--disk-cache-size=${DEFAULT_CACHE_SIZE_KB}`,
   ];
   if (options.headless) args.push("--headless=new");
   args.push(...(options.extraArgs ?? []));

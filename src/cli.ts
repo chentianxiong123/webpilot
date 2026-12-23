@@ -63,7 +63,7 @@ async function main(): Promise<void> {
       const headless = pargs.includes("--headless");
       const launched = await manager.launch(name, port, { headless });
       await waitForCdp(launched.cdp_url);
-      console.log(JSON.stringify({ cdp_url: launched.cdp_url, pid: launched.pid, profile: launched.profile }, null, 2));
+      console.log(JSON.stringify({ cdp_url: launched.cdp_url, pid: launched.pid, profile: launched.profile, cache_dir: manager.cacheDir() }, null, 2));
     } else throw new Error(`未知 profiles 子命令: ${sub}`);
     return;
   }
