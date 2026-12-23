@@ -310,6 +310,50 @@ suite("browser: 网页 URL 跳转后 reconcile 不重建运行时、不丢 busy"
   }
 });
 
+suite("browser: tab 关闭后 reconcile 记缺 tab，重新打开后恢复并带回续接状态", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "webpilot-sup-close-"));
+  const slotUrl = `${base}/?slot=reconcile`;
+  const extra = await cdp!.getContext().newPage();
+  await extra.goto(slotUrl, { waitUntil: "domcontentloaded" });
+  await new SessionStateStore(dir, "mock").save({ cid: "abc12345", url: `${base}/chat/abc12345`, calls: 7 });
+  const supervisor = new TargetSupervisor({
+    cdpUrl,
+    platforms: [platform({ page_url_contains: "?slot=reconcile" })],
+    stateDir: dir,
+    pollIntervalMs: 60_000,
+  });
+  try {
+    await supervisor.start();
+    assert.equal(supervisor.status().length, 1);
+    assert.equal(supervisor.status()[0]!.cid, "abc12345");
+    assert.equal(supervisor.status()[0]!.calls, 7);
+
+    await extra.close();
+    for (let i = 0; i < 40; i += 1) {
+      await supervisor.reconcile();
+      if (supervisor.status().length === 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(supervisor.status().length, 0);
+    assert.deepEqual(supervisor.missingTargets(), ["mock"]);
+    await assert.rejects(() => supervisor.chat("mock", "x"), BrowserError);
+
+    const reopened = await cdp!.getContext().newPage();
+    await reopened.goto(slotUrl, { waitUntil: "domcontentloaded" });
+    try {
+      await supervisor.reconcile();
+      assert.equal(supervisor.status().length, 1);
+      assert.equal(supervisor.status()[0]!.cid, "abc12345");
+      assert.deepEqual(supervisor.missingTargets(), []);
+    } finally {
+      await reopened.close();
+    }
+  } finally {
+    await supervisor.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 suite("browser: selector 候选/输入兜底/登录态/拖拽上传/完成文本", async () => {
   site.loggedIn = true;
   await page.goto(`${base}/`, { waitUntil: "domcontentloaded" });

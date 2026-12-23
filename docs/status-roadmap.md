@@ -111,12 +111,12 @@
 - `tests/tool_format_more.test.ts`：工具块边界/参数组合
 - `tests/openai_more.test.ts`：OpenAI 响应/SSE chunk 构造
 - `tests/server_mock.test.ts`：OpenAI HTTP、tool_calls 返回、tool 结果合并、鉴权、错误码
-- `tests/browser_mock.test.ts`：真实 Chrome headless + 本地 mock 聊天站，验证 CDP、tab 复用、发送判稳、URL/标题续接、验证码、多工具块原文、selector 候选、登录态、拖拽上传、done_text/answer_max_len、Supervisor 串行/恢复/reconcile
+- `tests/browser_mock.test.ts`：真实 Chrome headless + 本地 mock 聊天站，验证 CDP、tab 复用、发送判稳、URL/标题续接、验证码、多工具块原文、selector 候选、登录态、拖拽上传、done_text/answer_max_len、Supervisor 串行/恢复/reconcile/tab 关闭重开
 - `tests/infra_mock.test.ts`：锁、限速、profile
 - `tests/config_profiles_more.test.ts`：多平台配置、profile 启动参数
 - `tests/e2e_mock.test.ts`：真实 Chrome headless + mock 网页 + 真实 HTTP/SSE 网关 + 模拟 pi 外部执行工具/回灌
 
-最近一次全量结果：**437 passed，0 failed，typecheck 0 错**。
+最近一次全量结果：**438 passed，0 failed，typecheck 0 错**。
 
 ## 3. 关键决策记录
 
