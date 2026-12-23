@@ -22,9 +22,10 @@ import { findForeignToolCall } from "./protocol_guard.ts";
 import {
   COMPACTION_PROMPT,
   MIN_FINGERPRINT_HITS,
+  compactionBlob,
   compactionKind,
   pickSession,
-  requestFingerprints,
+  probesOf,
 } from "./compaction_guard.ts";
 import { PROTOCOL_CORRECTION } from "./tool_prompt.ts";
 
@@ -42,7 +43,7 @@ export interface ChatBackend {
     text: string,
     stage?: SetupStage,
     sessionId?: string,
-    opts?: { fingerprints?: string[]; compaction?: boolean },
+    opts?: { probes?: string[]; compaction?: boolean },
   ): Promise<{
     answer: string;
     cid?: string;
@@ -54,7 +55,7 @@ export interface ChatBackend {
    * 给了就按它决定这轮要不要重发；不给（测试里的假后端）就当都没发过。
    */
   setupState?(platform: string, sessionId?: string): Promise<{ identity: boolean; tools: boolean; turns: number }>;
-  rankSessions?(hashes: string[]): Promise<Array<{ sessionId: string; hits: number }>>;
+  rankSessions?(blob: string): Promise<Array<{ sessionId: string; hits: number }>>;
   /** 会话池快照（对账用）。 */
   sessionStatus?(): Promise<unknown[]>;
   /** 基线对齐：拿页面现在的真实内容重算上下文起点。 */
@@ -209,7 +210,7 @@ export class OpenAiServer {
       // 会话粘性只认 x-session-id（照 agentline：pi 的 openrouter 亲和格式发这个头）。
       // 没带就退回按平台粘，并在日志里说清楚——不假装自己有会话。
       const compaction = compactionKind(messages);
-      const fingerprints = requestFingerprints(messages);
+      const probes = probesOf(messages);
       let sessionId = headerSessionId(req);
       // pi 压缩完成后，下一轮请求里会带这条标记：看到了就说明上一轮压缩真的生效了。
       const compactedBefore = messages.some(
@@ -218,7 +219,7 @@ export class OpenAiServer {
       if (compactedBefore) log(`  上下文已压缩（pi 的摘要标记在消息里）`);
       if (compaction && !sessionId) {
         // pi 压缩时不挂 x-session-id（cacheRetention: "none"），只能靠指纹找回是哪个会话。
-        const ranked = (await this.opts.backend.rankSessions?.(fingerprints)) ?? [];
+        const ranked = (await this.opts.backend.rankSessions?.(compactionBlob(messages))) ?? [];
         const pick = pickSession(ranked);
         if (pick.kind === "none") {
           throw new WebPilotError(
@@ -256,7 +257,7 @@ export class OpenAiServer {
         + ` 会话=${sessionId ? sessionId.slice(0, 12) : "未带(按平台粘)"} 轮=${setup.turns}`
         + ` 设定[身份=${setup.identity ? "已发" : "未发"} 工具=${setup.tools ? "已发" : "未发"}]`,
       );
-      const askOpts = { fingerprints };
+      const askOpts = { probes };
       if (compaction) {
         log(`  压缩（${compaction}）：发给网页写摘要，不发设定、不计轮数`);
         sent.push(COMPACTION_PROMPT);

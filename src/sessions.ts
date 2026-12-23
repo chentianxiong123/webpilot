@@ -28,7 +28,7 @@ import { FileMutex, atomicWriteFile } from "./file_lock.ts";
 import { estimateTokens } from "./usage.ts";
 
 /** 流水保留最近多少轮（只影响文件大小，不影响累计值）。 */
-const FINGERPRINT_CAP = 200;
+const PROBE_CAP = 200;
 const KEEP_TURNS = 200;
 
 export interface SessionSetup {
@@ -70,10 +70,10 @@ export interface SessionEntry {
   /** true = 起点那部分是从页面补的（账本为空但页面已有历史），不是我们记的。 */
   seeded: boolean;
   /**
-   * 这个会话发过的消息指纹（md5）。压缩请求不带 session id，只能靠它认出来是哪个会话。
-   * 只存 hash，不存原文；只留最近 FINGERPRINT_CAP 条。
+   * 这个会话发过的消息指纹（每条开头 40 字原文）。
+   * 压缩请求不带 session id，而且整段历史被序列化成一条大消息，只能按子串找回会话。
    */
-  fingerprints: string[];
+  probes: string[];
   log: SessionTurn[];
 }
 
@@ -102,7 +102,7 @@ function emptyEntry(platform: string, cid = "", url = ""): SessionEntry {
     sent_tokens: 0,
     answer_tokens: 0,
     seeded: false,
-    fingerprints: [],
+    probes: [],
     log: [],
   };
 }
@@ -116,7 +116,7 @@ function normalizeEntry(platform: string, raw: Partial<SessionEntry> | undefined
     // 键是 session id 之后，条目里的 platform 要保留原值（老账本没有就退回键）
     platform: raw.platform ?? platform,
     setup: { ...base.setup, ...(raw.setup ?? {}) },
-    fingerprints: raw.fingerprints ?? [],
+    probes: raw.probes ?? [],
     log: raw.log ?? [],
   };
   // 老账本没有 seed_tokens：用「上下文 - 已记流水」倒推，保证不变量成立。
@@ -271,24 +271,26 @@ export class SessionPool {
   }
 
   /** 把这个会话发过的消息指纹记下来（压缩请求靠它找回会话）。 */
-  async addFingerprints(key: string, hashes: string[]): Promise<void> {
-    if (hashes.length === 0) return;
+  async addProbes(key: string, probes: string[]): Promise<void> {
+    if (probes.length === 0) return;
     await this.mutate((data) => {
       const entry = normalizeEntry(key, data.sessions[key]);
-      const merged = new Set(entry.fingerprints);
-      for (const hash of hashes) merged.add(hash);
-      entry.fingerprints = [...merged].slice(-FINGERPRINT_CAP);
+      const merged = new Set(entry.probes);
+      for (const probe of probes) merged.add(probe);
+      entry.probes = [...merged].slice(-PROBE_CAP);
       data.sessions[key] = entry;
     });
   }
 
-  /** 每个会话命中几条（按命中数从多到少）。判定规则不在这里，见 compaction_guard.pickSession。 */
-  async rankByFingerprint(hashes: string[]): Promise<Array<{ sessionId: string; hits: number }>> {
-    const wanted = new Set(hashes);
+  /**
+   * 每个会话在压缩请求那段文本里命中几条指纹（按命中数从多到少）。
+   * 判定规则不在这里，见 compaction_guard.pickSession。
+   */
+  async rankByProbes(blob: string): Promise<Array<{ sessionId: string; hits: number }>> {
     const data = await this.load();
     const ranked = Object.values(data.sessions).map((entry) => ({
       sessionId: entry.session_id,
-      hits: entry.fingerprints.filter((hash) => wanted.has(hash)).length,
+      hits: entry.probes.filter((probe) => blob.includes(probe)).length,
     }));
     return ranked.filter((item) => item.hits > 0).sort((a, b) => b.hits - a.hits);
   }

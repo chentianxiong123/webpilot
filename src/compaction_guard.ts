@@ -19,7 +19,7 @@ const HISTORY_HINT = /conversation to summarize/;
 const UPDATE_HINT = /earlier context from an ongoing conversation/;
 
 /** content 可能是字符串，也可能是 parts 数组（pi 的图片/文本混排）。 */
-function textOf(content: unknown): string {
+export function textOf(content: unknown): string {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {
     return content
@@ -47,26 +47,40 @@ export function compactionKind(messages: ReadonlyArray<{ role: string; content?:
   return null;
 }
 
-/** pi 摘要序列化时把 tool 结果截断到 2000 字，所以只拿前缀算，整条对不上。 */
-const TOOL_HASH_CHARS = 512;
-
-export function messageHash(role: string, content: unknown): string {
-  const raw = textOf(content);
-  const text = role === "tool" ? raw.slice(0, TOOL_HASH_CHARS) : raw;
-  return createHash("md5").update(`${role}\u0000${text}`).digest("hex");
-}
+/**
+ * 压缩请求长什么样（实测）：
+ *
+ *   messages[0] = system "You are a context summarization assistant. ..."
+ *   messages[1] = user   [{"type":"text","text":"# Conversation\n[User]: 第3轮。…\n…"}]
+ *
+ * 也就是**整段历史被序列化成一条巨大的 user 消息**，一条一条的原文被 `[User]: ` 这类
+ * 前缀包在同一个字符串里。所以按「整条消息算 hash」永远对不上——只能按**子串**找。
+ */
+const PROBE_CHARS = 40;
+const MIN_PROBE_CHARS = 12;
 
 /**
- * 这一轮请求的指纹：用来在压缩请求没有 session id 时，认出它属于哪个会话。
- * **跳过 system**：那是 pi 的固定提示词，每个会话都一样，算进去会命中所有人。
+ * 从客户端发来的消息里取指纹：每条取开头一小段原文。
+ * 太短的不取（"收到""继续"这种，哪个会话里都可能有，取了就是误绑）。
+ * 只取 user / assistant / tool，不取 system（那是 pi 的固定提示词，每个会话一样）。
  */
-export function requestFingerprints(messages: ReadonlyArray<{ role: string; content?: unknown }>): string[] {
+export function probesOf(messages: ReadonlyArray<{ role: string; content?: unknown }>): string[] {
   const out = new Set<string>();
   for (const message of messages) {
     if (message.role === "system") continue;
-    out.add(messageHash(message.role, message.content));
+    const text = textOf(message.content).trim();
+    if (text.length < MIN_PROBE_CHARS) continue;
+    out.add(text.slice(0, PROBE_CHARS));
   }
   return [...out];
+}
+
+/** 压缩请求里那段被序列化的历史（整条 blob）。 */
+export function compactionBlob(messages: ReadonlyArray<{ role: string; content?: unknown }>): string {
+  return messages
+    .filter((message) => message.role !== "system")
+    .map((message) => textOf(message.content))
+    .join("\n");
 }
 
 /** 绑定判定的下限：至少两条对得上才认，一条短消息（"收到"）在多个会话里都可能出现。 */

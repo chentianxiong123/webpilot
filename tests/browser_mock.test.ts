@@ -871,15 +871,15 @@ suite("browser: 压缩轮不算对话轮数、不重置账本", async () => {
     await supervisor.start();
     const page = supervisor.pages()[0]!;
     await page.goto(`${base}/chat/c0compact${Date.now()}`, { waitUntil: "domcontentloaded" });
-    await supervisor.chat("mock", "第一句话", undefined, "sid-C", { fingerprints: ["h1"] });
-    await supervisor.chat("mock", "第二句话", undefined, "sid-C", { fingerprints: ["h2"] });
+    await supervisor.chat("mock", "第一句话", undefined, "sid-C", { probes: ["p1"] });
+    await supervisor.chat("mock", "第二句话", undefined, "sid-C", { probes: ["p2"] });
     const before = (await store.get("mock#sid-C"))!;
     assert.equal(before.turns, 2);
-    assert.deepEqual(before.fingerprints, ["h1", "h2"]);
+    assert.deepEqual(before.probes, ["p1", "p2"]);
 
     // 压缩轮：发一句摘要指令，轮数不动、设定不动、账本不动
     const answer = await supervisor.chat("mock", "把上面这段对话压成一段摘要。", undefined, "sid-C", {
-      fingerprints: ["h3"],
+      probes: ["p3"],
       compaction: true,
     });
     assert.equal(answer.answer, "收到");
@@ -887,7 +887,7 @@ suite("browser: 压缩轮不算对话轮数、不重置账本", async () => {
     assert.equal(after.turns, 2, "压缩轮不许算进对话轮数");
     assert.deepEqual(after.setup, before.setup, "压缩轮不许改设定状态");
     assert.equal(after.cid, before.cid, "压缩轮不许动 cid");
-    assert.deepEqual(after.fingerprints, ["h1", "h2", "h3"], "压缩轮的消息也要记指纹");
+    assert.deepEqual(after.probes, ["p1", "p2", "p3"], "压缩轮的消息也要记指纹");
     assert.ok(after.sent_tokens > before.sent_tokens, "压缩轮烧的 token 照记");
   } finally {
     await supervisor.stop();

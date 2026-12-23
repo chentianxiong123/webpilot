@@ -7,8 +7,9 @@
 pi 压缩时发 1～2 个请求（历史摘要 / turn-prefix），**都不带 `x-session-id`**
 （pi 那边 `cacheRetention: "none"`，亲和头不挂）。靠内容指纹绑定到会话：
 
-- 每轮正常请求把消息 md5 记进会话账（system 跳过，tool 只取前 512 字）
-- 压缩请求进来时按命中数绑定：唯一最高且 ≥ 2 条；并列或零命中报 `COMPACTION_UNBOUND`
+- 压缩 payload 是**一整段序列化历史**（`# Conversation\n[User]: …`），所以按整条 hash 对不上，
+  只能按子串找：每轮把消息开头 40 字记进会话账（system 跳过，太短不取）
+- 压缩请求进来时数命中：唯一最高且 ≥ 2 条才绑；并列或零命中报 `COMPACTION_UNBOUND`
 - 绑定后把摘要指令发进网页，回答原样回 pi；不发设定、不计轮数
 
 不照抄 agentline 的「回空摘要」：它上游是 API agent，我们上游是网页。

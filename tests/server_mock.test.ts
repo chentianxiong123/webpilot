@@ -17,7 +17,7 @@ async function start(
   } = {},
 ) {
   const prompts: Array<{ platform: string; text: string }> = [];
-  const calls: Array<{ text: string; opts?: { fingerprints?: string[]; compaction?: boolean } }> = [];
+  const calls: Array<{ text: string; opts?: { probes?: string[]; compaction?: boolean } }> = [];
   const queue = [...(opts.answers ?? [])];
   const server = new OpenAiServer({
     backend: {
@@ -437,7 +437,7 @@ test("server: 压缩请求没带 x-session-id → 按指纹找回会话，发给
     assert.equal(prompts.length, 1, "压缩只发一次，不重发、不补设定");
     assert.match(prompts[0]!.text, /把上面这段对话压成一段摘要/);
     assert.equal(calls[0]!.opts?.compaction, true, "标成压缩轮：不计轮数");
-    assert.ok((calls[0]!.opts?.fingerprints ?? []).length > 0, "指纹要带给后端记账");
+    assert.ok((calls[0]!.opts?.probes ?? []).length > 0, "指纹要带给后端记账");
   } finally {
     await server.close();
   }
@@ -482,9 +482,9 @@ test("server: 普通请求把指纹带给后端（下次压缩靠它找回会话
     await fetch(`${base}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model: "mock", messages: [{ role: "user", content: "你好" }] }),
+      body: JSON.stringify({ model: "mock", messages: [{ role: "user", content: "把 src/targets.ts 里的会话判定改成只看会话池。" }] }),
     });
-    assert.ok((calls[0]!.opts?.fingerprints ?? []).length > 0);
+    assert.ok((calls[0]!.opts?.probes ?? []).length > 0, "正常请求也要带指纹");
     assert.equal(calls[0]!.opts?.compaction, undefined);
   } finally {
     await server.close();

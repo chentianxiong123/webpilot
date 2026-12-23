@@ -262,8 +262,8 @@ export class TargetSupervisor {
    * 键是**客户端给的会话 id**（`x-session-id`），粘性靠它；没带才退回按平台粘。
    */
   /** 压缩请求没带 session id：按指纹看它属于哪个会话（判定规则在 compaction_guard）。 */
-  async rankSessions(hashes: string[]): Promise<Array<{ sessionId: string; hits: number }>> {
-    return await this.sessions.rankByFingerprint(hashes);
+  async rankSessions(blob: string): Promise<Array<{ sessionId: string; hits: number }>> {
+    return await this.sessions.rankByProbes(blob);
   }
 
   async setupState(platformKey: string, sessionId?: string): Promise<{ identity: boolean; tools: boolean; turns: number }> {
@@ -293,7 +293,7 @@ export class TargetSupervisor {
     text: string,
     stage?: SetupStage,
     sessionId?: string,
-    opts: { fingerprints?: string[]; compaction?: boolean } = {},
+    opts: { probes?: string[]; compaction?: boolean } = {},
   ): Promise<ChatResult> {
     const target = [...this.targets.values()].find((item) => item.platform === platformKey);
     if (!target) throw new BrowserError(`平台 ${platformKey} 没有打开的 tab`);
@@ -362,9 +362,7 @@ export class TargetSupervisor {
           ...(stage === "identity" ? { title: text.split("\n")[0] ?? "" } : {}),
         });
         target.calls = entry.calls;
-        if (opts.fingerprints && opts.fingerprints.length > 0) {
-          await this.sessions.addFingerprints(key, opts.fingerprints);
-        }
+        if (opts.probes && opts.probes.length > 0) await this.sessions.addProbes(key, opts.probes);
         await this.limiter.recordSuccess(platformKey);
         return { answer, cid, url, cachedTokens };
       } catch (error) {

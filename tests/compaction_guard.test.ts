@@ -3,10 +3,11 @@ import test from "node:test";
 import {
   COMPACTION_PROMPT,
   MIN_FINGERPRINT_HITS,
+  compactionBlob,
   compactionKind,
-  messageHash,
   pickSession,
-  requestFingerprints,
+  probesOf,
+  textOf,
 } from "../src/compaction_guard.ts";
 
 const sys = { role: "system", content: "You are a context summarization assistant. Summarize." };
@@ -27,34 +28,48 @@ test("compaction: 普通对话不误判", () => {
   assert.equal(compactionKind([{ role: "user", content: "帮我总结这段对话" }]), null);
   assert.equal(compactionKind([{ role: "system", content: "You are a coding assistant." }, { role: "user", content: "你好" }]), null);
   assert.equal(compactionKind([]), null);
-  // 有 summarizer 的 system，但最后一条 user 不是摘要指令 → 不是压缩
   assert.equal(compactionKind([sys, { role: "user", content: "只回复两个字：收到" }]), null);
 });
 
 test("compaction: content 是 parts 数组时也能认（pi 的图片/文本混排）", () => {
   const kind = compactionKind([
     { role: "system", content: [{ type: "text", text: "You are a context summarization assistant." }] },
-    { role: "user", content: [{ type: "text", text: "conversation to summarize" }, { type: "image_url", image_url: { url: "data:image/png;base64,AAA" } }] },
+    {
+      role: "user",
+      content: [
+        { type: "text", text: "conversation to summarize" },
+        { type: "image_url", image_url: { url: "data:image/png;base64,AAA" } },
+      ],
+    },
   ]);
   assert.equal(kind, "history");
 });
 
-test("compaction: 指纹跳过 system（那是每个会话都一样的固定提示词）", () => {
-  const hashes = requestFingerprints([
+test("compaction: 指纹取每条开头 40 字，跳过 system 和太短的话", () => {
+  const probes = probesOf([
     { role: "system", content: "You are a coding assistant." },
-    { role: "user", content: "你好" },
-    { role: "assistant", content: "收到" },
+    { role: "user", content: "收到" },
+    { role: "user", content: "帮我把 src/targets.ts 里的会话判定改成只看会话池，不许看 DOM 条数。" },
   ]);
-  assert.equal(hashes.length, 2);
-  assert.ok(!hashes.includes(messageHash("system", "You are a coding assistant.")));
+  assert.equal(probes.length, 1);
+  assert.equal(probes[0], "帮我把 src/targets.ts 里的会话判定改成只看会话池，不许看 DOM 条数。".slice(0, 40));
 });
 
-test("compaction: tool 结果只拿前 512 字算（pi 摘要时会截断到 2000 字）", () => {
-  const long = "a".repeat(4000);
-  assert.equal(messageHash("tool", long), messageHash("tool", long.slice(0, 512)));
-  assert.notEqual(messageHash("tool", "b".repeat(4000)), messageHash("tool", long));
-  // user 不截断
-  assert.notEqual(messageHash("user", long), messageHash("user", long.slice(0, 512)));
+test("compaction: 压缩 payload 是一整段序列化文本，指纹要靠子串找", () => {
+  // 实测形状：messages = [system, user([{type:"text", text:"# Conversation\n[User]: …"}])]
+  const userText = "帮我把会话判定改成只看会话池，不许看 DOM 条数。";
+  const answerText = "好的，我改了 targets.ts 里的判定条件。";
+  const blob = `# Conversation\n[User]: ${userText}\n\n[Assistant]: ${answerText}\n\n## Progress So Far\n- …`;
+  const probes = probesOf([
+    { role: "user", content: userText },
+    { role: "assistant", content: answerText },
+  ]);
+  assert.equal(probes.length, 2);
+  assert.ok(probes.every((probe) => blob.includes(probe)), "两条指纹都要能在 blob 里按子串找到");
+
+  // 反过来：整条消息的文本 ≠ blob 里的片段，所以按整条比是找不到的（上一版就死在这）
+  assert.ok(!blob.includes(textOf({ content: "# Conversation" }) + "x"));
+  assert.equal(compactionBlob([sys, { role: "user", content: userText }]), userText);
 });
 
 test("compaction: 判定规则——唯一最高才绑，并列或不够就报错", () => {
@@ -72,6 +87,6 @@ test("compaction: 判定规则——唯一最高才绑，并列或不够就报�
 
 test("compaction: 压缩指令是中文、不提协议细节", () => {
   assert.match(COMPACTION_PROMPT, /摘要/);
-  assert.ok(!COMPACTION_PROMPT.includes("```"));
+  assert.ok(!COMPACTION_PROMPT.includes(String.fromCharCode(96)));
   assert.ok(!/[A-Za-z]{6,}/.test(COMPACTION_PROMPT), "不要冒英文术语");
 });

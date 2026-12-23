@@ -123,7 +123,7 @@ async function main(): Promise<void> {
         models: () => platforms.map((p) => p.key),
         ask: (model, text, stage, sessionId, opts) => supervisor.chat(model, text, stage, sessionId, opts),
         setupState: (model, sessionId) => supervisor.setupState(model, sessionId),
-        rankSessions: (hashes) => supervisor.rankSessions(hashes),
+        rankSessions: (blob) => supervisor.rankSessions(blob),
         sessionStatus: () => supervisor.sessionStatus(),
         rebaseSession: (model, mode, tokens) => supervisor.rebaseSession(model, mode, tokens),
       },
