@@ -464,6 +464,28 @@ test("server: turn-prefix 压缩请求发短指令，不跟历史摘要重复", 
   }
 });
 
+test("server: update 压缩请求走全量交接指令，不算成 turn-prefix", async () => {
+  const { base, server, prompts } = await start({
+    answer: "这是更新后的摘要",
+    ranked: [{ sessionId: "sid-A", hits: 2 }],
+    setupTurns: 3,
+  });
+  try {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: compactionBody(
+        "The messages above are NEW conversation messages to incorporate into the existing summary provided in <previous-summary> tags.",
+      ),
+    });
+    assert.equal(res.status, 200);
+    assert.match(prompts[0]!.text, /阅读全文/, "update 要全量交接指令");
+    assert.ok(!prompts[0]!.text.includes("前一段"), "别把它当 turn-prefix");
+  } finally {
+    await server.close();
+  }
+});
+
 test("server: 压缩请求指纹一条都没命中 → 明确报错，不猜", async () => {
   const { base, server, prompts } = await start({ ranked: [] });
   try {
