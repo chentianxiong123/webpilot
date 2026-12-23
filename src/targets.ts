@@ -317,7 +317,8 @@ export class TargetSupervisor {
         // 拿它判断「是不是新会话」就会每问两句重发一遍设定。
         const backToHome = Boolean(previous?.cid) && !cidBefore; // 页面回到首页 = 开了新会话
         const switched = Boolean(cidBefore && previous?.cid && cidBefore !== previous.cid);
-        if (!previous || backToHome || switched) {
+        // 压缩轮只是问一句摘要：它不许重置账本、不许动会话判定。
+        if (!opts.compaction && (!previous || backToHome || switched)) {
           // 同一个页面上换了个 session id（新开 pi 会话、或客户端没带头）：
           // 页面还是那一页，对话还在，账本要从旧账本接手，别当成 0 轮新会话。
           const donor = backToHome || switched

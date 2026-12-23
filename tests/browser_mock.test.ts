@@ -859,3 +859,38 @@ suite("browser: 账本没了但页面有历史 → 设定不许重发（先看�
     await rm(dirB, { recursive: true, force: true });
   }
 });
+
+suite("browser: 压缩轮不算对话轮数、不重置账本", async () => {
+  site.replies.length = 0;
+  site.defaultReply = "收到";
+  site.delayMs = 0;
+  const dir = await mkdtemp(join(tmpdir(), "webpilot-compact-"));
+  const supervisor = new TargetSupervisor({ cdpUrl, platforms: [platform()], stateDir: dir, pollIntervalMs: 60_000 });
+  const store = new SessionPool(dir);
+  try {
+    await supervisor.start();
+    const page = supervisor.pages()[0]!;
+    await page.goto(`${base}/chat/c0compact${Date.now()}`, { waitUntil: "domcontentloaded" });
+    await supervisor.chat("mock", "第一句话", undefined, "sid-C", { fingerprints: ["h1"] });
+    await supervisor.chat("mock", "第二句话", undefined, "sid-C", { fingerprints: ["h2"] });
+    const before = (await store.get("mock#sid-C"))!;
+    assert.equal(before.turns, 2);
+    assert.deepEqual(before.fingerprints, ["h1", "h2"]);
+
+    // 压缩轮：发一句摘要指令，轮数不动、设定不动、账本不动
+    const answer = await supervisor.chat("mock", "把上面这段对话压成一段摘要。", undefined, "sid-C", {
+      fingerprints: ["h3"],
+      compaction: true,
+    });
+    assert.equal(answer.answer, "收到");
+    const after = (await store.get("mock#sid-C"))!;
+    assert.equal(after.turns, 2, "压缩轮不许算进对话轮数");
+    assert.deepEqual(after.setup, before.setup, "压缩轮不许改设定状态");
+    assert.equal(after.cid, before.cid, "压缩轮不许动 cid");
+    assert.deepEqual(after.fingerprints, ["h1", "h2", "h3"], "压缩轮的消息也要记指纹");
+    assert.ok(after.sent_tokens > before.sent_tokens, "压缩轮烧的 token 照记");
+  } finally {
+    await supervisor.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

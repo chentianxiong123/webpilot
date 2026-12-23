@@ -490,3 +490,28 @@ test("server: 普通请求把指纹带给后端（下次压缩靠它找回会话
     await server.close();
   }
 });
+
+test("server: 压缩回答里的代码块不许被当成工具调用", async () => {
+  const fence = String.fromCharCode(96, 96, 96);
+  const { base, server } = await start({
+    answer: `摘要如下：${fence}bash\necho hi\n${fence}`,
+    ranked: [{ sessionId: "sid-A", hits: 3 }],
+  });
+  try {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "mock",
+        tools,
+        messages: [{ role: "system", content: summarizerSystem }, { role: "user", content: "conversation to summarize" }],
+      }),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json() as any;
+    assert.equal(body.choices[0].message.tool_calls, undefined, "摘要里的代码块不是工具调用");
+    assert.match(body.choices[0].message.content, /摘要如下/);
+  } finally {
+    await server.close();
+  }
+});

@@ -211,6 +211,11 @@ export class OpenAiServer {
       const compaction = compactionKind(messages);
       const fingerprints = requestFingerprints(messages);
       let sessionId = headerSessionId(req);
+      // pi 压缩完成后，下一轮请求里会带这条标记：看到了就说明上一轮压缩真的生效了。
+      const compactedBefore = messages.some(
+        (m) => typeof m.content === "string" && m.content.startsWith("The conversation history before this point was compacted"),
+      );
+      if (compactedBefore) log(`  上下文已压缩（pi 的摘要标记在消息里）`);
       if (compaction && !sessionId) {
         // pi 压缩时不挂 x-session-id（cacheRetention: "none"），只能靠指纹找回是哪个会话。
         const ranked = (await this.opts.backend.rankSessions?.(fingerprints)) ?? [];
@@ -284,12 +289,11 @@ export class OpenAiServer {
         sent.push(pagePrompt);
         result = await this.opts.backend.ask(platform, pagePrompt, undefined, sessionId, askOpts);
       }
-      let parsed = parseToolBlocks(result.answer, tools);
+      let parsed = compaction ? { calls: [], text: result.answer } : parseToolBlocks(result.answer, tools);
       let toolCalls = parsed.calls.map((call) => buildOpenAiToolCall(call));
-      // 模型自己发明了工具调用语法（<tool_call> 之类）：**往网页里纠正一句**，
-      // 而不是把这个脏回答甩给客户端（客户端会看到满屏假工具调用、实际一个都没执行）。
-      let foreign = findForeignToolCall(result.answer);
-      if (foreign && toolCalls.length === 0) {
+      // 压缩轮的回答是一段摘要：不解析工具、不做协议纠正、不重发。
+      let foreign = compaction ? null : findForeignToolCall(result.answer);
+      if (!compaction && foreign && toolCalls.length === 0) {
         log(`⚠ ${platform} 回答里出现 ${foreign}，往网页里纠正一次`);
         sent.push(PROTOCOL_CORRECTION);
         result = await this.opts.backend.ask(platform, PROTOCOL_CORRECTION, undefined, sessionId, askOpts);
@@ -306,7 +310,7 @@ export class OpenAiServer {
         }
       }
       if (foreign) log(`⚠ ${platform} 回答里混了 ${foreign}，但有 ${toolCalls.length} 个合法代码块调用`);
-      if (body.tool_choice === "required" && toolCalls.length === 0) {
+      if (!compaction && body.tool_choice === "required" && toolCalls.length === 0) {
         // 不兜底、不重发：模型没给出工具调用就明确失败，让调用方看见。
         throw new WebPilotError("TOOL_CHOICE_REQUIRED", "tool_choice=required，但网页模型这一轮没有输出工具调用");
       }
