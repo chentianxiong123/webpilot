@@ -1,0 +1,42 @@
+{
+  "key": "deepseek",
+  "name": "DeepSeek",
+  "notes": "2026-12-16 发问级实测：URL /a/chat/s/<uuid>；输入 textarea，Enter 发送；停止按钮（ds-button--outlinedNeutral）生成后残留不消失，不可作生成信号；用 fallback_stable_rounds=3 文本稳定判完成；回答 ds-message 内 ds-assistant-message-main-content；用户问 ds-collapsible-text。",
+  "url": "https://chat.deepseek.com/",
+  "page_url_contains": "chat.deepseek.com",
+  "ready_selector": "textarea",
+  "input_selector": "textarea",
+  "pick_largest_input": true,
+  "message_selector": "[class*=\"ds-message\"]",
+  "assistant_selector": "[class*=\"ds-assistant-message-main-content\"]",
+  "user_selector": "[class*=\"ds-collapsible-text\"]",
+  "conversation_mode": "url",
+  "conversation_id_pattern": "/a/chat/s/([0-9a-f-]+)",
+  "conversation_url_fmt": "{base}/a/chat/s/{id}",
+  "logged_out_selector": "text=登录",
+  "exclude_selectors": [
+    "[class*=\"suggest\" i]",
+    "[class*=\"recommend\" i]"
+  ],
+  "anchor_normalize": true,
+  "answer_max_len": 4000,
+  "fallback_stable_rounds": 3,
+  "upload_accept": [
+    ".pdf",
+    ".txt",
+    ".md",
+    ".csv",
+    ".tsv",
+    ".html",
+    ".json",
+    ".log",
+    ".doc",
+    ".docx",
+    ".ppt",
+    ".pptx",
+    ".xls",
+    ".xlsx",
+    ".epub",
+    ".mobi"
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "key": "wenxin",
+  "name": "文心助手",
+  "notes": "2026-12-16 发问级实测：URL /search/<数字>；输入 #chat-textarea（Enter 发送）；整轮回答容器 div.ai-entry-block（内 cosd-markdown→marklang，流式期间 marklang 数量会变，不能按 marklang 取）；生成信号 cosd-markdown-loading（生成中出现、完成消失）；用户气泡 cs-question-pure-text。模式仅「对话」。",
+  "url": "https://wenxin.baidu.com/",
+  "page_url_contains": "wenxin.baidu.com",
+  "ready_selector": "#chat-textarea",
+  "input_selector": "#chat-textarea",
+  "message_selector": "div[class*=\"ai-entry-block\"]",
+  "assistant_selector": "div[class*=\"ai-entry-block\"]",
+  "user_selector": "[class*=\"cs-question-pure-text\"]",
+  "generating_selector": "[class*=\"cosd-markdown-loading\"]",
+  "conversation_mode": "url",
+  "conversation_id_pattern": "/search/(\\d+)",
+  "conversation_url_fmt": "{base}/search/{id}",
+  "logged_out_selector": "text=登录",
+  "anchor_normalize": true,
+  "answer_max_len": 6000
+}

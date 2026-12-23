@@ -1,0 +1,21 @@
+{
+  "key": "qwen_intl",
+  "name": "通义千问国际版",
+  "notes": "2026-12-16：chat.qwen.ai 国际版（账号 chentianxiong123 Free）。URL 型 /c/<uuid>；发送键 button[aria-label=发送]（生成期消失+停止键 button[aria-label=停止] 出现，完成恢复）；回答卡 div.response-message-content（每轮一卡）；用户气泡 div.chat-user-message-container-wrapper；输入 textarea.message-input-textarea；模型档 div.wms-trigger 点击→div.wms-list__name-text。",
+  "url": "https://chat.qwen.ai/",
+  "page_url_contains": "chat.qwen.ai",
+  "ready_selector": "textarea.message-input-textarea",
+  "input_selector": "textarea.message-input-textarea",
+  "pick_largest_input": true,
+  "send_selector": "button[aria-label=\"发送\"]",
+  "message_selector": "div.chat-messages",
+  "assistant_selector": "div.response-message-content",
+  "user_selector": "div.chat-user-message-container-wrapper",
+  "generating_selector": "button[aria-label=\"停止\"]",
+  "conversation_mode": "url",
+  "conversation_id_pattern": "/c/([0-9a-f-]+)",
+  "conversation_url_fmt": "{base}/c/{id}",
+  "logged_out_selector": "text=登录",
+  "anchor_normalize": true,
+  "answer_max_len": 4000
+}

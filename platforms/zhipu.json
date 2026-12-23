@@ -1,0 +1,24 @@
+{
+  "key": "zhipu",
+  "name": "智谱清言",
+  "notes": "2026-12-16 发问级实测(original.chatglm.cn)：URL /main/alltoolsdetail?lang=zh&cid=<hex>；输入 textarea；发送 Enter；生成信号=生成期 loading 集合（search-loading-container/loadingIcon/list-loading/source-loading/loading-text，全部消失才完成；advance-thinking 容器常驻可见不可当信号，思考结束标记 advance-thinking-done）；回答 markdown-body（每轮多个可见块+隐藏思考块，取最后可见）；用户问 question-txt。",
+  "url": "https://original.chatglm.cn/",
+  "page_url_contains": "original.chatglm.cn",
+  "ready_selector": "textarea",
+  "input_selector": "textarea",
+  "pick_largest_input": true,
+  "message_selector": "[class*=\"conversation-list\"]",
+  "assistant_selector": "[class*=\"markdown-body\"]",
+  "user_selector": "[class*=\"question-txt\"]",
+  "generating_selector": "[class*=\"search-loading-container\"], [class*=\"loadingIcon\"], [class*=\"list-loading\"], [class*=\"source-loading\"], [class*=\"loading-text\"]",
+  "conversation_mode": "url",
+  "conversation_id_pattern": "cid=([0-9a-f]+)",
+  "conversation_url_fmt": "{base}/main/alltoolsdetail?lang=zh&cid={id}",
+  "logged_out_selector": "text=登录",
+  "exclude_selectors": [
+    "[class*=\"suggest\" i]",
+    "[class*=\"recommend\" i]"
+  ],
+  "anchor_normalize": true,
+  "answer_max_len": 4000
+}

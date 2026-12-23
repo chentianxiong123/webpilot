@@ -8,6 +8,7 @@
 - **对外**：OpenAI Chat Completions 兼容（`/v1/models`、`/v1/chat/completions`、SSE）
 - **调度**：平台 FIFO 整轮锁、错误冷却、每日轮次上限、Chrome profile 管理
 - **协议**：对话全中文自然语言，唯一标记是 markdown 代码块（语言标记=工具名，正文=参数 JSON）；转 OpenAI `tool_calls`。详见 [`docs/对话格式.md`](docs/对话格式.md)
+- **平台配置**：`platforms/*.json` 是从老项目 `AIweb2mcp/platforms_data.json` 搬来的 10 家站点（豆包/DeepSeek/Kimi/通义/智谱/元宝/秘塔/商汤/文心/通义国际），选择器是真机踩出来的，字段映射见 [`docs/平台配置.md`](docs/平台配置.md)
 - **压缩与轮换**：pi 的压缩请求不是要拦的东西——它是换网页会话的触发器，摘要就是交接材料。详见 [`docs/压缩与轮换.md`](docs/压缩与轮换.md)
 
 仅自有账号、个人合规自用；仓库不含站点适配绕过风控实现。

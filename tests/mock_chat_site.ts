@@ -25,6 +25,10 @@ export class MockChatSite {
   codeMirror = false;
   /** 模拟真实站点：代码块外壳（只有语言标签）先出现，正文晚一点才渲染。 */
   shellFirstMs = 0;
+  /** 回答气泡里带「思考过程」节点（老项目 mock 的 thinking 区）。 */
+  thinking = false;
+  /** 回答气泡里带「引用 N 篇」节点（老项目 mock 的 sources 区）。 */
+  sources = false;
   /** 模拟 CodeMirror 虚拟化：DOM 只渲染前两行，完整内容只在编辑器文档里。 */
   virtualizeCode = false;
   delayMs = 20;
@@ -69,6 +73,8 @@ export class MockChatSite {
       const SHELL_MS = ${this.shellFirstMs};
       const VIRTUAL_CODE = ${this.virtualizeCode};
       const MAX_ROWS = ${this.maxRows};
+      let THINKING = ${this.thinking ? "true" : "false"};
+      let SOURCES = ${this.sources ? "true" : "false"};
       let cid = (location.pathname.match(/\\/chat\\/([a-f0-9]+)/) || [])[1] || "";
       const messages = document.getElementById("messages");
       const loading = document.getElementById("loading");
@@ -146,7 +152,24 @@ export class MockChatSite {
         const shown = MANGLE && role === "user"
           ? text.split("\\n").filter((line) => !/^[ \t]*[0-9]+[ \t]*$/.test(line)).join("\\n")
           : text;
-        if (CODEMIRROR && role === "assistant" && shown.includes(FENCE)) renderCodeBlocks(div, shown);
+        if (role === "assistant" && (THINKING || SOURCES)) {
+          if (THINKING) {
+            const think = document.createElement("div");
+            think.className = "thinking-block";
+            think.textContent = "思考过程：先想清楚再答。";
+            div.appendChild(think);
+          }
+          const body = document.createElement("div");
+          body.className = "answer-body";
+          body.textContent = shown;
+          div.appendChild(body);
+          if (SOURCES) {
+            const src = document.createElement("div");
+            src.className = "sources-trigger";
+            src.textContent = "引用 3 篇";
+            div.appendChild(src);
+          }
+        } else if (CODEMIRROR && role === "assistant" && shown.includes(FENCE)) renderCodeBlocks(div, shown);
         else div.textContent = shown;
         messages.appendChild(div);
         // 虚拟化：超过上限就把最旧的删掉（条数不变，靠条数判新回答会失灵）
@@ -178,6 +201,9 @@ export class MockChatSite {
         // 渲染开关由服务端实时给出：测试里改了 site.codeMirror / shellFirstMs 要立刻生效
         const flags = await (await fetch(BASE + "/api/flags")).json();
         const codeMirrorNow = flags.codeMirror;
+        // 渲染开关每轮现取：测试里改了 site.thinking 要立刻生效（不用 reload 页面）
+        THINKING = flags.thinking;
+        SOURCES = flags.sources;
         const shellMs = flags.shellFirstMs;
         input.value = "";
         add("user", text);
@@ -215,6 +241,27 @@ export class MockChatSite {
         if (codeMirrorNow && data.answer.includes(FENCE)) {
           bubble.innerHTML = "";
           renderCodeBlocks(bubble, data.answer);
+        }
+        if (THINKING || SOURCES) {
+          // 流式阶段是纯文字（textContent +=），收尾时再换成带思考/引用的结构，
+          // 否则子节点会被流式那步整体覆盖掉。
+          bubble.textContent = "";
+          if (THINKING) {
+            const think = document.createElement("div");
+            think.className = "thinking-block";
+            think.textContent = "思考过程：先想清楚再答。";
+            bubble.appendChild(think);
+          }
+          const body = document.createElement("div");
+          body.className = "answer-body";
+          body.textContent = data.answer;
+          bubble.appendChild(body);
+          if (SOURCES) {
+            const src = document.createElement("div");
+            src.className = "sources-trigger";
+            src.textContent = "引用 3 篇";
+            bubble.appendChild(src);
+          }
         }
         loading.style.display = "none";
         renderSessions(data.sessions, cid);
@@ -265,6 +312,8 @@ export class MockChatSite {
         codeMirror: this.codeMirror,
         shellFirstMs: this.shellFirstMs,
         virtualizeCode: this.virtualizeCode,
+        thinking: this.thinking,
+        sources: this.sources,
       });
       return;
     }

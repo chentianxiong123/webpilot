@@ -1,0 +1,24 @@
+{
+  "key": "yuanbao",
+  "name": "腾讯元宝",
+  "notes": "2026-12-16 发问级实测：URL /chat/<id>；输入 [contenteditable=\"true\"]，Enter 发送；生成信号=发送键停止态（[class*=SendButton_sendStop]）；回答 agent-chat__list__item--ai；用户问 agent-chat__list__item--human。",
+  "url": "https://yuanbao.tencent.com/",
+  "page_url_contains": "yuanbao.tencent.com",
+  "ready_selector": "[contenteditable=\"true\"]",
+  "input_selector": "[contenteditable=\"true\"]",
+  "pick_largest_input": true,
+  "message_selector": "[class*=\"agent-chat__list__item--ai\"]",
+  "assistant_selector": "[class*=\"agent-chat__list__item--ai\"]",
+  "user_selector": "[class*=\"agent-chat__list__item--human\"]",
+  "generating_selector": "[class*=\"SendButton_sendStop\" i]",
+  "conversation_mode": "url",
+  "conversation_id_pattern": "/chat/([^/]+)",
+  "conversation_url_fmt": "{base}/chat/{id}",
+  "logged_out_selector": "[class*=\"nick-info-name\"]:has-text(\"未登录\")",
+  "exclude_selectors": [
+    "[class*=\"suggest\" i]",
+    "[class*=\"recommend\" i]"
+  ],
+  "anchor_normalize": true,
+  "answer_max_len": 4000
+}

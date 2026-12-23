@@ -1,0 +1,31 @@
+{
+  "key": "sensetime",
+  "name": "商汤商量",
+  "notes": "2026-12-10 CDP 实测：输入 textarea、新对话=发起新对话、回答区 MarkdownTextV2_markdownTextV2（CSS Modules 前缀匹配）。generating_selector=[class*=Stop_container]（事件驱动，生成中 visible / 生成完 hidden）。user=PopUser_question-text / assistant=content_msg-container。",
+  "url": "https://chat.sensetime.com/",
+  "page_url_contains": "chat.sensetime.com",
+  "ready_selector": "textarea",
+  "input_selector": "textarea",
+  "message_selector": "[class*=\"content_msg-container\"]",
+  "assistant_selector": "[class*=\"MarkdownTextV2_markdownTextV2\"]",
+  "user_selector": "[class*=\"PopUser_question-text\"]",
+  "generating_selector": "[class*=\"Stop_container\"],[class*=\"Stop_mask\"],[class*=\"stop-container\" i],[class*=\"Stop_right\"]",
+  "conversation_mode": "url",
+  "conversation_id_pattern": "/chat/([^/]+)",
+  "conversation_url_fmt": "{base}/chat/{id}",
+  "logged_out_selector": "text=点击登录",
+  "anchor_normalize": true,
+  "answer_max_len": 4000,
+  "fallback_stable_rounds": 4,
+  "upload_accept": [
+    ".pdf",
+    ".doc",
+    ".docx",
+    ".ppt",
+    ".pptx",
+    ".txt",
+    ".md",
+    ".epub",
+    ".mobi"
+  ]
+}

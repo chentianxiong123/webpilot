@@ -1,0 +1,24 @@
+{
+  "key": "metaso",
+  "name": "秘塔AI搜索",
+  "notes": "upload 禁用（2026-12-15 实测）：文档直传无口（MCP 阶段拦截）；图片会话页无入口、首页隐藏 input 靠相机按钮不稳定——图片上传已禁用。解禁条件：会话页出现稳定图片入口选择器后，先配 upload_box_selector 再放开白名单。",
+  "url": "https://metaso.cn/",
+  "page_url_contains": "metaso.cn",
+  "ready_selector": "textarea",
+  "input_selector": "textarea",
+  "message_selector": "[class*=\"markdown-body\" i]",
+  "user_selector": "[class*=\"search-title_result-title\" i]",
+  "generating_selector": "button[aria-label=\"停止生成\"],button[aria-label*=\"停止\"],button[aria-label=\"Stop generating\"],button[aria-label*=\"Stop\"],[class*=\"stop-generat\" i]",
+  "conversation_mode": "url",
+  "conversation_id_pattern": "(?:conversationId=|/chat/)(\\d+)",
+  "conversation_url_fmt": "{base}/chat/{id}?conversationId={id}",
+  "logged_out_selector": "text=登录/注册",
+  "exclude_selectors": [
+    "[class*=\"course-hover\" i]",
+    "[class*=\"course\" i] .course-info",
+    "style"
+  ],
+  "anchor_normalize": true,
+  "answer_max_len": 6000,
+  "fallback_stable_rounds": 4
+}

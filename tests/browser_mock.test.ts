@@ -134,6 +134,31 @@ suite("browser: 输入、等待流式回答完成", async () => {
   assert.match(await chat.currentCid(), /^c[0-9a-f]{8}$/);
 });
 
+suite("browser: 回答气泡里的思考/引用节点按 exclude_selectors 剔掉", async () => {
+  // 老项目 mock 的两个场景：回答区里混着「思考过程」和「引用 N 篇」。
+  // deepseek/doubao 的真实配置里就是靠 exclude_selectors 把它们剔掉。
+  site.thinking = true;
+  site.sources = true;
+  site.defaultReply = "干净回答";
+  try {
+    const clean = new PlaywrightChatPage(page, platform({ exclude_selectors: [".thinking-block", ".sources-trigger"] }));
+    await clean.waitReady();
+    await clean.send("带思考的问题");
+    assert.equal(await clean.waitAnswer("带思考的问题"), "干净回答", "思考过程和引用都要剔掉");
+
+    // 不配 exclude 就一定会带上：证明这套机制真在干活，不是 mock 里没数据
+    const dirty = new PlaywrightChatPage(page, platform());
+    await dirty.waitReady();
+    await dirty.send("再来一次");
+    const withJunk = await dirty.waitAnswer("再来一次");
+    assert.match(withJunk, /思考过程/, "不剔就会带出来");
+    assert.match(withJunk, /引用 3 篇/, "不剔就会带出来");
+  } finally {
+    site.thinking = false;
+    site.sources = false;
+  }
+});
+
 suite("browser: newConversation 点清空 + 弹窗确认，气泡归零（不 reload）", async () => {
   site.defaultReply = "清空前";
   const chat = new PlaywrightChatPage(page, platform());

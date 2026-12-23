@@ -1,0 +1,25 @@
+{
+  "key": "kimi",
+  "name": "Kimi",
+  "notes": "2026-12-16 新会话实测：URL /chat/<uuid>；输入 Lexical [data-lexical-editor]；生成判定=发送键停止态（send-button-container.stop，生成中可见、完成消失，与商汤Stop同机制）；思考状态 process-flow__status（思考中→思考已完成）；回答段 process-flow__entry-content。模型 快速/进阶。",
+  "url": "https://www.kimi.com/",
+  "page_url_contains": "www.kimi.com",
+  "ready_selector": "[contenteditable=\"true\"]",
+  "input_selector": "[contenteditable=\"true\"][data-lexical-editor=\"true\"]",
+  "pick_largest_input": true,
+  "message_selector": "[class*=\"chat-content-container\"]",
+  "assistant_selector": "[class*=\"process-flow__group\"]",
+  "user_selector": "[class*=\"user-content__text\"]",
+  "generating_selector": "[class*=\"send-button-container stop\"]",
+  "conversation_mode": "url",
+  "conversation_id_pattern": "/chat/([0-9a-f-]+)",
+  "conversation_url_fmt": "{base}/chat/{id}",
+  "logged_out_selector": "text=登录",
+  "exclude_selectors": [
+    "[class*=\"segment-user-action\"]",
+    "[class*=\"toolcall-container\"]",
+    "[class*=\"upgrade-membership\"]"
+  ],
+  "anchor_normalize": true,
+  "answer_max_len": 4000
+}

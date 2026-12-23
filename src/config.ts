@@ -19,6 +19,10 @@ export function selectorCandidates(value?: SelectorValue | null): string[] {
 
 export interface ChatPlatformConfig {
   key: string;
+  /** 站点名（从老项目 platforms_data.json 带来的，只是给人看）。 */
+  name?: string;
+  /** 老项目里的实测备注（选择器怎么来的、踩过什么坑）。 */
+  notes?: string;
   url: string;
   /** 页面匹配（目标发现时按 URL 包含判断） */
   page_url_contains: string;
@@ -80,6 +84,8 @@ export interface ChatPlatformConfig {
   upload_busy_markers?: string[];
   captcha_texts?: string[];
   captcha_css?: string[];
+  /** 站点允许上传的扩展名（老项目 upload.doc_accept）。 */
+  upload_accept?: string[];
   /** 移除回答区里的噪声节点 */
   exclude_selectors?: string[];
 }
