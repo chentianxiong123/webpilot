@@ -1,5 +1,5 @@
 {
-  "key": "newapi-qwen",
+  "key": "newapi/agnes",
   "url": "http://192.168.31.213:3000/playground",
   "page_url_contains": "192.168.31.213:3000/playground",
   "ready_selector": "textarea[name=\"message\"]",
