@@ -10,7 +10,7 @@ import { chromium, type Page } from "playwright";
 import { CdpSession } from "../src/browser.ts";
 import { PlaywrightChatPage } from "../src/chatpage.ts";
 import { DEFAULT_PLATFORM, type ChatPlatformConfig } from "../src/config.ts";
-import { BrowserError, CaptchaError, LoginExpiredError, SessionLostError } from "../src/errors.ts";
+import { BrowserError, CaptchaError, LoginExpiredError, SessionLostError, WebPilotError } from "../src/errors.ts";
 import { SessionPool } from "../src/sessions.ts";
 import { TargetSupervisor } from "../src/targets.ts";
 import { MockChatSite } from "./mock_chat_site.ts";
@@ -875,6 +875,31 @@ suite("chatpage: CodeMirror 虚拟化（DOM 只渲染前两行）也要抓到完
   } finally {
     site.virtualizeCode = false;
     site.codeMirror = false;
+    await page.close();
+  }
+});
+
+suite("chatpage: 抓到半截回答（围栏不成对）要报错，不许当答案返回", async () => {
+  site.replies.length = 0;
+  site.codeMirror = false;
+  site.virtualizeCode = false;
+  site.delayMs = 0;
+  const fence = String.fromCharCode(96).repeat(3);
+  site.defaultReply = "结果如下：\n" + fence + "bash\n{\"command\": \"ls\"}";
+  const page = await cdp!.getContext().newPage();
+  await page.goto(base, { waitUntil: "domcontentloaded" });
+  try {
+    const chat = new PlaywrightChatPage(page, platform());
+    await chat.send("列目录");
+    await assert.rejects(
+      () => chat.waitAnswer("列目录", 5_000),
+      (error: unknown) => {
+        assert.ok(error instanceof WebPilotError, "应该是 WebPilotError");
+        assert.equal((error as WebPilotError).code, "ANSWER_TRUNCATED");
+        return true;
+      },
+    );
+  } finally {
     await page.close();
   }
 });

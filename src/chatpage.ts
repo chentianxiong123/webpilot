@@ -517,6 +517,30 @@ export class PlaywrightChatPage {
     }, waitMs);
   }
 
+  /**
+   * 半截内容保险：markdown 围栏不成对 = 抓到的回答是截断的（站点虚拟化/折叠/超长裁剪）。
+   * 宁可明确报错，也不把半截代码块当答案返回——那会让工具调用凭空消失。
+   */
+  static assertAnswerComplete(answer: string, platform: string): void {
+    let open = false;
+    let openAt = 0;
+    const lines = answer.split("\n");
+    for (let i = 0; i < lines.length; i += 1) {
+      if (!/^\s*```/.test(lines[i] ?? "")) continue;
+      if (open) open = false;
+      else {
+        open = true;
+        openAt = i + 1;
+      }
+    }
+    if (!open) return;
+    const tail = answer.slice(-160).replace(/\n/g, "⏎");
+    throw new WebPilotError(
+      "ANSWER_TRUNCATED",
+      `平台 ${platform} 的回答围栏不成对（第 ${openAt} 行开的代码块没有收尾），抓到的是半截内容，不当答案返回。尾巴：${tail}`,
+    );
+  }
+
   private normalizeAnswer(text: string, anchorNormalize: boolean): string {
     // 只去首尾空白。工具块是 JSON / 代码：行内缩进、() 都是内容，折叠空白会把 \n 后的
     // 4 空格缩进压成 1 个，删空括号会把 heart.render() 变成 heart.render，模型照错代码跑。
@@ -939,7 +963,11 @@ export class PlaywrightChatPage {
     // 只有语言标签 "bash" 的假回答）。安静够久才算完成。
     const settleMs = cfg.poll_ms;
     const settleSlowMs = Math.max(cfg.poll_ms, cfg.poll_ms * needStable);
-    const clamp = (text: string): string => (cfg.answer_max_len > 0 ? text.slice(0, cfg.answer_max_len) : text);
+    const clamp = (text: string): string => {
+      const out = cfg.answer_max_len > 0 ? text.slice(0, cfg.answer_max_len) : text;
+      PlaywrightChatPage.assertAnswerComplete(out, this.config.key);
+      return out;
+    };
     let last = "";
     let changedAt = Date.now();
     const startedAt = Date.now();

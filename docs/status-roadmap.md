@@ -76,6 +76,7 @@
 
 - 平台 FIFO 整轮锁
 - 失败冷却 `platform_cooldown_s`
+- 半截回答保险：markdown 围栏不成对 → `ANSWER_TRUNCATED`（不当答案返回）
 - 每日轮次上限 `max_rounds_per_day`
 - 限速状态落盘 `state/limits.json`，内部互斥避免并发覆盖
 - 浏览器续接状态按平台落盘 `state/sessions/<platform>.json`
