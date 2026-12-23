@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { OpenAiServer, buildPagePrompt } from "../src/server.ts";
-import { RateLimitError } from "../src/errors.ts";
+import { BrowserError, CaptchaError, LoginExpiredError, RateLimitError, SessionLostError } from "../src/errors.ts";
 
-async function start(opts: { token?: string; rateLimit?: boolean; answer?: string } = {}) {
+async function start(opts: { token?: string; rateLimit?: boolean; answer?: string; fail?: Error } = {}) {
   const prompts: Array<{ platform: string; text: string }> = [];
   const server = new OpenAiServer({
     backend: {
@@ -11,6 +11,7 @@ async function start(opts: { token?: string; rateLimit?: boolean; answer?: strin
       ask: async (platform, text) => {
         prompts.push({ platform, text });
         if (opts.rateLimit) throw new RateLimitError("cooling");
+        if (opts.fail) throw opts.fail;
         return { answer: opts.answer ?? `answer:${text}`, cid: "c1", url: "http://mock/chat/c1" };
       },
     },
@@ -258,6 +259,62 @@ test("server: RateLimitError → 429", async () => {
       body: JSON.stringify({ model: "mock", messages: [{ role: "user", content: "x" }] }),
     });
     assert.equal(res.status, 429);
+  } finally {
+    await server.close();
+  }
+});
+
+test("server: 失败路径明确报错（缺 tab/验证码/掉登录/会话丢失/未知错误）", async () => {
+  const cases: Array<{ error: Error; status: number; needle: string }> = [
+    { error: new BrowserError("平台 mock 没有打开的 tab"), status: 400, needle: "没有打开的 tab" },
+    { error: new CaptchaError("出现验证码"), status: 400, needle: "验证码" },
+    { error: new LoginExpiredError("登录已掉"), status: 400, needle: "登录" },
+    { error: new SessionLostError("会话已丢失"), status: 400, needle: "会话" },
+    { error: new Error("boom"), status: 500, needle: "boom" },
+  ];
+  for (const item of cases) {
+    const { base, server } = await start({ fail: item.error });
+    try {
+      const res = await fetch(`${base}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: "mock", messages: [{ role: "user", content: "x" }] }),
+      });
+      assert.equal(res.status, item.status, item.error.name);
+      const body = await res.json() as any;
+      assert.match(String(body.error?.message ?? ""), new RegExp(item.needle));
+      assert.equal(body.error?.type, item.status === 500 ? "server_error" : "invalid_request_error");
+    } finally {
+      await server.close();
+    }
+  }
+});
+
+test("server: 渐进式暴露第二轮失败也走错误映射（不返回半截响应）", async () => {
+  const prompts: string[] = [];
+  let calls = 0;
+  const server = new OpenAiServer({
+    backend: {
+      models: () => ["mock"],
+      ask: async (_platform, text) => {
+        prompts.push(text);
+        calls += 1;
+        if (calls === 2) throw new CaptchaError("第二轮弹验证码");
+        return { answer: "好的", cid: "c1", url: "http://mock/chat/c1" };
+      },
+    },
+    port: 0,
+  });
+  const base = await server.listen();
+  try {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "mock", tools, messages: [{ role: "user", content: "查状态" }] }),
+    });
+    assert.equal(res.status, 400);
+    const body = await res.json() as any;
+    assert.match(String(body.error?.message ?? ""), /验证码/);
+    assert.equal(prompts.length, 2);
   } finally {
     await server.close();
   }
