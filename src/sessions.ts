@@ -1,8 +1,10 @@
 /**
  * 会话池：一个平台 = 一个 tab = 一个网页会话，全生命周期由我们自己记。
  *
- * 这套结构照搬老项目 `AIweb2mcp/core/sessions.py:SessionPool`（键从 consumer 换成 platform，
- * 因为 webpilot 一个平台只挂一个 tab），并在条目里多存两样老项目没有的东西：
+ * 结构参考老项目 `AIweb2mcp/core/sessions.py:SessionPool`，但**键不一样**：
+ * 老项目按 consumer(token) 认人——那个年代 MCP 调用不带会话 id，只能这样。
+ * 现在客户端带 `x-session-id`，键就是 `平台#会话id`，一个真会话一条账，不用猜。
+ * 条目里还多存两样老项目没有的东西：
  *
  * 1. `setup`：这一页对话里「自我介绍 / 工具说明」发过没有。
  *    以前是靠扫页面文字判断的——站点会把旧气泡卸载掉，扫不到就当成新会话，
@@ -35,8 +37,6 @@ import { estimateTokens } from "./usage.ts";
  */
 const PROBE_CAP = 2000;
 const KEEP_TURNS = 200;
-/** 空条目（建过但一轮都没走）留多久（小时）。老项目 `idle_token_ttl` 默认 1 小时。 */
-export const IDLE_TTL_HOURS = 1;
 
 export interface SessionSetup {
   identity: boolean;
@@ -142,22 +142,6 @@ function normalizeEntry(platform: string, raw: Partial<SessionEntry> | undefined
 }
 
 /**
- * 惰性清理空条目：只删 turns=0（建过但一轮都没走）且超过 cutoff 的。
- * 有轮数的会话一个不碰——那是真会话（老项目 prune_idle 的红线）。
- */
-function pruneIdleEntries(data: SessionsFile, cutoff: number): string[] {
-  const dead: string[] = [];
-  for (const [key, entry] of Object.entries(data.sessions)) {
-    if (entry.turns > 0) continue;
-    const used = Date.parse(entry.last_used || entry.created_at);
-    if (!Number.isFinite(used) || used >= cutoff) continue;
-    delete data.sessions[key];
-    dead.push(key);
-  }
-  return dead;
-}
-
-/**
  * 会话键：客户端给的 session id 优先（pi 的 `x-session-id`，粘性靠它），
  * 没带才退回按平台粘——那时候就只剩「一个平台一个会话」。
  */
@@ -214,8 +198,6 @@ export class SessionPool {
     info: { cid?: string; url?: string; calls?: number; platform?: string; sessionId?: string } = {},
   ): Promise<SessionEntry> {
     return await this.mutate((data) => {
-      // 惰性清理（老项目 prune_idle 同款）：只删建过但一轮都没走的空条目，有轮数的一律不碰。
-      pruneIdleEntries(data, Date.now() - IDLE_TTL_HOURS * 3600_000);
       const entry = emptyEntry(info.platform ?? key, info.cid ?? "", info.url ?? "");
       entry.session_id = info.sessionId ?? "";
       if (info.calls) entry.calls = info.calls;
@@ -377,13 +359,6 @@ export class SessionPool {
   }
 
   /** 页面上的对话没了：这个平台的所有会话账一起作废（否则旧的高轮数账会挡住重新发设定）。 */
-  /** 惰性清理的空条目（建过但一轮都没走、且超过 TTL）。有轮数的一个不删。 */
-  async pruneIdle(ttlHours: number = IDLE_TTL_HOURS): Promise<string[]> {
-    if (!(ttlHours > 0)) return [];
-    const cutoff = Date.now() - ttlHours * 3600_000;
-    return await this.mutate((data) => pruneIdleEntries(data, cutoff));
-  }
-
   async clearPlatform(platform: string): Promise<void> {
     await this.mutate((data) => {
       for (const [key, entry] of Object.entries(data.sessions)) {
