@@ -210,6 +210,13 @@ export class TargetSupervisor {
    * 只负责把文本送进网页并拿回原始回答；不解析/不执行工具块。
    * 工具块由 OpenAI 入口转成 tool_calls 交给外部客户端（如 pi）执行。
    */
+  /** 这一页对话里已经发过哪些设定（只读，不动页面）。 */
+  async setupState(platformKey: string): Promise<{ identity: boolean; tools: boolean }> {
+    const target = [...this.targets.values()].find((item) => item.platform === platformKey);
+    if (!target) throw new BrowserError(`平台 ${platformKey} 没有打开的 tab`);
+    return await target.chat.setupState();
+  }
+
   async chat(platformKey: string, text: string): Promise<ChatResult> {
     const target = [...this.targets.values()].find((item) => item.platform === platformKey);
     if (!target) throw new BrowserError(`平台 ${platformKey} 没有打开的 tab`);

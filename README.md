@@ -51,6 +51,8 @@ npm run test:e2e
 npm run smoke:jimmy   # 真实 chatjimmy.ai 纯对话冒烟（不测工具，需外网）
 npm run smoke:jimmy:multi  # 真实 chatjimmy.ai 双 tab/双平台/多轮/SSE 冒烟
 npm run smoke:newapi      # New API 游乐场真机工具闭环（需你自己开着 CDP 的 Chrome）
+npm run serve -- --platform platform.newapi.json --cdp http://127.0.0.1:9222 \
+  --port 8787 [--host 0.0.0.0] [--no-usage]   # 起 OpenAI 兼容网关
 npm run test:browser      # New API 游乐场真机多场景（同上，等价老项目 pytest -m browser）
                           # 同一份场景也进了 npm test（mock 网页 e2e），不烧额度
 npm run preflight:newapi  # 真机前的只读体检：CDP/登录态/模型/按钮/限速与账本（不发消息、不烧额度）

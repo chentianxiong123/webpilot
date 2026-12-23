@@ -16,12 +16,18 @@ import {
 } from "./openai.ts";
 import { buildOpenAiToolCall, parseToolBlocks, type ToolDefinition } from "./tool_format.ts";
 import { buildFirstRoundPrompt, buildToolsMessage } from "./tool_prompt.ts";
+import { log } from "./log.ts";
 import { estimateUsage, type UsageLedger } from "./usage.ts";
 
 export interface ChatBackend {
   models(): string[];
   /** 发送文本到网页，返回原始回答；工具不在这里执行。 */
   ask(platform: string, text: string): Promise<{ answer: string; cid?: string; url?: string }>;
+  /**
+   * 这一页对话里已经发过哪些“设定”（自我介绍 / 工具说明）。
+   * 给了就按它决定这轮要不要重发；不给（测试里的假后端）就当都没发过。
+   */
+  setupState?(platform: string): Promise<{ identity: boolean; tools: boolean }>;
 }
 
 export interface ServerOptions {
@@ -32,6 +38,12 @@ export interface ServerOptions {
   maxBodyBytes?: number;
   /** 可选账本：每轮问答按字符估算 token 后累计到 state_dir/usage.json。 */
   usage?: UsageLedger;
+  /**
+   * 是否把估算的 usage 放进响应（默认放）。
+   * 关掉之后上游网关（如 New API）会自己用 tokenizer 数一遍，
+   * 于是能拿它的数字和我们账本里的估算对比——这才是「口径好不好」的证据。
+   */
+  usageInResponse?: boolean;
 }
 
 const MAX_BODY = 1024 * 1024;
@@ -108,6 +120,7 @@ export class OpenAiServer {
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    let platformForLog = "";
     try {
       const url = new URL(req.url ?? "/", "http://localhost");
       if (req.method === "GET" && url.pathname === "/health") return json(res, 200, { ok: true });
@@ -131,6 +144,7 @@ export class OpenAiServer {
       }
       if (!body || !Array.isArray(body.messages)) return json(res, 400, makeOpenAiError("messages 必须是数组"));
       const platform = String(body.model ?? "");
+      platformForLog = platform;
       if (!this.opts.backend.models().includes(platform)) {
         return json(res, 404, makeOpenAiError(`未知模型: ${platform}`));
       }
@@ -146,19 +160,41 @@ export class OpenAiServer {
       }
 
       // 外部客户端（如 pi）执行工具；webpilot 只把网页输出转成 tool_calls。
-      // 渐进式暴露：首轮工具存在时先发用户的话 + 身份/深度思考提示（不带工具），
-      // 收到复述后再自动发第二轮工具清单（只认 markdown 代码块），取第二轮回答。
+      // 渐进式暴露：一个网页会话里只做一次——先发用户的话 + 身份提示（不带工具），
+      // 再发工具清单（只认 markdown 代码块），取这一轮回答。
+      // 之后同一个会话里的请求只发用户的话（设定已经在上下文里了，不再每轮重复）。
       const sent: string[] = [];
+      const startedAt = Date.now();
       let result;
-      if (toolMessages.length === 0 && body.tool_choice !== "none" && tools && tools.length > 0) {
+      const setup = (await this.opts.backend.setupState?.(platform)) ?? { identity: false, tools: false };
+      log(
+        `→ ${platform} 流式=${body.stream === true ? "是" : "否"} 消息=${messages.length}`
+        + ` 工具=${tools?.length ?? 0} 工具结果=${toolMessages.length}`
+        + ` 设定[身份=${setup.identity ? "已发" : "未发"} 工具=${setup.tools ? "已发" : "未发"}]`,
+      );
+      if (toolMessages.length > 0) {
+        sent.push(pagePrompt);
+        result = await this.opts.backend.ask(platform, pagePrompt);
+      } else if (body.tool_choice !== "none" && tools && tools.length > 0 && !setup.identity) {
         const firstPrompt = buildFirstRoundPrompt(pagePrompt);
         sent.push(firstPrompt);
+        log(`  轮1：用户的话 + 身份提示（这一轮不给工具）`);
         await this.opts.backend.ask(platform, firstPrompt);
         const toolsMessage = buildToolsMessage(tools);
         if (!toolsMessage) {
           return json(res, 400, makeOpenAiError("tools 里没有可用的工具名"));
         }
         sent.push(toolsMessage);
+        log(`  轮2：工具说明`);
+        result = await this.opts.backend.ask(platform, toolsMessage);
+      } else if (body.tool_choice !== "none" && tools && tools.length > 0 && !setup.tools) {
+        // 身份已经介绍过、工具还没给过：只补工具说明，不重复自我介绍。
+        const toolsMessage = buildToolsMessage(tools);
+        if (!toolsMessage) {
+          return json(res, 400, makeOpenAiError("tools 里没有可用的工具名"));
+        }
+        sent.push(toolsMessage);
+        log(`  轮1：只补工具说明`);
         result = await this.opts.backend.ask(platform, toolsMessage);
       } else {
         sent.push(pagePrompt);
@@ -173,9 +209,10 @@ export class OpenAiServer {
       const message: ChatMessage = toolCalls.length > 0
         ? assistantToolCallsMessage(toolCalls, parsed.text || null)
         : { role: "assistant", content: parsed.text || null };
+      log(`← ${platform} ${Date.now() - startedAt}ms 回答=${result.answer.length}字 工具调用=${toolCalls.length}`);
       const usage = estimateUsage(sent.join("\n\n"), result.answer);
       await this.opts.usage?.record(platform, usage);
-      const response = makeChatCompletion(platform, message, undefined, usage);
+      const response = makeChatCompletion(platform, message, undefined, this.opts.usageInResponse === false ? undefined : usage);
       if (body.stream) {
         res.writeHead(200, {
           "content-type": "text/event-stream; charset=utf-8",
@@ -195,6 +232,7 @@ export class OpenAiServer {
     } catch (error) {
       const status = error instanceof RateLimitError ? 429 : error instanceof WebPilotError ? 400 : 500;
       const message = error instanceof Error ? error.message : String(error);
+      log(`✖ ${platformForLog || "?"} ${status}: ${message}`);
       if (!res.headersSent) json(res, status, makeOpenAiError(message, status === 500 ? "server_error" : "invalid_request_error"));
       else res.end();
     }

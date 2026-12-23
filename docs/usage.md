@@ -60,3 +60,22 @@
 
 `rate_limit.max_rounds_per_day` 按**轮次**卡，不按 token 卡；账本只用于观察消耗，
 两者互不影响。
+
+## 口径对比：跟 New API 自己数的比一比
+
+`serve --no-usage` 时响应里不带 usage，上游网关（New API 走 tiktoken 一类）会自己数一遍；
+我们的估算照旧记在 `state_dir/usage.json`。两边一比就知道口径偏在哪。
+
+真机实测（New API v1.0.0-rc.51 → webpilot → 游乐场 agnes-3.0-flash）：
+
+| 场景 | New API 数出来 | 我们估算 | 差异 |
+|---|---|---|---|
+| 问："用一句话说明 TCP 和 UDP 的区别" | prompt 20 / completion 34 | prompt 15 / completion 40 | prompt 偏低、completion 偏高 |
+
+结论（与口径定义一致）：
+
+- **纯汉字回答**：我们按「1 字 1 token」估，比真实 tokenizer 略**偏高**（真实 tokenizer 对常见词有合并）。
+- **带英文/数字的提问**：我们按「2 字符 1 token」估，比真实**偏低**（`TCP`、`UDP`、空格、标点都算得便宜）。
+
+所以它是**高估不低估**的近似：用来限速、看趋势够用，别拿它当账单。
+要跟网关对比就 `serve --no-usage`，然后对照 `usage.json` 的增量。

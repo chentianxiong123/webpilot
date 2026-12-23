@@ -24,7 +24,7 @@ const editTool = {
   },
 };
 
-async function start(opts: { answer?: string; ledger?: UsageLedger } = {}) {
+async function start(opts: { answer?: string; ledger?: UsageLedger; setup?: { identity: boolean; tools: boolean } } = {}) {
   const prompts: Array<{ platform: string; text: string }> = [];
   const server = new OpenAiServer({
     backend: {
@@ -33,6 +33,7 @@ async function start(opts: { answer?: string; ledger?: UsageLedger } = {}) {
         prompts.push({ platform, text });
         return { answer: opts.answer ?? "好的" };
       },
+      ...(opts.setup ? { setupState: async () => opts.setup! } : {}),
     },
     port: 0,
     ...(opts.ledger ? { usage: opts.ledger } : {}),
@@ -184,6 +185,66 @@ test("server: stream 合成 SSE 用响应头标明，include_usage 时带 usage"
     const last = text.trim().split("\n\n").at(-2)!;
     const chunk = JSON.parse(last.replace(/^data: /, ""));
     assert.ok(chunk.usage.prompt_tokens > 0);
+  } finally {
+    await server.close();
+  }
+});
+
+test("渐进式暴露：会话里还没发过设定 → 两轮（先身份、再工具说明）", async () => {
+  const { base, server, prompts } = await start({ setup: { identity: false, tools: false } });
+  try {
+    const res = await post(base, { model: "mock", tools: [bashTool], messages: [{ role: "user", content: "看下当前目录" }] });
+    assert.equal(res.status, 200);
+    assert.equal(prompts.length, 2);
+    assert.ok(prompts[0]!.text.includes("看下当前目录"), "第一轮要带用户的话");
+    assert.ok(prompts[0]!.text.includes("这一轮还没有工具"), "第一轮要带身份提示");
+    assert.ok(prompts[1]!.text.includes("好的，给你工具：bash"), "第二轮要带 bash 说明");
+  } finally {
+    await server.close();
+  }
+});
+
+test("渐进式暴露：身份发过、工具没发过 → 只补工具说明，不重复自我介绍", async () => {
+  const { base, server, prompts } = await start({ setup: { identity: true, tools: false } });
+  try {
+    const res = await post(base, { model: "mock", tools: [bashTool], messages: [{ role: "user", content: "看下当前目录" }] });
+    assert.equal(res.status, 200);
+    assert.equal(prompts.length, 1);
+    assert.ok(prompts[0]!.text.includes("好的，给你工具：bash"));
+    assert.ok(!prompts[0]!.text.includes("这一轮还没有工具"), "不该再重复身份提示");
+  } finally {
+    await server.close();
+  }
+});
+
+test("渐进式暴露：设定都发过 → 只发用户的话（同一会话不重复设定）", async () => {
+  const { base, server, prompts } = await start({ setup: { identity: true, tools: true } });
+  try {
+    const res = await post(base, { model: "mock", tools: [bashTool], messages: [{ role: "user", content: "再看看 /etc" }] });
+    assert.equal(res.status, 200);
+    assert.equal(prompts.length, 1);
+    assert.equal(prompts[0]!.text, "再看看 /etc");
+  } finally {
+    await server.close();
+  }
+});
+
+test("渐进式暴露：工具结果回灌永远只发结果，不带设定", async () => {
+  const { base, server, prompts } = await start({ setup: { identity: true, tools: true } });
+  try {
+    const res = await post(base, {
+      model: "mock",
+      tools: [bashTool],
+      messages: [
+        { role: "user", content: "跑一下" },
+        { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: "{}" } }] },
+        { role: "tool", tool_call_id: "c1", content: "ok" },
+      ],
+    });
+    assert.equal(res.status, 200);
+    assert.equal(prompts.length, 1);
+    assert.ok(prompts[0]!.text.startsWith("bash 的结果："), prompts[0]!.text);
+    assert.ok(!prompts[0]!.text.includes("给你工具"));
   } finally {
     await server.close();
   }

@@ -4,6 +4,12 @@
  */
 import type { ToolDefinition } from "./tool_format.ts";
 
+/** 身份提示里的固定标记：用来判断这一页对话里是不是已经自我介绍过。 */
+export const IDENTITY_MARKER = "这一轮还没有工具";
+
+/** 工具说明里的固定标记（写死的 bash 版和按 schema 生成的版本都带这句）。 */
+export const TOOLS_MARKER = "好的，给你工具：";
+
 /** 首轮：一句话身份 + 想清楚 + 本轮无工具。 */
 export function buildIdentityPrompt(): string {
   return [

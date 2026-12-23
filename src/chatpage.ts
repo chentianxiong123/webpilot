@@ -18,6 +18,8 @@ import {
   type SelectorValue,
 } from "./config.ts";
 import { KeyedMutex } from "./locks.ts";
+import { log } from "./log.ts";
+import { IDENTITY_MARKER, TOOLS_MARKER } from "./tool_prompt.ts";
 
 interface AnswerBaseline {
   count: number;
@@ -386,6 +388,28 @@ export class PlaywrightChatPage {
     const texts = await this.assistantTexts();
     const users = await this.userRowCount();
     this.baseline = { count: texts.length, last: texts.at(-1) ?? "", prompt, users };
+  }
+
+  /**
+   * 这一页对话里已经发过哪些“设定”。
+   * 网页会话本身就是上下文，自我介绍和工具说明只该在这个会话里出现一次；
+   * 每轮都重发等于每轮都在跟模型强调规则（真机实测会被用户骂）。
+   */
+  async setupState(): Promise<{ identity: boolean; tools: boolean }> {
+    const selectors = selectorCandidates(this.config.user_selector);
+    if (selectors.length === 0) return { identity: false, tools: false };
+    const texts = await this.page.evaluate((selectors) => {
+      const out: string[] = [];
+      for (const sel of selectors) {
+        for (const el of Array.from(document.querySelectorAll(sel))) out.push((el as HTMLElement).innerText || "");
+      }
+      return out;
+    }, selectors);
+    const joined = texts.join("\n");
+    return {
+      identity: joined.includes(IDENTITY_MARKER) || joined.includes("乐于助人的软件工程助手"),
+      tools: joined.includes(TOOLS_MARKER),
+    };
   }
 
   /** 当前页面上的用户消息条数（无 user_selector 时返回 0）。 */
@@ -828,6 +852,8 @@ export class PlaywrightChatPage {
     const clamp = (text: string): string => (cfg.answer_max_len > 0 ? text.slice(0, cfg.answer_max_len) : text);
     let last = "";
     let changedAt = Date.now();
+    const startedAt = Date.now();
+    let lastBeat = startedAt;
 
     while (Date.now() < deadline) {
       await this.assertNoCaptcha();
@@ -855,7 +881,14 @@ export class PlaywrightChatPage {
         continue;
       }
       if (Boolean(cfg.done_text) && candidate.includes(cfg.done_text)) return clamp(candidate);
-      if (process.env.WP_DEBUG_WAIT) console.error("WAIT", JSON.stringify({ candidate: candidate.slice(0, 40), quietFor, pending: await this.codeBlockShellPending() }));
+      // 卡住时（>10s 没返回）每 10s 打一行心跳，日志里能看出到底卡在哪一步。
+      if (Date.now() - lastBeat > 10_000) {
+        lastBeat = Date.now();
+        log(
+          `[wait] ${this.config.key} 已等 ${Math.round((Date.now() - startedAt) / 1000)}s：`
+          + `气泡=${snapshot.count}(基线 ${this.baseline!.count}) 文本=${candidate.length}字 安静=${quietFor}ms`,
+        );
+      }
       // 只有语言标签的代码块外壳：还没渲染出正文，别把它当答案
       if (await this.codeBlockShellPending()) {
         await this.waitForDomEvent(cfg.poll_ms);

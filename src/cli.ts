@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { loadAppConfigFile, type ChatPlatformConfig } from "./config.ts";
 import { buildOpenAiToolCall, parseToolBlocks } from "./tool_format.ts";
 import { OpenAiServer } from "./server.ts";
+import { setLogger } from "./log.ts";
 import { UsageLedger } from "./usage.ts";
 import { TargetSupervisor } from "./targets.ts";
 import { ProfileManager } from "./profiles.ts";
@@ -93,6 +94,8 @@ async function main(): Promise<void> {
     if (!cdpUrl) throw new Error("serve 需要 --cdp 或配置中的 cdp_url");
     const stateDir = resolve(optionValue(rest, "--state-dir", configState ?? "state")!);
     const port = Number(optionValue(rest, "--port", "8787"));
+    const host = optionValue(rest, "--host");
+    const usageInResponse = !rest.includes("--no-usage");
     const token = optionValue(rest, "--token");
     const maxRoundsRaw = optionValue(rest, "--max-rounds-per-day");
     const cooldownRaw = optionValue(rest, "--platform-cooldown-s");
@@ -118,11 +121,15 @@ async function main(): Promise<void> {
       backend: {
         models: () => platforms.map((p) => p.key),
         ask: (model, text) => supervisor.chat(model, text),
+        setupState: (model) => supervisor.setupState(model),
       },
       port,
       usage: new UsageLedger(stateDir),
+      usageInResponse,
+      ...(host ? { host } : {}),
       ...(token ? { token } : {}),
     });
+    setLogger((line) => console.error(`${new Date().toISOString().slice(11, 19)} ${line}`));
     const base = await server.listen();
     console.log(`webpilot OpenAI API: ${base}/v1`);
     return;
