@@ -15,7 +15,7 @@ import {
   type ChatMessage,
 } from "./openai.ts";
 import { buildOpenAiToolCall, parseToolBlocks, type ToolDefinition } from "./tool_format.ts";
-import { buildFirstRoundPrompt, buildToolsMessage } from "./tool_prompt.ts";
+import { buildFirstRoundPrompt, buildHandoverPrompt, buildToolsMessage } from "./tool_prompt.ts";
 import { log } from "./log.ts";
 import { estimateUsage, type UsageLedger } from "./usage.ts";
 import { findForeignToolCall } from "./protocol_guard.ts";
@@ -25,6 +25,7 @@ import {
   PREFIX_PROMPT,
   compactionBlob,
   compactionKind,
+  compactionSummary,
   pickSession,
   probesOf,
 } from "./compaction_guard.ts";
@@ -57,6 +58,11 @@ export interface ChatBackend {
    */
   setupState?(platform: string, sessionId?: string): Promise<{ identity: boolean; tools: boolean; turns: number }>;
   rankSessions?(blob: string): Promise<Array<{ sessionId: string; hits: number }>>;
+  /** 压缩完打标记：下一次正常请求带摘要回来时换会话。 */
+  markRotation?(platform: string): Promise<void>;
+  hasRotation?(platform: string): Promise<boolean>;
+  /** 换会话：清空页面 + 账本重开（摘要随后当开场发进去）。 */
+  rotate?(platform: string, sessionId?: string): Promise<void>;
   /** 会话池快照（对账用）。 */
   sessionStatus?(): Promise<unknown[]>;
   /** 基线对齐：拿页面现在的真实内容重算上下文起点。 */
@@ -244,6 +250,15 @@ export class OpenAiServer {
       const sent: string[] = [];
       const startedAt = Date.now();
       let result;
+      // 压缩完 pi 下一轮会带一条带 `<summary>` 的 user 消息回来：这时才换会话。
+      // 为什么等这一轮：pi 可能发 1～2 个压缩请求，第二个还要靠旧页面的指纹绑定，不能提前清。
+      let pageText = pagePrompt;
+      const handover = compaction ? null : compactionSummary(messages);
+      if (handover && (await this.opts.backend.hasRotation?.(platform))) {
+        await this.opts.backend.rotate?.(platform, sessionId);
+        pageText = buildHandoverPrompt(handover, pagePrompt);
+        log(`  压缩后第一轮：换会话，摘要当开场（${handover.length} 字）`);
+      }
       const setupRaw = (await this.opts.backend.setupState?.(platform, sessionId))
         ?? { identity: false, tools: false, turns: 0 };
       // 轮数是设定决策的唯一依据：只有 0→1（身份）和 1→2（工具说明）这两轮发设定。
@@ -266,11 +281,13 @@ export class OpenAiServer {
         log(`  压缩（${compaction}）：发给网页写摘要，不发设定、不计轮数`);
         sent.push(compactionPrompt);
         result = await this.opts.backend.ask(platform, compactionPrompt, undefined, sessionId, { ...askOpts, compaction: true });
+        // 摘要已经回给 pi 了：下一次正常请求（带 `<summary>`）时清页面换会话。
+        await this.opts.backend.markRotation?.(platform);
       } else if (toolMessages.length > 0) {
-        sent.push(pagePrompt);
-        result = await this.opts.backend.ask(platform, pagePrompt, undefined, sessionId, askOpts);
+        sent.push(pageText);
+        result = await this.opts.backend.ask(platform, pageText, undefined, sessionId, askOpts);
       } else if (body.tool_choice !== "none" && tools && tools.length > 0 && setup.turns === 0 && !setup.identity) {
-        const firstPrompt = buildFirstRoundPrompt(pagePrompt);
+        const firstPrompt = buildFirstRoundPrompt(pageText);
         sent.push(firstPrompt);
         log(`  轮1：用户的话 + 身份提示（这一轮不给工具）`);
         await this.opts.backend.ask(platform, firstPrompt, "identity", sessionId, askOpts);
@@ -291,8 +308,8 @@ export class OpenAiServer {
         log(`  轮1：只补工具说明`);
         result = await this.opts.backend.ask(platform, toolsMessage, undefined, sessionId, askOpts);
       } else {
-        sent.push(pagePrompt);
-        result = await this.opts.backend.ask(platform, pagePrompt, undefined, sessionId, askOpts);
+        sent.push(pageText);
+        result = await this.opts.backend.ask(platform, pageText, undefined, sessionId, askOpts);
       }
       let parsed = compaction ? { calls: [], text: result.answer } : parseToolBlocks(result.answer, tools);
       let toolCalls = parsed.calls.map((call) => buildOpenAiToolCall(call));

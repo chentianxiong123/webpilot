@@ -35,6 +35,14 @@ export interface ChatPlatformConfig {
   conversation_url_fmt?: string;
   sidebar_item_selector?: SelectorValue;
   sidebar_active_selector?: SelectorValue;
+  /**
+   * 清空当前对话（压缩后换会话用）：先点清空按钮，再在弹窗里点确认。
+   * 没配就不支持换会话——压缩只写摘要、不动页面。
+   */
+  clear_button_selector?: SelectorValue;
+  clear_confirm_selector?: string;
+  /** 弹窗里那个确认按钮的文案（默认「清空」）。 */
+  clear_confirm_text?: string;
   /** 回答判定：稳定轮数/轮询间隔/超时 */
   stable_rounds?: number;
   /** 页面就绪 selector 等待超时（默认 20s；慢启动站点可加大） */

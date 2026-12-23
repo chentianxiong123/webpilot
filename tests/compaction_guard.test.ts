@@ -6,6 +6,7 @@ import {
   PREFIX_PROMPT,
   compactionBlob,
   compactionKind,
+  compactionSummary,
   pickSession,
   probesOf,
   textOf,
@@ -116,4 +117,22 @@ test("compaction: 历史/更新用全量交接指令，turn-prefix 用短指令"
   // turn-prefix 只要这一轮开头，用全量指令会让 pi 存两份重复摘要
   assert.match(PREFIX_PROMPT, /前一段/);
   assert.notEqual(PREFIX_PROMPT, COMPACTION_PROMPT);
+});
+
+test("compaction: 从 pi 下一轮请求里取出 <summary> 当开场", () => {
+  const marker = "The conversation history before this point was compacted into the following summary:";
+  const blob = `${marker}\n\n<summary>\n目标：改压缩提示词\n\n下一步：跑测试\n</summary>`;
+  assert.equal(compactionSummary([{ role: "user", content: blob }, { role: "user", content: "接着改" }]), "目标：改压缩提示词\n\n下一步：跑测试");
+  // 没有这条标记 = 没压缩过
+  assert.equal(compactionSummary([{ role: "user", content: "普通一句话" }]), null);
+  // 标记在、但 <summary> 标签被吃掉：退回取标记后面的全文
+  assert.equal(compactionSummary([{ role: "user", content: `${marker} 只有正文` }]), "只有正文");
+  // 多条都带标记：取最后一条（最新的那次压缩）
+  assert.equal(
+    compactionSummary([
+      { role: "user", content: `${marker}\n\n<summary>旧的</summary>` },
+      { role: "user", content: `${marker}\n\n<summary>新的</summary>` },
+    ]),
+    "新的",
+  );
 });

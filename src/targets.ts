@@ -266,6 +266,45 @@ export class TargetSupervisor {
     return await this.sessions.rankByProbes(blob);
   }
 
+  /** 压缩完了：打标记，等 pi 下一轮带摘要回来时换会话。 */
+  async markRotation(platformKey: string): Promise<void> {
+    await this.sessions.markRotation(platformKey);
+  }
+
+  async hasRotation(platformKey: string): Promise<boolean> {
+    return await this.sessions.hasRotation(platformKey);
+  }
+
+  /**
+   * 换会话：清空页面 → 这个平台的账本全作废 → 从 0 轮重开。
+   * 必须连账本一起清：`setupState` 在页面为空时会去接手同平台其他会话的旧账，
+   * 不清的话旧轮数会被接回来，设定就不重发了。
+   */
+  async rotate(platformKey: string, sessionId?: string): Promise<void> {
+    const target = [...this.targets.values()].find((item) => item.platform === platformKey);
+    if (!target) throw new BrowserError(`平台 ${platformKey} 没有打开的 tab`);
+    await this.locks.run(platformKey, async () => {
+      target.busy = true;
+      try {
+        await target.chat.waitReady();
+        await target.chat.ensureLoggedIn();
+        await target.chat.newConversation();
+        await this.sessions.clearPlatform(platformKey);
+        await this.sessions.begin(sessionKey(platformKey, sessionId), {
+          cid: "",
+          url: target.page.url(),
+          platform: platformKey,
+          sessionId: sessionId ?? "",
+        });
+        await this.sessions.clearRotation(platformKey);
+        target.cid = "";
+        log(`  换会话：页面已清空、账本作废，从 0 轮重开（摘要当开场）`);
+      } finally {
+        target.busy = false;
+      }
+    });
+  }
+
   async setupState(platformKey: string, sessionId?: string): Promise<{ identity: boolean; tools: boolean; turns: number }> {
     const target = [...this.targets.values()].find((item) => item.platform === platformKey);
     if (!target) throw new BrowserError(`平台 ${platformKey} 没有打开的 tab`);

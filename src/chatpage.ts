@@ -388,6 +388,45 @@ export class PlaywrightChatPage {
     });
   }
 
+  /**
+   * 清空当前对话（压缩完换会话用）：点清空按钮 → 弹窗里点确认 → 等气泡归零。
+   * **绝不 reload**：会重走 refresh token 轮换，旧 token 被复用 → 会话被撤 → 跳登录页。
+   */
+  async newConversation(): Promise<void> {
+    const cfg = this.cfg();
+    const bubbles = async (): Promise<number> =>
+      this.page.evaluate((sels) => {
+        let n = 0;
+        for (const sel of sels) n += document.querySelectorAll(sel).length;
+        return n;
+      }, selectorCandidates(this.config.assistant_selector ?? this.config.message_selector));
+    if ((await bubbles()) === 0) return; // 页面本来就空，不用点
+    const dialogSelector = cfg.clear_confirm_selector;
+    if (!dialogSelector) {
+      throw new SelectorError(`平台 ${this.config.key} 没配 clear_confirm_selector，换不了会话`);
+    }
+    const dialog = this.page.locator(dialogSelector);
+    if (!(await dialog.first().isVisible().catch(() => false))) {
+      const clear = await this.firstVisible(cfg.clear_button_selector, 5_000);
+      if (!clear) {
+        throw new SelectorError(`平台 ${this.config.key} 找不到清空对话的按钮: ${JSON.stringify(cfg.clear_button_selector)}`);
+      }
+      if (await clear.isDisabled().catch(() => false)) {
+        throw new BrowserError(`平台 ${this.config.key} 清空按钮是 disabled：页面可能还在生成`);
+      }
+      await clear.click({ timeout: 15_000 });
+      await dialog.first().waitFor({ state: "visible", timeout: 10_000 });
+    }
+    const confirmText = cfg.clear_confirm_text ?? "清空";
+    const confirm = dialog.locator("button").filter({ hasText: new RegExp(`^${confirmText}$`) }).last();
+    await confirm.click({ timeout: 10_000 });
+    for (let i = 0; i < 24; i += 1) {
+      if ((await bubbles()) === 0) return;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    throw new BrowserError(`清空会话失败：页面上还剩 ${await bubbles()} 条回答`);
+  }
+
   private async captureBaseline(prompt: string): Promise<void> {
     const scan = await this.assistantScan(true);
     const texts = await this.assistantTexts();

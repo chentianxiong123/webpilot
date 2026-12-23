@@ -84,6 +84,11 @@ export interface SessionEntry {
 
 export interface SessionsFile {
   sessions: Record<string, SessionEntry>;
+  /**
+   * 压缩完了、等着换会话的平台。下一次正常请求带着 pi 的 `<summary>` 回来时，
+   * 清空页面、把摘要当开场，账本从 0 轮重开。
+   */
+  pending_rotation?: Record<string, boolean>;
 }
 
 function now(): string {
@@ -156,10 +161,10 @@ export class SessionPool {
       const parsed = JSON.parse(await readFile(this.file, "utf8")) as Partial<SessionsFile>;
       const sessions: Record<string, SessionEntry> = {};
       for (const [key, entry] of Object.entries(parsed.sessions ?? {})) sessions[key] = normalizeEntry(key, entry);
-      return { sessions };
+      return { sessions, pending_rotation: parsed.pending_rotation ?? {} };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      return { sessions: {} };
+      return { sessions: {}, pending_rotation: {} };
     }
   }
 
@@ -359,6 +364,23 @@ export class SessionPool {
   async clear(key: string): Promise<void> {
     await this.mutate((data) => {
       delete data.sessions[key];
+    });
+  }
+
+  /** 压缩完了：这个平台下一次正常请求要清页面、摘要当开场。 */
+  async markRotation(platform: string): Promise<void> {
+    await this.mutate((data) => {
+      data.pending_rotation = { ...(data.pending_rotation ?? {}), [platform]: true };
+    });
+  }
+
+  async hasRotation(platform: string): Promise<boolean> {
+    return Boolean((await this.load()).pending_rotation?.[platform]);
+  }
+
+  async clearRotation(platform: string): Promise<void> {
+    await this.mutate((data) => {
+      if (data.pending_rotation) delete data.pending_rotation[platform];
     });
   }
 }

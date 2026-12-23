@@ -27,6 +27,15 @@ export function buildFirstRoundPrompt(userText: string): string {
 }
 
 /**
+ * 换会话时的开场：把 pi 的交接摘要拼在这一轮用户的话前面。
+ * 为什么不单独发一轮：单独发的话网页模型会把它当成一个请求去执行（摘要里写着「下一步：…」），
+ * 答出来的全是废的；拼在一起它就只是上下文。
+ */
+export function buildHandoverPrompt(summary: string, userText: string): string {
+  return ["接着上面这段继续做。", "", summary, "", "用户的话：", userText].join("\n");
+}
+
+/**
  * 写死的 bash-only 说明。用用户接话的口吻写：第二句是接着助手「需要工具」那句往下聊，
  * 不是凭空插进来的系统提示，这样整段对话里每条都是人在说话。
  */

@@ -131,3 +131,30 @@ export const COMPACTION_PROMPT =
  * 这里也用同一套提示词会让 pi 存两份重复摘要，所以单独一句短的。
  */
 export const PREFIX_PROMPT = "上面这些是这次聊天的前一段。写三五行：用户要什么、做到哪了、接着要什么。";
+
+/**
+ * pi 压缩后，下一轮请求里会多一条 user 消息（`dist/core/messages.js:7,113`）：
+ *
+ *   The conversation history before this point was compacted into the following summary:
+ *
+ *   <summary>
+ *   …摘要原文…
+ *   </summary>
+ *
+ * 这条就是我们换会话时要当开场的那段。取不到就返回 null（没有压缩过）。
+ */
+const SUMMARY_MARKER = "The conversation history before this point was compacted into the following summary:";
+
+export function compactionSummary(messages: ReadonlyArray<{ role: string; content?: unknown }>): string | null {
+  for (const message of [...messages].reverse()) {
+    if (message.role !== "user") continue;
+    const text = textOf(message.content);
+    const at = text.indexOf(SUMMARY_MARKER);
+    if (at < 0) continue;
+    const open = text.indexOf("<summary>", at);
+    const close = text.lastIndexOf("</summary>");
+    if (open < 0 || close < open) return text.slice(at + SUMMARY_MARKER.length).trim();
+    return text.slice(open + "<summary>".length, close).trim();
+  }
+  return null;
+}

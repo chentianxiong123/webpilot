@@ -70,6 +70,9 @@ function platform(overrides: Partial<ChatPlatformConfig> = {}): ChatPlatformConf
     conversation_url_fmt: "{base}/chat/{id}",
     sidebar_item_selector: ".session-item",
     sidebar_active_selector: ".session-item.active",
+    clear_button_selector: "#clear-btn",
+    clear_confirm_selector: '[role="alertdialog"]',
+    clear_confirm_text: "清空",
     stable_rounds: 2,
     poll_ms: 20,
     answer_timeout_ms: 10_000,
@@ -129,6 +132,21 @@ suite("browser: 输入、等待流式回答完成", async () => {
   const answer = await chat.waitAnswer("你好");
   assert.equal(answer, "第一轮回答");
   assert.match(await chat.currentCid(), /^c[0-9a-f]{8}$/);
+});
+
+suite("browser: newConversation 点清空 + 弹窗确认，气泡归零（不 reload）", async () => {
+  site.defaultReply = "清空前";
+  const chat = new PlaywrightChatPage(page, platform());
+  await chat.waitReady();
+  await chat.send("清空前的问题");
+  await chat.waitAnswer("清空前的问题");
+  const urlBefore = page.url();
+  await chat.newConversation();
+  const left = await page.evaluate(() => document.querySelectorAll(".ai-msg").length + document.querySelectorAll(".user-msg").length);
+  assert.equal(left, 0, "气泡要清干净");
+  assert.equal(page.url(), urlBefore, "清空不许 reload（会触发 refresh token 轮换）");
+  // 再清一次是空操作，不许抛错
+  await chat.newConversation();
 });
 
 suite("browser: URL 续接恢复历史并继续同一会话", async () => {

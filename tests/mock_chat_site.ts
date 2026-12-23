@@ -59,6 +59,8 @@ export class MockChatSite {
     <main><div id="messages"></div><div id="loading">正在思考…</div>
       ${captcha ? '<div class="captcha">安全验证：请拖动滑块</div>' : ""}
       <form id="composer"><textarea id="input"></textarea><button id="send-btn" type="button">发送</button><div id="chips"></div></form>
+      <button id="clear-btn" aria-label="清空聊天历史">清空聊天历史</button>
+      <div id="clear-dialog" role="alertdialog" style="display:none"><button id="clear-cancel">取消</button><button id="clear-ok">清空</button></div>
     </main>
     <script>
       const BASE = ${JSON.stringify(base)};
@@ -72,6 +74,14 @@ export class MockChatSite {
       const loading = document.getElementById("loading");
       const input = document.getElementById("input");
       const sessions = document.getElementById("sessions");
+      const clearDialog = document.getElementById("clear-dialog");
+      document.getElementById("clear-btn").onclick = () => { clearDialog.style.display = "block"; };
+      document.getElementById("clear-cancel").onclick = () => { clearDialog.style.display = "none"; };
+      document.getElementById("clear-ok").onclick = () => {
+        messages.innerHTML = "";
+        clearDialog.style.display = "none";
+        cid = "";
+      };
       const FENCE = String.fromCharCode(96).repeat(3);
       const NL = String.fromCharCode(10);
       function renderCodeBlocks(root, text) {

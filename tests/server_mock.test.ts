@@ -14,16 +14,21 @@ async function start(
     /** 压缩请求的指纹命中排行（假后端直接给定） */
     ranked?: Array<{ sessionId: string; hits: number }>;
     setupTurns?: number;
+    /** 给假后端接上换会话那一套（markRotation/hasRotation/rotate） */
+    rotation?: boolean;
   } = {},
 ) {
   const prompts: Array<{ platform: string; text: string }> = [];
   const calls: Array<{ text: string; opts?: { probes?: string[]; compaction?: boolean } }> = [];
+  let turns = opts.setupTurns ?? 0;
+  let rotationPending = false;
+  const rotations: Array<{ platform: string; sessionId?: string }> = [];
   const queue = [...(opts.answers ?? [])];
   const server = new OpenAiServer({
     backend: {
       models: () => ["mock", "mock2"],
       rankSessions: async () => opts.ranked ?? [],
-      setupState: async () => ({ identity: (opts.setupTurns ?? 0) >= 1, tools: (opts.setupTurns ?? 0) >= 2, turns: opts.setupTurns ?? 0 }),
+      setupState: async () => ({ identity: turns >= 1, tools: turns >= 2, turns }),
       ask: async (platform, text, _stage, _sessionId, askOpts) => {
         prompts.push({ platform, text });
         calls.push({ text, ...(askOpts ? { opts: askOpts } : {}) });
@@ -36,8 +41,18 @@ async function start(
     ...(opts.token ? { token: opts.token } : {}),
     port: 0,
   });
+  const backend = (server as unknown as { opts: { backend: Record<string, unknown> } }).opts.backend;
+  if (opts.rotation) {
+    backend.markRotation = async () => { rotationPending = true; };
+    backend.hasRotation = async () => rotationPending;
+    backend.rotate = async (platform: string, sessionId?: string) => {
+      rotations.push({ platform, ...(sessionId ? { sessionId } : {}) });
+      rotationPending = false;
+      turns = 0;
+    };
+  }
   const base = await server.listen();
-  return { base, server, prompts, calls };
+  return { base, server, prompts, calls, rotations, isRotationPending: () => rotationPending, setTurns: (n: number) => { turns = n; } };
 }
 
 const tools = [
@@ -481,6 +496,52 @@ test("server: update 压缩请求走全量交接指令，不算成 turn-prefix",
     assert.equal(res.status, 200);
     assert.match(prompts[0]!.text, /阅读全文/, "update 要全量交接指令");
     assert.ok(!prompts[0]!.text.includes("前一段"), "别把它当 turn-prefix");
+  } finally {
+    await server.close();
+  }
+});
+
+test("server: 压缩轮打标记；下一轮带 <summary> 才换会话，摘要拼进开场", async () => {
+  const { base, server, prompts, rotations, isRotationPending } = await start({
+    answer: "好",
+    ranked: [{ sessionId: "sid-A", hits: 3 }],
+    setupTurns: 3,
+    rotation: true,
+  });
+  try {
+    // ① 压缩请求：写摘要 + 打标记，但**不清页面**
+    const compacted = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: compactionBody(),
+    });
+    assert.equal(compacted.status, 200);
+    assert.equal(rotations.length, 0, "压缩轮不许换会话（第二个压缩请求还要靠旧页面的指纹）");
+    assert.equal(isRotationPending(), true);
+
+    // ② pi 压缩后第一轮：带 <summary> 的 user 消息
+    const marker = "The conversation history before this point was compacted into the following summary:";
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "mock",
+        tools,
+        messages: [
+          { role: "user", content: `${marker}\n\n<summary>\n目标：把压缩提示词改成交接摘要\n</summary>` },
+          { role: "user", content: "接着改 chatpage 的换会话" },
+        ],
+      }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(rotations.length, 1, "换会话只做一次");
+    // 0→1 先发「摘要 + 用户的话 + 身份提示」，1→2 再发工具说明，所以看带身份提示那条
+    const first = prompts.map((item) => item.text).find((text) => text.includes("这一轮还没有工具"))!;
+    assert.match(first, /接着上面这段继续做/);
+    assert.match(first, /把压缩提示词改成交接摘要/, "摘要要带进去");
+    assert.match(first, /接着改 chatpage 的换会话/, "用户的话要带进去");
+    assert.match(first, /这一轮还没有工具/, "账本归零 → 重新发身份");
+    assert.equal(isRotationPending(), false, "标记用掉就清");
   } finally {
     await server.close();
   }
