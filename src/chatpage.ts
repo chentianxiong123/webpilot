@@ -436,9 +436,17 @@ export class PlaywrightChatPage {
   }
 
   private async assistantTexts(): Promise<string[]> {
+    return (await this.assistantScan(false)).texts;
+  }
+
+  /**
+   * 读回答区。`lastOnly=true` 时只序列化最后一个气泡并附带总数——
+   * 等待回答的循环每醒一次都要调，长回答下没必要把前面所有气泡重算一遍。
+   */
+  private async assistantScan(lastOnly: boolean): Promise<{ count: number; texts: string[] }> {
     const selectors = selectorCandidates(this.config.assistant_selector ?? this.config.message_selector);
     const exclude = this.cfg().exclude_selectors;
-    return await this.page.evaluate(({ selectors, exclude }) => {
+    const scanned = await this.page.evaluate(({ selectors, exclude, lastOnly }) => {
       const visible = (el: Element): boolean => {
         const style = getComputedStyle(el);
         return style.display !== "none" && style.visibility !== "hidden" && (el as HTMLElement).offsetParent !== null;
@@ -520,10 +528,13 @@ export class PlaywrightChatPage {
       };
       for (const selector of selectors) {
         const nodes = Array.from(document.querySelectorAll(selector)).filter(visible);
-        if (nodes.length > 0) return nodes.map(serialize);
+        if (nodes.length === 0) continue;
+        const picked = lastOnly ? [nodes[nodes.length - 1]!] : nodes;
+        return { count: nodes.length, texts: picked.map(serialize) };
       }
-      return [];
-    }, { selectors, exclude }).then((texts) => texts.map((text) => text.trim()));
+      return { count: 0, texts: [] as string[] };
+    }, { selectors, exclude, lastOnly });
+    return { count: scanned.count, texts: scanned.texts.map((text) => text.trim()) };
   }
 
   private async promptVisible(prompt: string): Promise<boolean> {
@@ -785,10 +796,12 @@ export class PlaywrightChatPage {
       }
 
       // 不要按 prompt 过滤答案：模型可能原样回复用户输入（如“你好”→“你好”）。
-      const texts = (await this.assistantTexts()).filter((text) => text !== "");
-      const rawCandidate = texts.length > this.baseline!.count
-        ? texts[texts.length - 1]!
-        : (texts.at(-1) !== this.baseline!.last ? texts.at(-1) ?? "" : "");
+      // 只取最后一个气泡：新气泡出现（count 变大）就是本轮回答，没变大就看末条是否变了。
+      const snapshot = await this.assistantScan(true);
+      const lastText = snapshot.texts.at(-1) ?? "";
+      const rawCandidate = snapshot.count > this.baseline!.count
+        ? lastText
+        : (lastText !== this.baseline!.last ? lastText : "");
       const candidate = rawCandidate ? this.normalizeAnswer(rawCandidate, cfg.anchor_normalize) : "";
       const doneHit = Boolean(cfg.done_text) && candidate.includes(cfg.done_text);
       const hasDoneSelector = selectorCandidates(cfg.done_selector).length > 0;

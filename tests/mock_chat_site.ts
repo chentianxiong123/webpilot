@@ -27,6 +27,11 @@ export class MockChatSite {
   requests = 0;
   loggedIn = true;
 
+  /** 预置一个历史会话（续接测试用）。 */
+  seedSession(cid: string, messages: Array<{ role: "user" | "assistant"; text: string }>): void {
+    this.sessions.set(cid, { cid, title: messages[0]?.text.slice(0, 30) ?? cid, messages: [...messages] });
+  }
+
   async start(): Promise<string> {
     this.server = createServer((req, res) => void this.handle(req, res));
     await new Promise<void>((resolve) => this.server!.listen(0, "127.0.0.1", resolve));
@@ -189,7 +194,7 @@ export class MockChatSite {
 
   private async handle(req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse): Promise<void> {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
-    if (req.method === "GET" && (url.pathname === "/" || url.pathname.startsWith("/chat/"))) {
+    if (req.method === "GET" && !url.pathname.startsWith("/api/") && url.pathname !== "/captcha") {
       this.currentPathCid = url.pathname.startsWith("/chat/") ? url.pathname.slice(6) : "";
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       res.end(this.html(`http://${req.headers.host}`));

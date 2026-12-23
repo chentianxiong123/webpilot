@@ -24,6 +24,8 @@ export interface TargetRuntime {
   calls: number;
   busy: boolean;
   last_error: string;
+  /** 不影响本轮回答、但调用方应该知道的警告（如上次会话已不存在）。 */
+  warn: string;
 }
 
 export interface TargetStatus {
@@ -34,6 +36,7 @@ export interface TargetStatus {
   calls: number;
   busy: boolean;
   error: string;
+  warn: string;
 }
 
 export interface TargetSupervisorOptions {
@@ -42,6 +45,8 @@ export interface TargetSupervisorOptions {
   stateDir: string;
   rateLimit?: { max_rounds_per_day?: number; platform_cooldown_s?: number };
   pollIntervalMs?: number;
+  /** 发现 tab 停在平台首页而状态里有 cid 时，自动回到那个会话（默认 true）。 */
+  autoResume?: boolean;
 }
 
 export class TargetSupervisor {
@@ -116,6 +121,7 @@ export class TargetSupervisor {
     const pages = this.cdp.pages();
     this.attachPageListeners(pages);
     const next = new Map<string, TargetRuntime>();
+    const pendingResumes: Array<[TargetRuntime, string]> = [];
 
     for (const platform of this.opts.platforms) {
       const matching = pages.filter((page) => page.url().includes(platform.page_url_contains));
@@ -138,20 +144,44 @@ export class TargetSupervisor {
       const chat = new PlaywrightChatPage(page, platform);
       const state = new SessionStateStore(this.opts.stateDir, platform.key);
       const record = await state.load();
-      next.set(id, {
+      // 页面自己已经在某个会话里，就以页面为准（用户在手动浏览，不要拽回来）
+      const pageCid = await chat.currentCid().catch(() => "");
+      const runtime: TargetRuntime = {
         id,
         platform: platform.key,
         page,
         chat,
         state,
-        cid: record?.cid ?? "",
+        cid: pageCid || record?.cid || "",
         calls: record?.calls ?? 0,
         busy: false,
         last_error: "",
-      });
+        warn: "",
+      };
+      next.set(id, runtime);
+      if (!pageCid && record?.cid && this.opts.autoResume !== false && platform.conversation_mode !== "none") {
+        pendingResumes.push([runtime, record.cid]);
+      }
     }
 
+    // 先把运行时挂上再导航：resume 触发的 framenavigated 会再 reconcile 一次，
+    // 那时同 tab 已经能按 existing 复用，不会再续接一遍。
     this.targets = next;
+    for (const [runtime, cid] of pendingResumes) await this.resume(runtime, cid);
+  }
+
+  /** 回到上次的会话；会话真的没了就清掉失效 cid 并记一笔，不静默重发。 */
+  private async resume(runtime: TargetRuntime, cid: string): Promise<void> {
+    try {
+      await runtime.chat.resume(cid);
+      runtime.cid = cid;
+      runtime.last_error = "";
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      runtime.warn = `续接 ${cid} 失败，已改用新会话：${message}`;
+      runtime.cid = "";
+      await runtime.state.clear();
+    }
   }
 
   status(): TargetStatus[] {
@@ -163,6 +193,7 @@ export class TargetSupervisor {
       calls: target.calls,
       busy: target.busy,
       error: target.last_error,
+      warn: target.warn,
     }));
   }
 

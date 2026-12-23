@@ -313,11 +313,16 @@ suite("browser: 网页 URL 跳转后 reconcile 不重建运行时、不丢 busy"
 suite("browser: 事件驱动 reconcile：开/关 tab 自动发现与丢弃，无需轮询", async () => {
   const dir = await mkdtemp(join(tmpdir(), "webpilot-sup-close-"));
   const slotUrl = `${base}/?slot=reconcile`;
+  site.seedSession("abc12345", [
+    { role: "user", text: "上一轮的旧问题" },
+    { role: "assistant", text: "上一轮的旧回答" },
+  ]);
   await new SessionStateStore(dir, "mock").save({ cid: "abc12345", url: `${base}/chat/abc12345`, calls: 7 });
   const supervisor = new TargetSupervisor({
     cdpUrl,
     platforms: [platform({ page_url_contains: "?slot=reconcile" })],
     stateDir: dir,
+    autoResume: false, // 本用例只测 tab 事件；续接另有专门用例
   });
   const waitFor = async (predicate: () => boolean, ms = 2_000): Promise<boolean> => {
     const deadline = Date.now() + ms;
@@ -363,6 +368,71 @@ suite("browser: 事件驱动 reconcile：开/关 tab 自动发现与丢弃，无
   } finally {
     if (extra && !extra.isClosed()) await extra.close();
     await supervisor.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+suite("browser: 自动续接：tab 停在首页时回到状态里的会话", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "webpilot-sup-resume-"));
+  site.seedSession("abc12345", [
+    { role: "user", text: "上一轮的旧问题" },
+    { role: "assistant", text: "上一轮的旧回答" },
+  ]);
+  await new SessionStateStore(dir, "mock").save({ cid: "abc12345", url: `${base}/chat/abc12345`, calls: 7 });
+  const tab = await cdp!.getContext().newPage();
+  await tab.goto(`${base}/?slot=resume`, { waitUntil: "domcontentloaded" });
+  const supervisor = new TargetSupervisor({
+    cdpUrl,
+    // 用带 query 的会话 URL，导航后 tab 仍然只被这个平台匹配（mock 的 pages 顺序不可依赖）
+    platforms: [platform({ page_url_contains: "?slot=resume", conversation_url_fmt: "{base}/chat/{id}?slot=resume" })],
+    stateDir: dir,
+  });
+  try {
+    await supervisor.start();
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline) {
+      if (supervisor.status().some((item) => item.url.includes("/chat/abc12345"))) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const resumed = supervisor.status().find((item) => item.url.includes("/chat/abc12345"));
+    assert.ok(resumed, `没有自动续接：${JSON.stringify(supervisor.status())}`);
+    assert.equal(resumed.cid, "abc12345");
+    assert.equal(resumed.warn, "");
+    assert.equal(tab.url().includes("/chat/abc12345"), true);
+  } finally {
+    await supervisor.stop();
+    await tab.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+suite("browser: 续接失败（会话已不存在）→ 清掉失效 cid 并记 warn，不静默复用", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "webpilot-sup-stale-"));
+  const store = new SessionStateStore(dir, "mock");
+  await store.save({ cid: "deadbeef", url: `${base}/chat/deadbeef`, calls: 3 });
+  const slotUrl = `${base}/?slot=stale`;
+  const tab = await cdp!.getContext().newPage();
+  await tab.goto(slotUrl, { waitUntil: "domcontentloaded" });
+  const supervisor = new TargetSupervisor({
+    cdpUrl,
+    platforms: [platform({ page_url_contains: "?slot=stale", conversation_url_fmt: "{base}/chat/{id}?slot=stale" })],
+    stateDir: dir,
+  });
+  try {
+    await supervisor.start();
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline) {
+      const current = supervisor.status()[0];
+      if (current && current.warn !== "") break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const current = supervisor.status()[0]!;
+    assert.match(current.warn, /续接 deadbeef 失败/);
+    assert.equal(current.cid, "");
+    assert.equal(await store.load(), null);
+  } finally {
+    await supervisor.stop();
+    await tab.close();
     await rm(dir, { recursive: true, force: true });
   }
 });
@@ -472,6 +542,32 @@ suite("chatpage: 编辑器型代码块（行号栏/语言标签/复制按钮）�
   } finally {
     site.codeMirror = false;
   }
+});
+
+suite("chatpage: 等待回答只序列化最后一个气泡（count 仍是全部）", async () => {
+  // 等待循环每醒一次都要读回答区；长回答下把前面所有气泡重算一遍是纯浪费。
+  // 约定：lastOnly=true → 只返回最后一个气泡文本 + 全部气泡数。
+  await page.goto(`${base}/`, { waitUntil: "domcontentloaded" });
+  await page.evaluate(() => {
+    const box = document.getElementById("messages")!;
+    box.innerHTML = "";
+    for (const text of ["第一条", "第二条", "第三条"]) {
+      const div = document.createElement("div");
+      div.className = "ai-msg";
+      div.textContent = text;
+      box.appendChild(div);
+    }
+  });
+  const chat = new PlaywrightChatPage(page, platform());
+  const scan = (lastOnly: boolean) => (chat as unknown as {
+    assistantScan(lastOnly: boolean): Promise<{ count: number; texts: string[] }>;
+  }).assistantScan(lastOnly);
+  const last = await scan(true);
+  assert.equal(last.count, 3);
+  assert.deepEqual(last.texts, ["第三条"]);
+  const all = await scan(false);
+  assert.equal(all.count, 3);
+  assert.deepEqual(all.texts, ["第一条", "第二条", "第三条"]);
 });
 
 suite("chatpage: 同一回复里多个编辑器代码块相邻时各自围栏不能被粘在一起", async () => {

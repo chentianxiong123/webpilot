@@ -1,5 +1,5 @@
 /** 浏览器续接状态：每个平台独立 JSON，进程重启后可续。 */
-import { readFile } from "node:fs/promises";
+import { readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { FileMutex, atomicWriteFile } from "./file_lock.ts";
 
@@ -41,5 +41,14 @@ export class SessionStateStore {
     };
     await this.fileLock.run(() => atomicWriteFile(this.file, JSON.stringify(full, null, 2)));
     return full;
+  }
+
+  /** 会话确实没了（用户清空历史/服务端删除）时清掉失效记录，别让它一直拖着旧 cid。 */
+  async clear(): Promise<void> {
+    await this.fileLock.run(async () => {
+      await unlink(this.file).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+      });
+    });
   }
 }

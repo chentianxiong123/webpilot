@@ -116,7 +116,7 @@
 - `tests/config_profiles_more.test.ts`：多平台配置、profile 启动参数
 - `tests/e2e_mock.test.ts`：真实 Chrome headless + mock 网页 + 真实 HTTP/SSE 网关 + 模拟 pi 外部执行工具/回灌
 
-最近一次全量结果：**446 passed，0 failed，typecheck 0 错**。
+最近一次全量结果：**449 passed，0 failed，typecheck 0 错**。
 
 ## 3. 关键决策记录
 
@@ -308,10 +308,11 @@
      - 最终回答
    - 修正平台配置和真实 selector；把验证结果写入文档。
 
-2. **接入自动 resume**
-   - `TargetSupervisor` reconcile 加载状态后，若配置启用且有 cid，显式调用 `page.resume(cid)`。
-   - 或者提供 `supervisor.resume(platform, cid)` 与 HTTP/CLI 入口。
-   - 保持“cid 为空拒绝续接”的约束。
+2. ~~接入自动 resume~~（已做）
+   - reconcile 新建运行时若发现「tab 停在平台首页 + 状态里有 cid + 非 none 模式」，自动 `page.resume(cid)`；
+     页面自己已在某个会话时以页面为准，不把用户拽回去。
+   - 续接失败（会话已不存在/无历史）→ 清掉失效 cid、记 `status().warn`，**不静默复用旧 cid**。
+   - 关闭开关：`new TargetSupervisor({ autoResume: false })`；保持「cid 为空拒绝续接」的约束。
 
 3. ~~优化 `waitAnswer` DOM 性能~~（已做：页面内 MutationObserver 唤醒 + Supervisor 事件驱动）
    - 剩余：每次醒来仍整段 `assistantTexts()` 序列化，老项目那套「状态机全放页面内、Node 只 await 一个 Promise」未移植。

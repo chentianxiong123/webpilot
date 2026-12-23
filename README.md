@@ -84,6 +84,12 @@ NEWAPI_MODEL=agnes/agnes-3.0-flash NEWAPI_STATE_DIR=/tmp/webpilot-newapi-service
 它输出 CDP 地址、页面 URL、当前模型、输入框/发送/清空按钮状态、页面上已有几条回答、
 `limits.json`（每日轮次与冷却）和 `usage.json`（累计 token 账本）；有问题就 `ok:false` 并列出 `problems`。
 
+### 会话续接
+
+`serve` 启动时会读 `state_dir/sessions/<平台>.json`。如果那个 tab 停在平台首页、状态里有 cid，
+webpilot 会自动回到上次那个会话（`autoResume`，默认开；`new TargetSupervisor({ autoResume: false })` 可关）。
+续接失败（会话被清空/服务端删了）时清掉失效 cid，并在 `status().warn` 里写明，**不会静默拿旧 cid 硬发**。
+
 ### usage 与 tool_choice
 
 - `usage` 是按字符估算的（汉字 1 字 1 token、其余 2 字 1 token），口径见 `docs/usage.md`；`serve` 还会累计到 `state_dir/usage.json`。
