@@ -6,6 +6,7 @@ import { OpenAiServer } from "./server.ts";
 import { setLogger } from "./log.ts";
 import { UsageLedger } from "./usage.ts";
 import { TargetSupervisor } from "./targets.ts";
+import { RATE_LIMIT_DEFAULTS } from "./rate_limits.ts";
 import { ProfileManager } from "./profiles.ts";
 import { waitForCdp } from "./browser.ts";
 
@@ -136,7 +137,8 @@ async function main(): Promise<void> {
     console.log(`webpilot OpenAI API: ${base}/v1`);
     // 把护栏参数打在日志里：撞上限时一眼能看出是多少、在哪。
     console.log(
-      `限速：每日 ${rateLimit.max_rounds_per_day ?? "默认"} 轮 / 失败冷却 ${rateLimit.platform_cooldown_s ?? "默认"}s，`
+      `限速：每日 ${rateLimit.max_rounds_per_day ?? RATE_LIMIT_DEFAULTS.max_rounds_per_day} 轮 / `
+      + `失败冷却 ${rateLimit.platform_cooldown_s ?? RATE_LIMIT_DEFAULTS.platform_cooldown_s}s，`
       + `计数文件 ${stateDir}/limits.json`,
     );
     return;

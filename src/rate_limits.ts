@@ -21,7 +21,7 @@ export interface RateLimitSettings {
 }
 
 // 默认按「一天 1000 轮」兜底：这是防跑飞的护栏，不是业务限额（40 轮一天连自测都不够）。
-const DEFAULTS: RateLimitSettings = { max_rounds_per_day: 1000, platform_cooldown_s: 300 };
+export const RATE_LIMIT_DEFAULTS: RateLimitSettings = { max_rounds_per_day: 1000, platform_cooldown_s: 300 };
 
 export class PlatformRateLimiter {
   private readonly file: string;
@@ -63,7 +63,7 @@ export class PlatformRateLimiter {
 
   async assertAvailable(platform: string, settings: Partial<RateLimitSettings> = {}): Promise<void> {
     return await this.withFile(async () => {
-      const merged = { ...DEFAULTS, ...settings };
+      const merged = { ...RATE_LIMIT_DEFAULTS, ...settings };
       const data = await this.load();
       const until = data.cooldown_until[platform] ?? 0;
       if (until > this.now()) {
@@ -87,7 +87,7 @@ export class PlatformRateLimiter {
   }
 
   async recordFailure(platform: string, settings: Partial<RateLimitSettings> = {}): Promise<void> {
-    const merged = { ...DEFAULTS, ...settings };
+    const merged = { ...RATE_LIMIT_DEFAULTS, ...settings };
     if (merged.platform_cooldown_s <= 0) return;
     await this.withFile(async () => {
       const data = await this.load();
