@@ -3,11 +3,15 @@ import type { BrowserContext, Page } from "playwright";
 import { CdpSession } from "./browser.ts";
 import { PlaywrightChatPage } from "./chatpage.ts";
 import type { ChatPlatformConfig } from "./config.ts";
-import { TranscriptStore } from "./transcript.ts";
+import { SessionPool, type SessionSetup } from "./sessions.ts";
+import { log } from "./log.ts";
+
+/** 这一轮发的是哪一种设定：identity=自我介绍、tools=工具说明。 */
+export type SetupStage = keyof SessionSetup;
 import { BrowserError } from "./errors.ts";
 import { KeyedMutex } from "./locks.ts";
 import { PlatformRateLimiter } from "./rate_limits.ts";
-import { SessionStateStore } from "./session_state.ts";
+
 
 export interface ChatResult {
   answer: string;
@@ -22,9 +26,7 @@ export interface TargetRuntime {
   platform: string;
   page: Page;
   chat: PlaywrightChatPage;
-  state: SessionStateStore;
-  /** 逐轮流水账：计费口径的唯一来源（发进去的 + 答出来的）。 */
-  transcript: TranscriptStore;
+
   cid: string;
   calls: number;
   busy: boolean;
@@ -58,6 +60,7 @@ export class TargetSupervisor {
   private readonly opts: TargetSupervisorOptions;
   private cdp: CdpSession | null = null;
   private targets = new Map<string, TargetRuntime>();
+  private readonly sessions: SessionPool;
   private locks = new KeyedMutex();
   private limiter: PlatformRateLimiter;
   private timer: NodeJS.Timeout | null = null;
@@ -70,6 +73,7 @@ export class TargetSupervisor {
   constructor(opts: TargetSupervisorOptions) {
     if (opts.platforms.length === 0) throw new BrowserError("至少需要一个平台配置");
     this.opts = opts;
+    this.sessions = new SessionPool(opts.stateDir);
     this.limiter = new PlatformRateLimiter(opts.stateDir);
   }
 
@@ -147,9 +151,7 @@ export class TargetSupervisor {
         continue;
       }
       const chat = new PlaywrightChatPage(page, platform);
-      const state = new SessionStateStore(this.opts.stateDir, platform.key);
-      const transcript = new TranscriptStore(this.opts.stateDir, platform.key);
-      const record = await state.load();
+      const record = await this.sessions.get(platform.key);
       // 页面自己已经在某个会话里，就以页面为准（用户在手动浏览，不要拽回来）
       const pageCid = await chat.currentCid().catch(() => "");
       const runtime: TargetRuntime = {
@@ -157,8 +159,6 @@ export class TargetSupervisor {
         platform: platform.key,
         page,
         chat,
-        state,
-        transcript,
         cid: pageCid || record?.cid || "",
         calls: record?.calls ?? 0,
         busy: false,
@@ -187,7 +187,7 @@ export class TargetSupervisor {
       const message = error instanceof Error ? error.message : String(error);
       runtime.warn = `续接 ${cid} 失败，已改用新会话：${message}`;
       runtime.cid = "";
-      await runtime.state.clear();
+      await this.sessions.clear(runtime.platform);
     }
   }
 
@@ -217,14 +217,18 @@ export class TargetSupervisor {
    * 只负责把文本送进网页并拿回原始回答；不解析/不执行工具块。
    * 工具块由 OpenAI 入口转成 tool_calls 交给外部客户端（如 pi）执行。
    */
-  /** 这一页对话里已经发过哪些设定（只读，不动页面）。 */
+  /**
+   * 这一页对话里已经发过哪些设定。**从会话池读，不扫页面**——
+   * 站点会把旧气泡卸载，扫页面就会把老会话误判成新会话，然后每两句话重发一次工具说明。
+   */
   async setupState(platformKey: string): Promise<{ identity: boolean; tools: boolean }> {
     const target = [...this.targets.values()].find((item) => item.platform === platformKey);
     if (!target) throw new BrowserError(`平台 ${platformKey} 没有打开的 tab`);
-    return await target.chat.setupState();
+    const entry = await this.sessions.get(platformKey);
+    return entry?.setup ?? { identity: false, tools: false };
   }
 
-  async chat(platformKey: string, text: string): Promise<ChatResult> {
+  async chat(platformKey: string, text: string, stage?: SetupStage): Promise<ChatResult> {
     const target = [...this.targets.values()].find((item) => item.platform === platformKey);
     if (!target) throw new BrowserError(`平台 ${platformKey} 没有打开的 tab`);
     return await this.locks.run(platformKey, async () => {
@@ -232,30 +236,43 @@ export class TargetSupervisor {
       target.busy = true;
       target.last_error = "";
       try {
+        const t0 = Date.now();
         await target.chat.waitReady();
         await target.chat.ensureLoggedIn();
-        // 计量口径在自己手里：我们发进去的 + 它答出来的，逐轮累积，不看 DOM。
-        // DOM 只用来发现「会话被清空」（一条消息都没有）和「换了会话」（cid 变了）→ 累计归零。
+        log(`  ${target.platform} 就绪 ${Date.now() - t0}ms`);
+        // 会话状态全在会话池里（老项目 SessionPool 那套）：设定发过没有、上下文累计多少，
+        // 都由我们自己记。DOM 只在两处被问一句：会话是不是被清空了、cid 是不是变了。
+        const platformKey = target.platform;
         const cidBefore = await target.chat.currentCid().catch(() => "");
-        const previous = await target.state.load();
         const size = await target.chat.conversationSize().catch(() => -1);
-        const changedConversation = Boolean(cidBefore && previous?.cid && cidBefore !== previous.cid);
-        if (size === 0 || changedConversation) await target.transcript.reset(cidBefore);
-        if (size > 0 && (await target.transcript.contextTokens()) === 0) {
-          // 账本还是空的但页面已有历史：先用页面下限当一次种子，之后纯自己累计。
-          await target.transcript.seed(cidBefore, await target.chat.conversationTokens().catch(() => 0));
+        const previous = await this.sessions.get(platformKey);
+        const switched = Boolean(cidBefore && previous?.cid && cidBefore !== previous.cid);
+        if (size === 0 || switched || !previous) {
+          await this.sessions.begin(platformKey, { cid: cidBefore, url: target.page.url() });
         }
-        const cachedTokens = await target.transcript.contextTokens();
+        const before = await this.sessions.get(platformKey);
+        if (size > 0 && (before?.context_tokens ?? 0) === 0) {
+          // 账本还是空的但页面已有历史：先用页面下限当一次种子，之后纯自己累计。
+          await this.sessions.seed(platformKey, await target.chat.conversationTokens().catch(() => 0));
+        }
+        const cachedTokens = (await this.sessions.get(platformKey))?.context_tokens ?? 0;
         await target.chat.send(text);
+        log(`  ${target.platform} 已发送 ${Date.now() - t0}ms（缓存前缀 ${cachedTokens} token）`);
+        // 发出去了就把设定标记记上（页面里已经有了，后面别再重复发）。
+        if (stage) await this.sessions.markSetup(platformKey, { [stage]: true });
         const answer = await target.chat.waitAnswer(text);
+        log(`  ${target.platform} 收到回答 ${Date.now() - t0}ms（${answer.length} 字）`);
         const cid = await target.chat.currentCid().catch(() => "");
         const url = target.page.url();
         target.cid = cid;
-        await target.transcript.recordTurn({ cid: cid || cidBefore, sent: text, answer });
-        if (cid) {
-          const record = await target.state.save({ cid, url, calls: (previous?.calls ?? 0) + 1 });
-          target.calls = record.calls;
-        }
+        const entry = await this.sessions.recordTurn(platformKey, {
+          cid: cid || cidBefore,
+          url,
+          sent: text,
+          answer,
+          ...(stage === "identity" ? { title: text.split("\n")[0] ?? "" } : {}),
+        });
+        target.calls = entry.calls;
         await this.limiter.recordSuccess(platformKey);
         return { answer, cid, url, cachedTokens };
       } catch (error) {

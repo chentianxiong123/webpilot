@@ -19,10 +19,20 @@ import { buildFirstRoundPrompt, buildToolsMessage } from "./tool_prompt.ts";
 import { log } from "./log.ts";
 import { estimateUsage, type UsageLedger } from "./usage.ts";
 
+/** 这一轮发的是哪一种设定：identity=自我介绍、tools=工具说明。 */
+export type SetupStage = "identity" | "tools";
+
 export interface ChatBackend {
   models(): string[];
-  /** 发送文本到网页，返回原始回答；工具不在这里执行。 */
-  ask(platform: string, text: string): Promise<{ answer: string; cid?: string; url?: string; cachedTokens?: number }>;
+  /**
+   * 发送文本到网页，返回原始回答；工具不在这里执行。
+   * `stage` 标出这轮发的是设定（发成功后后端要把它记进会话池，之后不再重发）。
+   */
+  ask(
+    platform: string,
+    text: string,
+    stage?: SetupStage,
+  ): Promise<{ answer: string; cid?: string; url?: string; cachedTokens?: number }>;
   /**
    * 这一页对话里已经发过哪些“设定”（自我介绍 / 工具说明）。
    * 给了就按它决定这轮要不要重发；不给（测试里的假后端）就当都没发过。
@@ -179,14 +189,14 @@ export class OpenAiServer {
         const firstPrompt = buildFirstRoundPrompt(pagePrompt);
         sent.push(firstPrompt);
         log(`  轮1：用户的话 + 身份提示（这一轮不给工具）`);
-        await this.opts.backend.ask(platform, firstPrompt);
+        await this.opts.backend.ask(platform, firstPrompt, "identity");
         const toolsMessage = buildToolsMessage(tools);
         if (!toolsMessage) {
           return json(res, 400, makeOpenAiError("tools 里没有可用的工具名"));
         }
         sent.push(toolsMessage);
         log(`  轮2：工具说明`);
-        result = await this.opts.backend.ask(platform, toolsMessage);
+        result = await this.opts.backend.ask(platform, toolsMessage, "tools");
       } else if (body.tool_choice !== "none" && tools && tools.length > 0 && !setup.tools) {
         // 身份已经介绍过、工具还没给过：只补工具说明，不重复自我介绍。
         const toolsMessage = buildToolsMessage(tools);

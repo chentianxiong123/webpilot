@@ -20,7 +20,6 @@ import {
 import { KeyedMutex } from "./locks.ts";
 import { log } from "./log.ts";
 import { estimateTokens } from "./usage.ts";
-import { IDENTITY_MARKER, TOOLS_MARKER } from "./tool_prompt.ts";
 
 interface AnswerBaseline {
   count: number;
@@ -392,13 +391,8 @@ export class PlaywrightChatPage {
   }
 
   /**
-   * 这一页对话里已经发过哪些“设定”。
-   * 网页会话本身就是上下文，自我介绍和工具说明只该在这个会话里出现一次；
-   * 每轮都重发等于每轮都在跟模型强调规则（真机实测会被用户骂）。
-   */
-  /**
-   * 页面上还有几条消息（用户行 + 回答行）。
-   * **只用来判断「会话是不是被清空了」**，不参与计量——站点会销毁旧气泡，DOM 量不准。
+   * 页面上还有几条消息（用户行 + 回答行）。**只用来判断会话是不是被清空了**，不参与计量：
+   * 站点会卸载旧气泡，DOM 量不准。
    */
   async conversationSize(): Promise<number> {
     const userSelectors = selectorCandidates(this.config.user_selector);
@@ -412,8 +406,8 @@ export class PlaywrightChatPage {
   }
 
   /**
-   * 页面上已有内容的 token 估算。**只在流水账为空时当一次种子用**（下限），
-   * 之后一律用我们自己的流水账累计——DOM 会丢消息，不能每轮都信它。
+   * 页面上已有内容的 token 估算。**只在会话池为空时当一次种子用**（下限），
+   * 之后一律用会话池里的流水累计——DOM 会丢消息，不能每轮都信它。
    */
   async conversationTokens(): Promise<number> {
     const userSelectors = selectorCandidates(this.config.user_selector);
@@ -426,23 +420,6 @@ export class PlaywrightChatPage {
       return out;
     }, { userSelectors, answerSelectors });
     return estimateTokens(texts.join("\n"));
-  }
-
-  async setupState(): Promise<{ identity: boolean; tools: boolean }> {
-    const selectors = selectorCandidates(this.config.user_selector);
-    if (selectors.length === 0) return { identity: false, tools: false };
-    const texts = await this.page.evaluate((selectors) => {
-      const out: string[] = [];
-      for (const sel of selectors) {
-        for (const el of Array.from(document.querySelectorAll(sel))) out.push((el as HTMLElement).innerText || "");
-      }
-      return out;
-    }, selectors);
-    const joined = texts.join("\n");
-    return {
-      identity: joined.includes(IDENTITY_MARKER) || joined.includes("乐于助人的软件工程助手"),
-      tools: joined.includes(TOOLS_MARKER),
-    };
   }
 
   /** 当前页面上的用户消息条数（无 user_selector 时返回 0）。 */
@@ -890,18 +867,27 @@ export class PlaywrightChatPage {
 
     while (Date.now() < deadline) {
       await this.assertNoCaptcha();
-      if (!(await this.promptVisible(prompt))) {
-        await this.waitForDomEvent(cfg.poll_ms);
-        continue;
-      }
-
       // 不要按 prompt 过滤答案：模型可能原样回复用户输入（如“你好”→“你好”）。
       // 只取最后一个气泡：新气泡出现（count 变大）就是本轮回答，没变大就看末条是否变了。
       const snapshot = await this.assistantScan(true);
       const lastText = snapshot.texts.at(-1) ?? "";
-      const rawCandidate = snapshot.count > this.baseline!.count
-        ? lastText
-        : (lastText !== this.baseline!.last ? lastText : "");
+      const newBubble = snapshot.count > this.baseline!.count;
+      // 判「发出去了没有」有两个证据：用户行变多，或者**回答气泡已经多了一个**。
+      // 后者更强——站点会把旧气泡卸载、把代码块渲染成带行号/语言标签的样子，
+      // 光比文本会判失败（真机踩过：消息发出去了、模型也答完了，这里却一直认为没发出，等到超时）。
+      const visible = newBubble || (await this.promptVisible(prompt));
+      if (Date.now() - lastBeat > 10_000) {
+        lastBeat = Date.now();
+        log(
+          `[wait] ${this.config.key} 已等 ${Math.round((Date.now() - startedAt) / 1000)}s：`
+          + `发出=${visible ? "是" : "否"} 气泡=${snapshot.count}(基线 ${this.baseline!.count}) 新气泡=${newBubble ? "是" : "否"}`,
+        );
+      }
+      if (!visible) {
+        await this.waitForDomEvent(cfg.poll_ms);
+        continue;
+      }
+      const rawCandidate = newBubble ? lastText : (lastText !== this.baseline!.last ? lastText : "");
       const candidate = rawCandidate ? this.normalizeAnswer(rawCandidate, cfg.anchor_normalize) : "";
       if (candidate !== last) {
         last = candidate;
@@ -914,14 +900,6 @@ export class PlaywrightChatPage {
         continue;
       }
       if (Boolean(cfg.done_text) && candidate.includes(cfg.done_text)) return clamp(candidate);
-      // 卡住时（>10s 没返回）每 10s 打一行心跳，日志里能看出到底卡在哪一步。
-      if (Date.now() - lastBeat > 10_000) {
-        lastBeat = Date.now();
-        log(
-          `[wait] ${this.config.key} 已等 ${Math.round((Date.now() - startedAt) / 1000)}s：`
-          + `气泡=${snapshot.count}(基线 ${this.baseline!.count}) 文本=${candidate.length}字 安静=${quietFor}ms`,
-        );
-      }
       // 只有语言标签的代码块外壳：还没渲染出正文，别把它当答案
       if (await this.codeBlockShellPending()) {
         await this.waitForDomEvent(cfg.poll_ms);

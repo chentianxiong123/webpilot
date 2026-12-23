@@ -7,7 +7,7 @@ import { KeyedMutex } from "../src/locks.ts";
 import { PlatformRateLimiter } from "../src/rate_limits.ts";
 import { ProfileManager } from "../src/profiles.ts";
 import { RateLimitError } from "../src/errors.ts";
-import { SessionStateStore } from "../src/session_state.ts";
+import { SessionPool } from "../src/sessions.ts";
 import { FileMutex } from "../src/file_lock.ts";
 
 async function tmp(): Promise<string> {
@@ -134,12 +134,17 @@ test("跨进程状态锁：两个 limiter 实例并发写 limits.json 不丢更�
 test("跨进程状态锁：并发写 session 文件不损坏 JSON", async () => {
   const dir = await tmp();
   try {
-    const a = new SessionStateStore(dir, "mock");
-    const b = new SessionStateStore(dir, "mock");
-    await Promise.all(Array.from({ length: 20 }, (_, i) => (i % 2 === 0 ? a : b).save({ cid: `c${i}`, url: `u${i}`, calls: i })));
-    const loaded = await a.load();
+    const a = new SessionPool(dir);
+    const b = new SessionPool(dir);
+    await Promise.all(Array.from({ length: 20 }, (_, i) => (i % 2 === 0 ? a : b).recordTurn("mock", {
+      cid: `c${i}`, url: `u${i}`, sent: "问", answer: "答",
+    })));
+    const loaded = await a.get("mock");
     assert.ok(loaded && /^c\d+$/.test(loaded.cid));
-    assert.deepEqual((await readdir(join(dir, "sessions"))).filter((f) => f.endsWith(".tmp") || f.endsWith(".lock")), []);
+    assert.equal(loaded.turns, 20);
+    assert.equal(loaded.calls, 20);
+    assert.equal(loaded.log.length, 20);
+    assert.deepEqual((await readdir(join(dir))).filter((f) => f.endsWith(".tmp") || f.endsWith(".lock")), []);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

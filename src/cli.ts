@@ -120,7 +120,7 @@ async function main(): Promise<void> {
     const server = new OpenAiServer({
       backend: {
         models: () => platforms.map((p) => p.key),
-        ask: (model, text) => supervisor.chat(model, text),
+        ask: (model, text, stage) => supervisor.chat(model, text, stage),
         setupState: (model) => supervisor.setupState(model),
       },
       port,

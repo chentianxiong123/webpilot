@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { OpenAiServer } from "../src/server.ts";
 import { UsageLedger, estimateTokens, estimateUsage } from "../src/usage.ts";
-import { TranscriptStore } from "../src/transcript.ts";
+import { SessionPool } from "../src/sessions.ts";
 
 const bashTool = {
   type: "function" as const,
@@ -329,45 +329,51 @@ test("usage: 按会话分项（对应老项目 sessions.json 的每会话用量�
   }
 });
 
-test("transcript: 逐轮流水账——我们发的 + 它答的，自己累计", async () => {
+test("sessions: 会话池——逐轮流水自己累计，设定状态自己记", async () => {
   const dir = await mkdtemp(join(tmpdir(), "webpilot-tr-"));
   try {
-    const store = new TranscriptStore(dir, "mock");
-    assert.equal(await store.contextTokens(), 0);
-    await store.recordTurn({ cid: "c1", sent: "第一问", answer: "第一答" });
-    const one = await store.load();
+    const pool = new SessionPool(dir);
+    assert.equal(await pool.get("mock"), null);
+    const begin = await pool.begin("mock", { cid: "c1", url: "u1" });
+    assert.deepEqual(begin.setup, { identity: false, tools: false });
+    assert.equal(begin.context_tokens, 0);
+
+    await pool.markSetup("mock", { identity: true });
+    await pool.recordTurn("mock", { cid: "c1", url: "u1", sent: "第一问", answer: "第一答", title: "第一问" });
+    const one = (await pool.get("mock"))!;
     assert.equal(one.turns, 1);
+    assert.equal(one.calls, 1);
+    assert.equal(one.title, "第一问");
     assert.equal(one.sent_tokens, estimateTokens("第一问"));
     assert.equal(one.answer_tokens, estimateTokens("第一答"));
     assert.equal(one.context_tokens, one.sent_tokens + one.answer_tokens);
-    assert.equal(one.log.length, 1);
+    assert.deepEqual(one.setup, { identity: true, tools: false });
     assert.equal(one.log[0]!.sent_chars, 3);
 
-    await store.recordTurn({ cid: "c1", sent: "第二问", answer: "第二答" });
-    const two = await store.load();
+    await pool.recordTurn("mock", { cid: "c1", url: "u1", sent: "第二问", answer: "第二答" });
+    const two = (await pool.get("mock"))!;
     assert.equal(two.turns, 2);
     assert.equal(two.context_tokens, one.context_tokens + estimateTokens("第二问") + estimateTokens("第二答"));
-    // 下一轮的缓存前缀就是这里
-    assert.equal(await store.contextTokens(), two.context_tokens);
+    assert.equal(two.title, "第一问", "标题取首轮，不覆盖");
 
-    // 换会话/清空 → 归零，日志也跟着重开
-    await store.reset("c2");
-    const reset = await store.load();
+    // 换会话/清空 → 一切归零（设定要重发、上下文从头记）
+    const reset = await pool.begin("mock", { cid: "c2" });
     assert.equal(reset.context_tokens, 0);
     assert.equal(reset.turns, 0);
     assert.equal(reset.log.length, 0);
     assert.equal(reset.cid, "c2");
+    assert.deepEqual(reset.setup, { identity: false, tools: false });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
 
-test("transcript: 流水只保留最近 200 轮，累计值不受影响", async () => {
+test("sessions: 流水只保留最近 200 轮，累计值不受影响", async () => {
   const dir = await mkdtemp(join(tmpdir(), "webpilot-tr-cap-"));
   try {
-    const store = new TranscriptStore(dir, "mock");
-    for (let i = 0; i < 205; i += 1) await store.recordTurn({ cid: "c1", sent: "问", answer: "答" });
-    const data = await store.load();
+    const store = new SessionPool(dir);
+    for (let i = 0; i < 205; i += 1) await store.recordTurn("mock", { cid: "c1", url: "u1", sent: "问", answer: "答" });
+    const data = (await store.get("mock"))!;
     assert.equal(data.turns, 205);
     assert.equal(data.log.length, 200);
     assert.equal(data.context_tokens, 205 * (estimateTokens("问") + estimateTokens("答")));

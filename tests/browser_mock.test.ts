@@ -11,10 +11,9 @@ import { CdpSession } from "../src/browser.ts";
 import { PlaywrightChatPage } from "../src/chatpage.ts";
 import { DEFAULT_PLATFORM, type ChatPlatformConfig } from "../src/config.ts";
 import { BrowserError, CaptchaError, LoginExpiredError, SessionLostError } from "../src/errors.ts";
-import { SessionStateStore } from "../src/session_state.ts";
+import { SessionPool } from "../src/sessions.ts";
 import { TargetSupervisor } from "../src/targets.ts";
 import { MockChatSite } from "./mock_chat_site.ts";
-import { TranscriptStore } from "../src/transcript.ts";
 import { estimateTokens } from "../src/usage.ts";
 
 const CHROME = process.env.CHROME_PATH || "/usr/bin/google-chrome";
@@ -192,16 +191,18 @@ suite("browser: 网页回答原样保留，多工具块交给外部解析", asyn
   assert.deepEqual(parsed.calls.map((c) => c.name), ["Write", "Read"]);
 });
 
-suite("browser: 续接状态按平台独立持久化", async () => {
+suite("browser: 会话池按平台独立持久化", async () => {
   const dir = await mkdtemp(join(tmpdir(), "webpilot-state-"));
   try {
-    const store = new SessionStateStore(dir, "mock");
-    const saved = await store.save({ cid: "c00000001", url: `${base}/chat/c00000001`, calls: 2 });
-    assert.equal(saved.platform, "mock");
-    assert.equal((await store.load())?.cid, "c00000001");
-    const other = new SessionStateStore(dir, "other");
-    assert.equal(await other.load(), null);
-    await assert.rejects(() => store.save({ cid: "", url: "", calls: 0 }), /cid 为空/);
+    const pool = new SessionPool(dir);
+    await pool.begin("mock", { cid: "c00000001", url: `${base}/chat/c00000001` });
+    await pool.markSetup("mock", { identity: true });
+    await pool.recordTurn("mock", { cid: "c00000001", url: `${base}/chat/c00000001`, sent: "问", answer: "答" });
+    const loaded = await pool.get("mock");
+    assert.equal(loaded?.cid, "c00000001");
+    assert.equal(loaded?.calls, 1);
+    assert.deepEqual(loaded?.setup, { identity: true, tools: false });
+    assert.equal(await new SessionPool(dir).get("other"), null);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -319,7 +320,7 @@ suite("browser: 事件驱动 reconcile：开/关 tab 自动发现与丢弃，无
     { role: "user", text: "上一轮的旧问题" },
     { role: "assistant", text: "上一轮的旧回答" },
   ]);
-  await new SessionStateStore(dir, "mock").save({ cid: "abc12345", url: `${base}/chat/abc12345`, calls: 7 });
+  await new SessionPool(dir).begin("mock", { cid: "abc12345", url: `${base}/chat/abc12345`, calls: 7 });
   const supervisor = new TargetSupervisor({
     cdpUrl,
     platforms: [platform({ page_url_contains: "?slot=reconcile" })],
@@ -380,7 +381,7 @@ suite("browser: 自动续接：tab 停在首页时回到状态里的会话", asy
     { role: "user", text: "上一轮的旧问题" },
     { role: "assistant", text: "上一轮的旧回答" },
   ]);
-  await new SessionStateStore(dir, "mock").save({ cid: "abc12345", url: `${base}/chat/abc12345`, calls: 7 });
+  await new SessionPool(dir).begin("mock", { cid: "abc12345", url: `${base}/chat/abc12345` });
   const tab = await cdp!.getContext().newPage();
   await tab.goto(`${base}/?slot=resume`, { waitUntil: "domcontentloaded" });
   const supervisor = new TargetSupervisor({
@@ -410,8 +411,8 @@ suite("browser: 自动续接：tab 停在首页时回到状态里的会话", asy
 
 suite("browser: 续接失败（会话已不存在）→ 清掉失效 cid 并记 warn，不静默复用", async () => {
   const dir = await mkdtemp(join(tmpdir(), "webpilot-sup-stale-"));
-  const store = new SessionStateStore(dir, "mock");
-  await store.save({ cid: "deadbeef", url: `${base}/chat/deadbeef`, calls: 3 });
+  const store = new SessionPool(dir);
+  await store.begin("mock", { cid: "deadbeef", url: `${base}/chat/deadbeef` });
   const slotUrl = `${base}/?slot=stale`;
   const tab = await cdp!.getContext().newPage();
   await tab.goto(slotUrl, { waitUntil: "domcontentloaded" });
@@ -431,7 +432,7 @@ suite("browser: 续接失败（会话已不存在）→ 清掉失效 cid 并记 
     const current = supervisor.status()[0]!;
     assert.match(current.warn, /续接 deadbeef 失败/);
     assert.equal(current.cid, "");
-    assert.equal(await store.load(), null);
+    assert.equal(await store.get("mock"), null, "续接失败要清掉这个平台的会话记录");
   } finally {
     await supervisor.stop();
     await tab.close();
@@ -636,7 +637,7 @@ suite("browser: 缓存前缀由自己的流水账累积（不看 DOM 量）", as
   site.delayMs = 0;
   const dir = await mkdtemp(join(tmpdir(), "webpilot-cache-"));
   const supervisor = new TargetSupervisor({ cdpUrl, platforms: [platform()], stateDir: dir, pollIntervalMs: 60_000 });
-  const store = new TranscriptStore(dir, "mock");
+  const store = new SessionPool(dir);
   try {
     await supervisor.start();
     const page = supervisor.pages()[0]!;
@@ -647,14 +648,14 @@ suite("browser: 缓存前缀由自己的流水账累积（不看 DOM 量）", as
 
     const first = await supervisor.chat("mock", "第一句话");
     assert.equal(first.cachedTokens, 0, "空会话前缀应为 0");
-    const after1 = await store.load();
+    const after1 = (await store.get("mock"))!;
     assert.equal(after1.turns, 1);
     assert.equal(after1.context_tokens, estimateTokens("第一句话") + estimateTokens("收到"));
     assert.equal(after1.log[0]!.sent_chars, "第一句话".length);
 
     const second = await supervisor.chat("mock", "第二句话");
     assert.equal(second.cachedTokens, after1.context_tokens, "前缀 = 上一轮结束时的上下文总量");
-    const after2 = await store.load();
+    const after2 = (await store.get("mock"))!;
     assert.equal(after2.turns, 2);
     assert.equal(after2.context_tokens, after1.context_tokens + estimateTokens("第二句话") + estimateTokens("收到"));
 
@@ -667,9 +668,9 @@ suite("browser: 缓存前缀由自己的流水账累积（不看 DOM 量）", as
     assert.equal(third.cachedTokens, after2.context_tokens);
 
     // 换了会话（cid 变了）→ 旧账清零，页面已有历史时用 DOM 下限当一次种子（留痕 seeded）
-    await new SessionStateStore(dir, "mock").save({ cid: "c0000dead", url: `${base}/chat/c0000dead`, calls: 9 });
+    await new SessionPool(dir).begin("mock", { cid: "c0000dead", url: `${base}/chat/c0000dead` });
     const switched = await supervisor.chat("mock", "换会话后的第一句");
-    const afterSwitch = await store.load();
+    const afterSwitch = (await store.get("mock"))!;
     assert.equal(afterSwitch.turns, 1, "换会话后流水从 1 重新记");
     assert.equal(afterSwitch.seeded, true, "起点应标记为来自页面种子");
     assert.ok((switched.cachedTokens ?? 0) > 0, "换会话时页面已有历史，前缀应是种子值");
@@ -684,5 +685,26 @@ suite("browser: 缓存前缀由自己的流水账累积（不看 DOM 量）", as
   } finally {
     await supervisor.stop();
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+suite("chatpage: 判不出“发出去了”时，只要回答气泡多了一个就不能死等", async () => {
+  // 真机踩到的坑：工具结果那段文本被站点渲染成「bash 的结果：+ PLAINTEXT + 行号 + 正文」，
+  // 文本比对必然失败；站点若又不让用户行计数增长，旧逻辑就认为「没发出去」，一直等到超时——
+  // 而页面上答案早就出来了（实测等了 180s，答案 6 秒就到了）。
+  site.replies.length = 0;
+  site.defaultReply = "已经答完了";
+  site.delayMs = 0;
+  const page = await cdp!.getContext().newPage();
+  await page.goto(base, { waitUntil: "domcontentloaded" });
+  try {
+    const chat = new PlaywrightChatPage(page, platform());
+    // 强制“判不出已发送”：这就是真机那种状态
+    (chat as any).promptVisible = async () => false;
+    await chat.send("bash 的结果：\n\n正文");
+    const answer = await chat.waitAnswer("bash 的结果：\n\n正文", 5_000);
+    assert.equal(answer, "已经答完了", "新气泡出现了就应该返回，而不是等超时");
+  } finally {
+    await page.close();
   }
 });
