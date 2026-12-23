@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { loadAppConfigFile, type ChatPlatformConfig } from "./config.ts";
 import { buildOpenAiToolCall, parseToolBlocks } from "./tool_format.ts";
 import { OpenAiServer } from "./server.ts";
+import { UsageLedger } from "./usage.ts";
 import { TargetSupervisor } from "./targets.ts";
 import { ProfileManager } from "./profiles.ts";
 import { waitForCdp } from "./browser.ts";
@@ -119,6 +120,7 @@ async function main(): Promise<void> {
         ask: (model, text) => supervisor.chat(model, text),
       },
       port,
+      usage: new UsageLedger(stateDir),
       ...(token ? { token } : {}),
     });
     const base = await server.listen();

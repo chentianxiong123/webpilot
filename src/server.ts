@@ -16,6 +16,7 @@ import {
 } from "./openai.ts";
 import { buildOpenAiToolCall, parseToolBlocks, type ToolDefinition } from "./tool_format.ts";
 import { buildFirstRoundPrompt, buildToolsMessage } from "./tool_prompt.ts";
+import { estimateUsage, type UsageLedger } from "./usage.ts";
 
 export interface ChatBackend {
   models(): string[];
@@ -29,6 +30,8 @@ export interface ServerOptions {
   host?: string;
   port?: number;
   maxBodyBytes?: number;
+  /** 可选账本：每轮问答按字符估算 token 后累计到 state_dir/usage.json。 */
+  usage?: UsageLedger;
 }
 
 const MAX_BODY = 1024 * 1024;
@@ -132,7 +135,7 @@ export class OpenAiServer {
         return json(res, 404, makeOpenAiError(`未知模型: ${platform}`));
       }
       const messages = body.messages as ChatMessage[];
-      const tools = Array.isArray(body.tools) ? body.tools : undefined;
+      const tools = selectTools(body);
       const toolMessages = lastToolMessages(messages);
       const pagePrompt = buildPagePrompt(messages, tools, body.tool_choice);
       if (toolMessages.length > 0 && !pagePrompt) {
@@ -145,28 +148,41 @@ export class OpenAiServer {
       // 外部客户端（如 pi）执行工具；webpilot 只把网页输出转成 tool_calls。
       // 渐进式暴露：首轮工具存在时先发用户的话 + 身份/深度思考提示（不带工具），
       // 收到复述后再自动发第二轮工具清单（只认 markdown 代码块），取第二轮回答。
+      const sent: string[] = [];
       let result;
       if (toolMessages.length === 0 && body.tool_choice !== "none" && tools && tools.length > 0) {
-        await this.opts.backend.ask(platform, buildFirstRoundPrompt(pagePrompt));
+        const firstPrompt = buildFirstRoundPrompt(pagePrompt);
+        sent.push(firstPrompt);
+        await this.opts.backend.ask(platform, firstPrompt);
         const toolsMessage = buildToolsMessage(tools);
         if (!toolsMessage) {
           return json(res, 400, makeOpenAiError("tools 里没有可用的工具名"));
         }
+        sent.push(toolsMessage);
         result = await this.opts.backend.ask(platform, toolsMessage);
       } else {
+        sent.push(pagePrompt);
         result = await this.opts.backend.ask(platform, pagePrompt);
       }
-      const parsed = parseToolBlocks(result.answer, Array.isArray(body.tools) ? body.tools : undefined);
+      const parsed = parseToolBlocks(result.answer, tools);
       const toolCalls = parsed.calls.map((call) => buildOpenAiToolCall(call));
+      if (body.tool_choice === "required" && toolCalls.length === 0) {
+        // 不兜底、不重发：模型没给出工具调用就明确失败，让调用方看见。
+        throw new WebPilotError("TOOL_CHOICE_REQUIRED", "tool_choice=required，但网页模型这一轮没有输出工具调用");
+      }
       const message: ChatMessage = toolCalls.length > 0
         ? assistantToolCallsMessage(toolCalls, parsed.text || null)
         : { role: "assistant", content: parsed.text || null };
-      const response = makeChatCompletion(platform, message, undefined, { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 });
+      const usage = estimateUsage(sent.join("\n\n"), result.answer);
+      await this.opts.usage?.record(platform, usage);
+      const response = makeChatCompletion(platform, message, undefined, usage);
       if (body.stream) {
         res.writeHead(200, {
           "content-type": "text/event-stream; charset=utf-8",
           "cache-control": "no-cache",
           connection: "keep-alive",
+          // 网页上游一次性答完再分块吐出，不是逐字流；用响应头把这点写明。
+          "x-webpilot-stream": "synthetic",
         });
         for (const chunk of streamCompletionEvents(response, body.stream_options?.include_usage === true)) {
           res.write(toSseEvent(chunk));
@@ -183,6 +199,21 @@ export class OpenAiServer {
       else res.end();
     }
   }
+}
+
+/**
+ * tool_choice 语义：none 不发工具；指定函数时只暴露这一个工具；required 允许全部但必须有调用。
+ * 指定了 tools 里不存在的函数名直接报错，不静默忽略。
+ */
+function selectTools(body: ChatCompletionRequest): ToolDefinition[] | undefined {
+  const tools = Array.isArray(body.tools) ? body.tools : undefined;
+  const choice = body.tool_choice;
+  if (!choice || choice === "none" || choice === "auto" || choice === "required") return tools;
+  const name = choice.function?.name;
+  if (typeof name !== "string" || !name) throw new WebPilotError("BAD_TOOL_CHOICE", "tool_choice.function.name 必须是非空字符串");
+  const picked = (tools ?? []).filter((tool) => tool?.function?.name === name);
+  if (picked.length === 0) throw new WebPilotError("BAD_TOOL_CHOICE", `tool_choice 指定的工具不在 tools 里: ${name}`);
+  return picked;
 }
 
 function json(res: ServerResponse, status: number, body: unknown): void {

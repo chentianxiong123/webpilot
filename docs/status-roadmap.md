@@ -274,13 +274,15 @@
 
 - 只取最后一条 user 文本，或末尾连续 tool 消息
 - 不重放请求里的 system/assistant 历史（依赖网页会话自身上下文）
-- `tools` 只用于解析 schema 类型，不校验外部是否只调用允许工具
-- `tool_choice` / `parallel_tool_calls` 未做语义处理
+- `tools` 用于解析 schema 类型；解析出的工具名必须在请求的 `tools` 里，否则不算调用
+- `tool_choice`：`none` 不发工具、`auto`/省略走全量工具、指定函数只暴露该工具、
+  `required` 但模型没给工具调用时**明确 400**（不重发、不兜底）
+- `parallel_tool_calls` 未做语义处理（网页一次吐几个代码块就是几个调用，不做限制）
 - `model` 必须等于平台 key，没有模型别名
-- usage 固定为 0，没有 token 估算
+- usage 按字符估算（口径见 `docs/usage.md`），不是上游真实值
 - 非文本 content parts（图片等）被忽略
 - 错误码映射较粗：除限速 429 外，多数 WebPilotError 映射为 400
-- `stream:true` 是合成 SSE，不是实时增量
+- `stream:true` 是合成 SSE（响应头 `x-webpilot-stream: synthetic` 标明），不是实时增量
 
 ### 4.7 Profile 启动与 serve
 
@@ -296,7 +298,7 @@
 
 ## 5. 下一步建议（按优先级）
 
-1. **真实平台联调（商汤优先）**
+1. **真实平台联调（当前第一优先）**
    - 用真实 Chrome + 真实账号登录态跑：
      - 找到现有 tab
      - 发送文本
@@ -311,16 +313,10 @@
    - 或者提供 `supervisor.resume(platform, cid)` 与 HTTP/CLI 入口。
    - 保持“cid 为空拒绝续接”的约束。
 
-3. **优化 `waitAnswer` DOM 性能**
-   - 用页面内 MutationObserver + debounce 替代整段轮询。
-   - 只算/返回发生变化后的稳定文本；保留现有 `generating_selector`、验证码、超时语义。
-   - 先不做真流式，先把等待稳定性和性能做好。
+3. ~~优化 `waitAnswer` DOM 性能~~（已做：页面内 MutationObserver 唤醒 + Supervisor 事件驱动）
+   - 剩余：每次醒来仍整段 `assistantTexts()` 序列化，老项目那套「状态机全放页面内、Node 只 await 一个 Promise」未移植。
 
-4. **补齐失败路径测试**
-   - API 路径下的超时、验证码、SessionLost、未知平台/缺 tab
-   - 多平台并发限速/每日上限
-   - tab 关闭后 reconcile、重新打开后恢复
-   - 跨进程状态文件锁（如需要）
+4. ~~补齐失败路径测试~~（已做：API 失败路径、限速配置、tab 关闭/重开事件驱动、跨进程文件锁）
 
 5. **按需补浏览器能力**
    - 登录态检测
@@ -330,8 +326,8 @@
    - 反指纹（遵循项目合规边界，不绕过站点风控）
 
 6. **可选的 API 兼容增强**
-   - 明确 `tools` 校验与错误返回
-   - token 估算/usage
+   - ~~明确 `tools` 校验与错误返回~~（已做：工具名必须在请求 tools 里）
+   - ~~token 估算/usage~~（已做：`src/usage.ts` + `docs/usage.md` + 账本）
    - 模型别名与多平台映射
    - 若未来真要做流式，只考虑“无 tools 的普通聊天”路径，并加开关；工具路径继续完整缓冲解析。
 
