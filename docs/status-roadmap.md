@@ -374,6 +374,13 @@ CDP 连通、tab 是否在 `/playground`、登录态、当前模型、输入框/
 > | S10 错误码 | 未知模型 404 / 空 messages 400 / 非法 tool_choice 400 |
 >
 > 期间修掉的真 bug 见上节「代码块外壳」；S1 有一次是模型自己复读了提问（模型波动，非代码问题），重跑通过。
+>
+> **这套场景已经收进离线 e2e 回归**：定义在 `scripts/scenarios.ts`（含每个场景网页侧应给的回答 `script`），
+> 两个入口共用同一份：
+> - `scripts/smoke_newapi_scenarios.ts` → `npm run test:browser`（真机，烧额度，`SCENARIO=S4` 逐条跑）
+> - `tests/scenarios_e2e.test.ts` → 进 `npm test`（mock 网页 + 真 Chrome + 真 HTTP，约 25s，不烧额度）
+>
+> 所以以后改协议/改解析，先跑 `npm test` 就能知道场景有没有挂，不用再拿真机试错。
 
 跑通前踩的两个坑，都是产品代码的 bug，不是脚本问题：
 

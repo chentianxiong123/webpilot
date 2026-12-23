@@ -578,7 +578,9 @@ suite("chatpage: 代码块外壳先出现、正文后渲染时不能把语言标
   site.defaultReply = '```bash\n{"command":"echo hi","timeout":5}\n```';
   try {
     // 真站点没有“生成中”指示器，只有完成标记 time：靠这个才能复现抓半截的问题
-    const chat = new PlaywrightChatPage(page, platform({ generating_selector: "" }));
+    // poll_ms 调大一点：并行跑测试时 chunk 之间可能出现几十毫秒空档，
+    // 安静判据（settle）比 poll_ms 短就会被误判成“已经答完”。
+    const chat = new PlaywrightChatPage(page, platform({ generating_selector: "", poll_ms: 150 }));
     await chat.waitReady();
     await chat.send("给我一个 bash 工具块");
     const answer = await chat.waitAnswer("给我一个 bash 工具块");

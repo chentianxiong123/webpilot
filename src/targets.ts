@@ -197,6 +197,11 @@ export class TargetSupervisor {
     }));
   }
 
+  /** 当前挂着的 tab（诊断/测试用；不要拿去开新 tab）。 */
+  pages(): Page[] {
+    return [...this.targets.values()].map((target) => target.page);
+  }
+
   missingTargets(): string[] {
     return [...this.missing];
   }
