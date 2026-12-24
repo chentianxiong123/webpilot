@@ -163,3 +163,24 @@ test("compaction: 真实 pi 样本（/tmp/pi-cpt-test/summary-body.json）的形
     "blob 只取非 system 消息的文本",
   );
 });
+
+test("compaction: 截断的 <summary>（只有开头标签）剥掉标签取正文", () => {
+  const marker = "The conversation history before this point was compacted into the following summary:";
+  assert.equal(
+    compactionSummary([{ role: "user", content: `${marker}\n\n<summary>目标：改压缩提示词` }]),
+    "目标：改压缩提示词",
+  );
+});
+
+test("compaction: 嵌套 <summary> 取最外层配对", () => {
+  const marker = "The conversation history before this point was compacted into the following summary:";
+  assert.equal(
+    compactionSummary([{ role: "user", content: `${marker}\n\n<summary>外<summary>内</summary></summary>` }]),
+    "外<summary>内</summary>",
+  );
+});
+
+test("compaction: 摘要标签被站点渲染吃掉时退回标记后的全文", () => {
+  const marker = "The conversation history before this point was compacted into the following summary:";
+  assert.equal(compactionSummary([{ role: "user", content: `${marker} 只有正文` }]), "只有正文");
+});

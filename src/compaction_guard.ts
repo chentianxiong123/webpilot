@@ -153,6 +153,8 @@ export function compactionSummary(messages: ReadonlyArray<{ role: string; conten
     if (at < 0) continue;
     const open = text.indexOf("<summary>", at);
     const close = text.lastIndexOf("</summary>");
+    // 截断的摘要：只有开头标签、没有结尾标签 → 从开头标签后面取（不把标签本身当摘要）
+    if (open >= 0 && close < open) return text.slice(open + "<summary>".length).trim();
     if (open < 0 || close < open) return text.slice(at + SUMMARY_MARKER.length).trim();
     return text.slice(open + "<summary>".length, close).trim();
   }
