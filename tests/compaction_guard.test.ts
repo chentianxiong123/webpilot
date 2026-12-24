@@ -11,6 +11,7 @@ import {
   probesOf,
   textOf,
 } from "../src/compaction_guard.ts";
+import { buildHandoverPrompt } from "../src/tool_prompt.ts";
 
 const sys = { role: "system", content: "You are a context summarization assistant. Summarize." };
 
@@ -183,4 +184,15 @@ test("compaction: 嵌套 <summary> 取最外层配对", () => {
 test("compaction: 摘要标签被站点渲染吃掉时退回标记后的全文", () => {
   const marker = "The conversation history before this point was compacted into the following summary:";
   assert.equal(compactionSummary([{ role: "user", content: `${marker} 只有正文` }]), "只有正文");
+});
+
+test("handover: 摘要拼在用户的话前面，开场一句接上", () => {
+  const prompt = buildHandoverPrompt("目标：改压缩提示词\n下一步：跑测试", "继续做");
+  // 顺序：开场 → 摘要 → 用户的话
+  assert.ok(prompt.startsWith("接着上面这段继续做。\n\n"), "开场在最前");
+  assert.ok(prompt.includes("\n\n目标：改压缩提示词\n下一步：跑测试\n\n用户的话：\n继续做"), "摘要拼在用户的话前面");
+  // 用户文本里带「用户的话：」也不破坏结构（只取最后一次出现的位置判读不现实，直接保证开场在摘要前）
+  const weird = buildHandoverPrompt("摘要", "用户的话：别拼错");
+  assert.ok(weird.indexOf("接着上面这段继续做。") < weird.indexOf("摘要"));
+  assert.ok(weird.endsWith("用户的话：\n用户的话：别拼错"));
 });
