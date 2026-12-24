@@ -68,7 +68,7 @@ export class PlatformRateLimiter {
       const until = data.cooldown_until[platform] ?? 0;
       if (until > this.now()) {
         const seconds = Math.ceil((until - this.now()) / 1000);
-        throw new RateLimitError(`平台 ${platform} 冷却中（剩余 ${seconds}s）`);
+        throw new RateLimitError(`平台 ${platform} 冷却中（剩余 ${seconds}s）`, seconds);
       }
       const rounds = data.daily[platform] ?? 0;
       if (rounds >= merged.max_rounds_per_day) {

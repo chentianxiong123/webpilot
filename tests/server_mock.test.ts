@@ -34,7 +34,7 @@ async function start(
       ask: async (platform, text, _stage, _sessionId, askOpts) => {
         prompts.push({ platform, text });
         calls.push({ text, ...(askOpts ? { opts: askOpts } : {}) });
-        if (opts.rateLimit) throw new RateLimitError("cooling");
+        if (opts.rateLimit) throw new RateLimitError("cooling", 30);
         if (opts.fail) throw opts.fail;
         const answer = opts.answersFor ? opts.answersFor(text) : (queue.shift() ?? opts.answer ?? `answer:${text}`);
         return { answer, cid: "c1", url: "http://mock/chat/c1" };
@@ -810,5 +810,58 @@ test("server: <summary> 出现在 tool 结果里不触发换会话（只认 user
     assert.equal(isRotationPending(), "sid-A", "标记没被用掉，留给真正的下一轮");
   } finally {
     await server.close();
+  }
+});
+
+test("server: 错误响应带稳定 code + retry-after + 英文模式词（学 pi/老项目契约）", async () => {
+  // 429：冷却带剩余秒数 → retry-after 头 + message 含 rate limit
+  const { base, server } = await start({ rateLimit: true });
+  try {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "mock", messages: [{ role: "user", content: "x" }] }),
+    });
+    assert.equal(res.status, 429);
+    assert.ok(res.headers.get("retry-after") !== null, "429 要带 retry-after 头");
+    const body = await res.json() as any;
+    assert.equal(body.error.code, "RATE_LIMIT");
+    assert.match(body.error.message, /rate limit/i, "message 要让 pi 的文本重试匹配命中");
+  } finally {
+    await server.close();
+  }
+
+  // 500：网页侧失败带 code + server error 模式词
+  const { base: base2, server: server2 } = await start({
+    fail: new BrowserError("平台 mock 没有打开的 tab"),
+  });
+  try {
+    const res = await fetch(`${base2}/v1/chat/completions`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "mock", messages: [{ role: "user", content: "x" }] }),
+    });
+    assert.equal(res.status, 500);
+    const body = await res.json() as any;
+    assert.equal(body.error.code, "BROWSER");
+    assert.match(body.error.message, /server error/i, "500 的 message 要让 pi 识别为可重试");
+    assert.match(body.error.message, /没有打开的 tab/, "中文原消息保留");
+  } finally {
+    await server2.close();
+  }
+
+  // 400：客户端请求侧问题，code 带但不加模式词（不该被 pi 当可重试）
+  const { base: base3, server: server3 } = await start({
+    fail: new WebPilotError("PROTOCOL_VIOLATION", "协议跑偏"),
+  });
+  try {
+    const res = await fetch(`${base3}/v1/chat/completions`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "mock", messages: [{ role: "user", content: "x" }] }),
+    });
+    assert.equal(res.status, 400);
+    const body = await res.json() as any;
+    assert.equal(body.error.code, "PROTOCOL_VIOLATION");
+    assert.ok(!/server error|rate limit/i.test(body.error.message), "400 不带可重试模式词");
+  } finally {
+    await server3.close();
   }
 });

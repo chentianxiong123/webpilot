@@ -43,9 +43,12 @@ export class CaptchaError extends WebPilotError {
 }
 
 export class RateLimitError extends WebPilotError {
-  constructor(message: string) {
+  /** 冷却剩余秒数（有就写进 retry-after 头，下游按它退避）。 */
+  readonly retryAfterS?: number | undefined;
+  constructor(message: string, retryAfterS?: number) {
     super("RATE_LIMIT", message);
     this.name = "RateLimitError";
+    this.retryAfterS = retryAfterS;
   }
 }
 

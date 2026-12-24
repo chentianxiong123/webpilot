@@ -400,8 +400,20 @@ export class OpenAiServer {
       const status = httpStatusFor(error);
       const message = error instanceof Error ? error.message : String(error);
       log(`✖ ${platformForLog || "?"} ${status}: ${message}`);
-      if (!res.headersSent) json(res, status, makeOpenAiError(message, status === 500 ? "server_error" : "invalid_request_error"));
-      else res.end();
+      if (!res.headersSent) {
+        // 429 写 retry-after：下游按它退避，不自己瞎猜
+        if (error instanceof RateLimitError && error.retryAfterS !== undefined) {
+          res.setHeader("retry-after", String(error.retryAfterS));
+        }
+        // 可重试类错误的 message 里带英文模式词：pi 的重试决策靠 errorMessage 文本匹配
+        // （server error / rate limit），中文消息不命中那些模式就会被当成不可重试。
+        const retryable = status === 429 || status >= 500;
+        const display = retryable && !/server.?error|rate.?limit|too many requests/i.test(message)
+          ? `${message}（${status === 429 ? "rate limit" : "server error"}）`
+          : message;
+        const code = error instanceof WebPilotError ? error.code : "INTERNAL_ERROR";
+        json(res, status, makeOpenAiError(display, status === 500 ? "server_error" : "invalid_request_error", code));
+      } else res.end();
     }
   }
 }
