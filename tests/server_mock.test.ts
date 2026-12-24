@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { OpenAiServer, buildPagePrompt } from "../src/server.ts";
-import { BrowserError, CaptchaError, LoginExpiredError, RateLimitError, SessionLostError } from "../src/errors.ts";
+import { BrowserError, CaptchaError, LoginExpiredError, RateLimitError, SessionLostError, WebPilotError } from "../src/errors.ts";
 
 async function start(
   opts: {
@@ -16,6 +16,8 @@ async function start(
     setupTurns?: number;
     /** 给假后端接上换会话那一套（markRotation/hasRotation/rotate） */
     rotation?: boolean;
+    /** 让假 rotate 抛错（模拟换会话时网页失败） */
+    failRotation?: Error;
   } = {},
 ) {
   const prompts: Array<{ platform: string; text: string }> = [];
@@ -46,13 +48,24 @@ async function start(
     backend.markRotation = async (_platform: string, sessionId?: string) => { rotationPending = sessionId ?? ""; };
     backend.hasRotation = async (_platform: string, sessionId?: string) => rotationPending !== null && rotationPending === (sessionId ?? "");
     backend.rotate = async (platform: string, sessionId?: string) => {
+      if (opts.failRotation) throw opts.failRotation;
       rotations.push({ platform, ...(sessionId ? { sessionId } : {}) });
       rotationPending = null;
       turns = 0;
     };
   }
   const base = await server.listen();
-  return { base, server, prompts, calls, rotations, isRotationPending: () => rotationPending, setTurns: (n: number) => { turns = n; } };
+  return {
+    base, server, prompts, calls, rotations, backend,
+    isRotationPending: () => rotationPending,
+    setTurns: (n: number) => { turns = n; },
+    setRotate: (fn: (platform: string, sessionId?: string) => Promise<void>) => { backend.rotate = fn; },
+    resetRotate: () => { backend.rotate = async (platform: string, sessionId?: string) => {
+      rotations.push({ platform, ...(sessionId ? { sessionId } : {}) });
+      rotationPending = null;
+      turns = 0;
+    }; },
+  };
 }
 
 const tools = [
@@ -689,6 +702,68 @@ test("server: x-session-id 脏值直接 400（不许把垃圾写进账本）", a
     assert.equal(res.status, 400);
     assert.match((await res.json() as any).error.message, /x-session-id 不合法/);
     assert.equal(prompts.length, 0, "脏 id 不许往网页里发");
+  } finally {
+    await server.close();
+  }
+});
+
+test("server: 换会话失败时——报错、标记留着等下次重试、账本不被清掉", async () => {
+  const { base, server, prompts, rotations, isRotationPending, resetRotate } = await start({
+    answer: "好",
+    ranked: [{ sessionId: "sid-A", hits: 3 }],
+    setupTurns: 3,
+    rotation: true,
+    failRotation: new WebPilotError("BROWSER_TIMEOUT", "模拟换会话时网页超时"),
+  });
+  try {
+    const marker = "The conversation history before this point was compacted into the following summary:";
+    // ① 压缩轮先打标记
+    const compacted = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: compactionBody(),
+    });
+    assert.equal(compacted.status, 200);
+    assert.equal(isRotationPending(), "sid-A", "压缩轮打标记");
+
+    // ② 压缩后第一轮：换会话失败 → 明确报错（不是静默降级）
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-session-id": "sid-A" },
+      body: JSON.stringify({
+        model: "mock",
+        messages: [
+          { role: "user", content: `${marker}\n\n<summary>交接摘要</summary>` },
+          { role: "user", content: "继续" },
+        ],
+      }),
+    });
+    // 当前错误契约：WebPilotError 一律 400（网页侧失败也按 400）。
+    // 待定：网页侧失败按语义该是 5xx，pi 收到 4xx 会当成自己请求错了——见汇报。
+    assert.equal(res.status, 400, "换会话失败明确报错，不静默降级");
+    const body = await res.json() as any;
+    assert.match(body.error.message, /模拟换会话时网页超时/);
+    assert.equal(rotations.length, 0, "rotate 没做成");
+    assert.equal(prompts.length, 1, "只发过压缩轮那一次，换会话失败不许再发设定");
+    // ③ 标记留着：下次请求还会尝试换会话（重试路径）
+    assert.equal(isRotationPending(), "sid-A", "失败后标记不许丢");
+
+    // ④ 恢复后同一请求再来一次：换会话成功，摘要拼进开场
+    resetRotate();
+    const res2 = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-session-id": "sid-A" },
+      body: JSON.stringify({
+        model: "mock",
+        messages: [
+          { role: "user", content: `${marker}\n\n<summary>交接摘要</summary>` },
+          { role: "user", content: "继续" },
+        ],
+      }),
+    });
+    assert.equal(res2.status, 200);
+    assert.equal(rotations.length, 1, "重试时换会话成功");
+    assert.equal(isRotationPending(), null, "换完标记清掉");
   } finally {
     await server.close();
   }
