@@ -546,14 +546,26 @@ suite("browser: selector 候选/输入兜底/登录态/拖拽上传/完成文本
   await assert.rejects(() => chat.ensureLoggedIn(), LoginExpiredError);
   site.loggedIn = true;
 
-  // done_text + answer_max_len
+  // done_text + answer_max_len：超长必须报 ANSWER_TRUNCATED，不静默截断
   await page.goto(`${base}/`, { waitUntil: "domcontentloaded" });
   site.replies.length = 0;
   site.replies.push("abcdef完成");
   const doneCfg = platform({ done_text: "完成", answer_max_len: 5 });
   const doneChat = new PlaywrightChatPage(page, doneCfg);
   await doneChat.send("完成测试");
-  assert.equal(await doneChat.waitAnswer("完成测试"), "abcde");
+  await assert.rejects(() => doneChat.waitAnswer("完成测试"), (error: unknown) => {
+    assert.ok(error instanceof WebPilotError);
+    assert.equal((error as WebPilotError).code, "ANSWER_TRUNCATED");
+    assert.match(String((error as WebPilotError).message), /超长/);
+    return true;
+  });
+
+  // 没超长时 answer_max_len 不影响正常返回
+  site.replies.length = 0;
+  site.replies.push("ab完成");
+  const okChat = new PlaywrightChatPage(page, platform({ done_text: "完成", answer_max_len: 5 }));
+  await okChat.send("完成测试2");
+  assert.equal(await okChat.waitAnswer("完成测试2"), "ab完成");
 });
 
 suite("browser: 回答与 prompt 完全相同时也不能被过滤/误判超时", async () => {

@@ -1110,9 +1110,17 @@ export class PlaywrightChatPage {
     const answer = this.normalizeAnswer(snapshot.texts.at(-1) ?? "", cfg.anchor_normalize);
     if (!answer) throw new WebPilotError("TIMEOUT", `等待回答超时（${where} 回答区为空）`);
     log(`[wait] ${where} 答完 ${Math.round(result.elapsedMs / 1000)}s（${answer.length} 字）`);
-    const out = cfg.answer_max_len > 0 ? answer.slice(0, cfg.answer_max_len) : answer;
-    PlaywrightChatPage.assertAnswerComplete(out, this.config.key);
-    return out;
+    // 截断必须报错：answer_max_len 配了而回答超长，说明模型没按约定写完，
+    // 返回半截就是静默降级。明确抛 ANSWER_TRUNCATED，由客户端决定怎么办。
+    if (cfg.answer_max_len > 0 && answer.length > cfg.answer_max_len) {
+      PlaywrightChatPage.assertAnswerComplete(answer, this.config.key);
+      throw new WebPilotError(
+        "ANSWER_TRUNCATED",
+        `平台 ${this.config.key} 回答超长（${answer.length} 字 > answer_max_len ${cfg.answer_max_len}），抓到的是半截内容，不当答案返回。尾巴：${JSON.stringify(answer.slice(-80))}`,
+      );
+    }
+    PlaywrightChatPage.assertAnswerComplete(answer, this.config.key);
+    return answer;
   }
 
   /** 候选里第一个在页面上命中的选择器（状态机只吃一个字符串）。必填项缺配置直接报错。 */

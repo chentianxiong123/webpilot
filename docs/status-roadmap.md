@@ -74,7 +74,7 @@
 - 回答等待：**整段状态机在页面里**（`src/page_wait.ts`，纯事件驱动：MutationObserver + 单次判稳定时器，无固定心跳）。
   DOM 锚定本轮 prompt、只认可见节点、代码块外壳未渲染不算完成、占位文本不算、完成文本只认本轮卡片、
   验证码优先返回；稳定按**时间**算。详见 [`浏览器运行.md`](浏览器运行.md)
-- 截断检测：markdown 围栏不成对 → `ANSWER_TRUNCATED`；`answer_max_len` 超长也报错
+- 截断检测：markdown 围栏不成对 → `ANSWER_TRUNCATED`；`answer_max_len` 配了而回答超长 → `ANSWER_TRUNCATED`（先验围栏再报错，绝不静默截断）
 - 代码块正文从 `cmTile.view.state.doc` 取（站点虚拟化只渲染视口附近的行）
 - 清空会话：点「清空聊天历史」→ alertdialog 里点「清空」→ 等气泡归零；**绝不 reload**
   （reload 会走 refresh token 轮换 → 会话被撤 → 跳登录）
@@ -125,7 +125,7 @@ HTTP 侧另有 `GET /v1/sessions`、`POST /v1/sessions/rebase`（对齐页面现
 
 1. **10 家平台只有配置，没有真机联调**（真机跑通过的只有 New API 游乐场 `agnes-3.0-flash`）。
    逐个过一遍：输入框、发送、稳定判定、回答区、续接、工具回灌。
-2. **`answer_max_len` 截断与 `ANSWER_TRUNCATED` 的交互**没有系统测过。
+2. ~~`answer_max_len` 截断与 `ANSWER_TRUNCATED` 的交互~~：已测（超长报错、围栏先验、没配/没超长正常返回）。
 3. **换会话后第一次请求失败**（网页超时/限速）时状态是否一致，未验证。
 4. **压缩后没再发正常请求**：标记会一直留着，等下一次正常请求才换会话，那时摘要可能已旧。
    要不要加“超时丢弃”未定。
