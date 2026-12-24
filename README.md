@@ -129,5 +129,6 @@ npm run smoke:newapi       # 单条工具闭环
 - [`docs/平台配置.md`](docs/平台配置.md)：10 家平台配置字段
 - [`docs/浏览器运行.md`](docs/浏览器运行.md)：不抢焦点（窗口挪出屏幕）、鼠标轨迹、全局输入锁
 - [`docs/profile.md`](docs/profile.md)：Chrome profile 与缓存隔离
+- [`docs/错误码与重试机制.md`](docs/错误码与重试机制.md)：pi 的重试决策（status + message 模式）与 webpilot 错误设计
 
 仅自有账号、个人合规自用；仓库不含站点适配绕过风控实现。
