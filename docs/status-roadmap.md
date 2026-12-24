@@ -133,6 +133,8 @@ HTTP 侧另有 `GET /v1/sessions`、`POST /v1/sessions/rebase`（对齐页面现
 
 未知错误一律 500，**保留原消息**，不静默吞。
 
+**强制停**：所有错误响应加 `x-should-retry: false` 头，不写 `retry-after`，message 不带可重试模式词（`server error`/`rate limit`/`timeout`/`overloaded`…）。下游 pi 收到就停，不退避、不重试。网关侧也不自动重发、不兜底。
+
 ## 9. 已知不足 / 下一步
 
 1. **10 家平台只有配置，没有真机联调**（真机跑通过的只有 New API 游乐场 `agnes-3.0-flash`）。

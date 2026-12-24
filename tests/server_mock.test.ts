@@ -813,8 +813,8 @@ test("server: <summary> 出现在 tool 结果里不触发换会话（只认 user
   }
 });
 
-test("server: 错误响应带稳定 code + retry-after + 英文模式词（学 pi/老项目契约）", async () => {
-  // 429：冷却带剩余秒数 → retry-after 头 + message 含 rate limit
+test("server: 所有错误强制停——x-should-retry: false，不写 retry-after，message 不带可重试模式词", async () => {
+  // 429：冷却 → 失败态，不给退避依据
   const { base, server } = await start({ rateLimit: true });
   try {
     const res = await fetch(`${base}/v1/chat/completions`, {
@@ -822,15 +822,17 @@ test("server: 错误响应带稳定 code + retry-after + 英文模式词（学 p
       body: JSON.stringify({ model: "mock", messages: [{ role: "user", content: "x" }] }),
     });
     assert.equal(res.status, 429);
-    assert.ok(res.headers.get("retry-after") !== null, "429 要带 retry-after 头");
+    assert.equal(res.headers.get("x-should-retry"), "false", "强制不重试");
+    assert.equal(res.headers.get("retry-after"), null, "不写 retry-after");
     const body = await res.json() as any;
     assert.equal(body.error.code, "RATE_LIMIT");
-    assert.match(body.error.message, /rate limit/i, "message 要让 pi 的文本重试匹配命中");
+    assert.ok(!/server.?error|rate.?limit|too many requests|overloaded|timeout/i.test(body.error.message),
+      "message 不带可重试模式词");
   } finally {
     await server.close();
   }
 
-  // 500：网页侧失败带 code + server error 模式词
+  // 500：网页侧失败 → 失败态，不给退避依据
   const { base: base2, server: server2 } = await start({
     fail: new BrowserError("平台 mock 没有打开的 tab"),
   });
@@ -840,15 +842,17 @@ test("server: 错误响应带稳定 code + retry-after + 英文模式词（学 p
       body: JSON.stringify({ model: "mock", messages: [{ role: "user", content: "x" }] }),
     });
     assert.equal(res.status, 500);
+    assert.equal(res.headers.get("x-should-retry"), "false", "强制不重试");
     const body = await res.json() as any;
     assert.equal(body.error.code, "BROWSER");
-    assert.match(body.error.message, /server error/i, "500 的 message 要让 pi 识别为可重试");
     assert.match(body.error.message, /没有打开的 tab/, "中文原消息保留");
+    assert.ok(!/server.?error|rate.?limit|too many requests|overloaded|timeout/i.test(body.error.message),
+      "message 不带可重试模式词");
   } finally {
     await server2.close();
   }
 
-  // 400：客户端请求侧问题，code 带但不加模式词（不该被 pi 当可重试）
+  // 400：客户端请求侧问题 → 失败态，同样强制停
   const { base: base3, server: server3 } = await start({
     fail: new WebPilotError("PROTOCOL_VIOLATION", "协议跑偏"),
   });
@@ -858,9 +862,9 @@ test("server: 错误响应带稳定 code + retry-after + 英文模式词（学 p
       body: JSON.stringify({ model: "mock", messages: [{ role: "user", content: "x" }] }),
     });
     assert.equal(res.status, 400);
+    assert.equal(res.headers.get("x-should-retry"), "false", "强制不重试");
     const body = await res.json() as any;
     assert.equal(body.error.code, "PROTOCOL_VIOLATION");
-    assert.ok(!/server error|rate limit/i.test(body.error.message), "400 不带可重试模式词");
   } finally {
     await server3.close();
   }
