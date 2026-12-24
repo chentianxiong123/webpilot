@@ -121,6 +121,18 @@ HTTP 侧另有 `GET /v1/sessions`、`POST /v1/sessions/rebase`（对齐页面现
 `scripts/scenarios.ts` 的 10 个场景两份入口共用：`npm run test:browser`（真机烧额度）与
 `tests/scenarios_e2e.test.ts`（进 `npm test`）。
 
+## 8.5 错误面（HTTP 状态）
+
+学老项目 AIweb2mcp 的稳定错误码契约（`code` 字段是下游分支依据，不解析中文文本）：
+
+| 状态 | 含义 | 错误 |
+|---|---|---|
+| 400 | 客户端请求侧问题 | 协议跑偏（`PROTOCOL_VIOLATION`）、`TOOL_CHOICE_REQUIRED`、`COMPACTION_UNBOUND`、`BAD_SESSION_ID`、脏 `x-session-id` |
+| 429 | 平台冷却 | `RateLimitError` |
+| 500 | 网关/网页侧失败（不是客户端请求错了） | `BrowserError` / `SessionLostError` / `CaptchaError` / `LoginExpiredError` / `UploadError` / `SelectorError` / `TIMEOUT` |
+
+未知错误一律 500，**保留原消息**，不静默吞。
+
 ## 9. 已知不足 / 下一步
 
 1. **10 家平台只有配置，没有真机联调**（真机跑通过的只有 New API 游乐场 `agnes-3.0-flash`）。
