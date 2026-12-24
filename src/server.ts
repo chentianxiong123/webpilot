@@ -1,7 +1,7 @@
 /** OpenAI 兼容 HTTP 入口：网页工具块 → assistant tool_calls 交给外部客户端执行。 */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { RateLimitError, WebPilotError } from "./errors.ts";
+import { BrowserError, CaptchaError, LoginExpiredError, RateLimitError, SelectorError, SessionLostError, UploadError, WebPilotError } from "./errors.ts";
 import {
   assistantToolCallsMessage,
   contentToString,
@@ -397,13 +397,31 @@ export class OpenAiServer {
       }
       return json(res, 200, response);
     } catch (error) {
-      const status = error instanceof RateLimitError ? 429 : error instanceof WebPilotError ? 400 : 500;
+      const status = httpStatusFor(error);
       const message = error instanceof Error ? error.message : String(error);
       log(`✖ ${platformForLog || "?"} ${status}: ${message}`);
       if (!res.headersSent) json(res, status, makeOpenAiError(message, status === 500 ? "server_error" : "invalid_request_error"));
       else res.end();
     }
   }
+}
+
+/**
+ * HTTP 状态映射（学老项目 AIweb2mcp 的错误契约）：
+ * - 400：客户端请求侧问题（协议/参数/工具选择/压缩绑定失败）
+ * - 429：平台冷却（RateLimitError）
+ * - 500：网关/网页侧失败（浏览器、掉登录、验证码、会话丢失、超时、上传失败）
+ *   ——这些不是客户端请求错了，伪装成 4xx 会让客户端误判成自己的问题而不重试。
+ * - 未知错误一律 500，保留原消息，不静默吞。
+ */
+function httpStatusFor(error: unknown): number {
+  if (error instanceof RateLimitError) return 429;
+  if (error instanceof BrowserError || error instanceof SessionLostError
+    || error instanceof CaptchaError || error instanceof LoginExpiredError
+    || error instanceof UploadError || error instanceof SelectorError) return 500;
+  if (error instanceof WebPilotError && error.code === "TIMEOUT") return 500;
+  if (error instanceof WebPilotError) return 400;
+  return 500;
 }
 
 /**

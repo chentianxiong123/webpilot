@@ -312,10 +312,11 @@ test("server: RateLimitError → 429", async () => {
 
 test("server: 失败路径明确报错（缺 tab/验证码/掉登录/会话丢失/未知错误）", async () => {
   const cases: Array<{ error: Error; status: number; needle: string }> = [
-    { error: new BrowserError("平台 mock 没有打开的 tab"), status: 400, needle: "没有打开的 tab" },
-    { error: new CaptchaError("出现验证码"), status: 400, needle: "验证码" },
-    { error: new LoginExpiredError("登录已掉"), status: 400, needle: "登录" },
-    { error: new SessionLostError("会话已丢失"), status: 400, needle: "会话" },
+    // 网页侧失败按 500（学老项目错误契约：不是客户端请求错了，不伪装成 4xx）
+    { error: new BrowserError("平台 mock 没有打开的 tab"), status: 500, needle: "没有打开的 tab" },
+    { error: new CaptchaError("出现验证码"), status: 500, needle: "验证码" },
+    { error: new LoginExpiredError("登录已掉"), status: 500, needle: "登录" },
+    { error: new SessionLostError("会话已丢失"), status: 500, needle: "会话" },
     { error: new Error("boom"), status: 500, needle: "boom" },
   ];
   for (const item of cases) {
@@ -357,7 +358,7 @@ test("server: 渐进式暴露第二轮失败也走错误映射（不返回半截
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ model: "mock", tools, messages: [{ role: "user", content: "查状态" }] }),
     });
-    assert.equal(res.status, 400);
+    assert.equal(res.status, 500, "验证码是网页侧失败，不是客户端请求错");
     const body = await res.json() as any;
     assert.match(String(body.error?.message ?? ""), /验证码/);
     assert.equal(prompts.length, 2);
@@ -713,7 +714,7 @@ test("server: 换会话失败时——报错、标记留着等下次重试、账
     ranked: [{ sessionId: "sid-A", hits: 3 }],
     setupTurns: 3,
     rotation: true,
-    failRotation: new WebPilotError("BROWSER_TIMEOUT", "模拟换会话时网页超时"),
+    failRotation: new WebPilotError("TIMEOUT", "模拟换会话时网页超时"),
   });
   try {
     const marker = "The conversation history before this point was compacted into the following summary:";
@@ -738,9 +739,8 @@ test("server: 换会话失败时——报错、标记留着等下次重试、账
         ],
       }),
     });
-    // 当前错误契约：WebPilotError 一律 400（网页侧失败也按 400）。
-    // 待定：网页侧失败按语义该是 5xx，pi 收到 4xx 会当成自己请求错了——见汇报。
-    assert.equal(res.status, 400, "换会话失败明确报错，不静默降级");
+    // 网页侧失败按 500（学老项目错误契约）
+    assert.equal(res.status, 500, "换会话失败明确报错，不静默降级");
     const body = await res.json() as any;
     assert.match(body.error.message, /模拟换会话时网页超时/);
     assert.equal(rotations.length, 0, "rotate 没做成");
