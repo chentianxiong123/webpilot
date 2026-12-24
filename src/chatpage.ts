@@ -20,7 +20,7 @@ import {
 import { ReentrantInputLock } from "./locks.ts";
 import { log } from "./log.ts";
 import { estimateTokens } from "./usage.ts";
-import { awaitAnswer, installWait } from "./page_wait.ts";
+import { awaitAnswer, awaitAnswerStream, installStreamWait, installWait, type PageStreamConfig } from "./page_wait.ts";
 
 interface AnswerBaseline {
   count: number;
@@ -1063,6 +1063,82 @@ export class PlaywrightChatPage {
   async uploadFile(path: string): Promise<void> {
     const buffer = await readFile(path);
     await this.uploadPayloads([{ name: basename(path), buffer, mimeType: "application/octet-stream" }]);
+  }
+
+  /**
+   * 等回答（流式）：状态机整段在页面里跑，增量通过 `__wpStreamEmit` 吐给 Node。
+   * 思考区（配了 thinking_selectors）和回答区都增量吐。
+   * 完成后只读一次最终文本，再校验围栏完整性 / 长度。
+   */
+  async waitAnswerStream(
+    prompt: string,
+    onDelta: (thinking: string, answer: string) => void,
+    timeoutMs?: number,
+  ): Promise<{ thinking: string; answer: string }> {
+    if (!this.baseline) await this.captureBaseline(prompt);
+    const cfg = this.cfg();
+    const timeout = timeoutMs ?? cfg.answer_timeout_ms;
+    const needStable = cfg.generating_selector
+      ? cfg.stable_rounds
+      : (cfg.fallback_stable_rounds > 0 ? cfg.fallback_stable_rounds : cfg.stable_rounds);
+    const settleMs = Math.max(cfg.poll_ms, cfg.poll_ms * needStable);
+    const streamCfg: PageStreamConfig = {
+      messageSelector: await this.pickSelector(cfg.message_selector, true),
+      answerSelector: await this.pickSelector(cfg.assistant_selector, false),
+      userSelector: await this.pickSelector(cfg.user_selector, false),
+      generatingSelector: await this.pickSelector(cfg.generating_selector, false),
+      excludeSelectors: cfg.exclude_selectors ?? [],
+      captchaCss: selectorCandidates(cfg.captcha_css).join(","),
+      captchaTexts: cfg.captcha_texts ?? [],
+      promptVariants: promptVariants(prompt),
+      userRowBaseline: this.baseline!.users,
+      doneText: cfg.done_text ?? "",
+      needStable,
+      settleMs,
+      thinkingSelector: selectorCandidates(cfg.thinking_selectors ?? []).join(","),
+    };
+    let lastThinking = "";
+    let lastAnswer = "";
+    // exposeFunction 每次覆盖；流式期间不导航，句柄有效。
+    await this.page.exposeFunction("__wpStreamEmit", (payload: { thinking?: string; answer?: string }) => {
+      const t = payload.thinking ?? "";
+      const a = payload.answer ?? "";
+      if (t === lastThinking && a === lastAnswer) return;
+      lastThinking = t;
+      lastAnswer = a;
+      onDelta(t, a);
+    });
+    await installStreamWait(this.page, streamCfg);
+    const result = await awaitAnswerStream(this.page, timeout);
+    const where = `平台 ${this.config.key}`;
+    if (result.state === "captcha") {
+      throw new CaptchaError(`${where} 等回答期间弹出安全验证，这一轮不算`);
+    }
+    if (result.state !== "done") {
+      const detail = result.state === "timeout"
+        ? `${timeout}ms 内没有新的 DOM 变化`
+        : `状态机异常（${result.state}）`;
+      throw new WebPilotError(
+        "TIMEOUT",
+        `等待回答超时（${detail}，${where}）：发出=${result.sawPrompt ? "是" : "否"}`
+        + ` 见过生成=${result.sawGenerating ? "是" : "否"} 尾巴=${JSON.stringify((result.answer || "").slice(-80))}`,
+      );
+    }
+    // 完成后重新读一次最终文本（页面状态机里的是稳定判定时的快照）。
+    const thinking = await this.thinkingText().catch(() => result.thinking);
+    const snapshot = await this.assistantScan(true);
+    const answer = this.normalizeAnswer(snapshot.texts.at(-1) ?? result.answer, cfg.anchor_normalize);
+    if (!answer) throw new WebPilotError("TIMEOUT", `等待回答超时（${where} 回答区为空）`);
+    log(`[wait] ${where} 答完 ${Math.round(result.elapsedMs / 1000)}s（${answer.length} 字${thinking ? ` + 思考区 ${thinking.length} 字` : ""}）`);
+    if (cfg.answer_max_len > 0 && answer.length > cfg.answer_max_len) {
+      PlaywrightChatPage.assertAnswerComplete(answer, this.config.key);
+      throw new WebPilotError(
+        "ANSWER_TRUNCATED",
+        `平台 ${this.config.key} 回答超长（${answer.length} 字 > answer_max_len ${cfg.answer_max_len}），抓到的是半截内容，不当答案返回。尾巴：${JSON.stringify(answer.slice(-80))}`,
+      );
+    }
+    PlaywrightChatPage.assertAnswerComplete(answer, this.config.key);
+    return { thinking, answer };
   }
 
   /**

@@ -110,6 +110,7 @@ export interface ChatCompletionChunk {
     delta: {
       role?: "assistant";
       content?: string | null;
+      reasoning_content?: string | null;
       tool_calls?: Array<{
         index: number;
         id?: string;

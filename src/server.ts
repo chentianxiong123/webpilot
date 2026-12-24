@@ -8,6 +8,7 @@ import {
   lastToolMessages,
   lastUserText,
   makeChatCompletion,
+  type ChatCompletionChunk,
   makeOpenAiError,
   streamCompletionEvents,
   toSseEvent,
@@ -45,7 +46,7 @@ export interface ChatBackend {
     text: string,
     stage?: SetupStage,
     sessionId?: string,
-    opts?: { probes?: string[]; compaction?: boolean },
+    opts?: { probes?: string[]; compaction?: boolean; onDelta?: (thinking: string, answer: string) => void },
   ): Promise<{
     answer: string;
     cid?: string;
@@ -288,6 +289,7 @@ export class OpenAiServer {
         text: string,
         stage?: "identity" | "tools",
         compacting = false,
+        onDelta?: (thinking: string, answer: string) => void,
       ): Promise<Awaited<ReturnType<typeof this.opts.backend.ask>>> => {
         sent.push(text);
         try {
@@ -296,7 +298,7 @@ export class OpenAiServer {
             text,
             stage,
             sessionId,
-            compacting ? { ...askOpts, compaction: true } : askOpts,
+            { ...(compacting ? { ...askOpts, compaction: true } : askOpts), ...(onDelta ? { onDelta } : {}) },
           );
           if (cachedBase === null) cachedBase = result.cachedTokens ?? 0;
           const usage = estimateUsage(text, result.answer, cachedBase + carried);
@@ -310,6 +312,43 @@ export class OpenAiServer {
           throw error;
         }
       };
+      // 流式（SSE）：思考区/回答区增量实时吐；工具调用等代码块闭合后发。
+      const streamId = `chatcmpl-${platform}-${Date.now()}`;
+      const streamCreated = Math.floor(Date.now() / 1000);
+      let lastThinking = "";
+      let lastAnswer = "";
+      if (body.stream) {
+        res.writeHead(200, {
+          "content-type": "text/event-stream; charset=utf-8",
+          "cache-control": "no-cache",
+          connection: "keep-alive",
+          "x-webpilot-stream": "live",
+        });
+        res.write(toSseEvent({
+          id: streamId, object: "chat.completion.chunk", created: streamCreated, model: platform,
+          choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }],
+        }));
+      }
+      const streamOnDelta = body.stream
+        ? (thinking: string, answer: string) => {
+          const chunks: ChatCompletionChunk[] = [];
+          if (thinking.length > lastThinking.length) {
+            chunks.push({
+              id: streamId, object: "chat.completion.chunk", created: streamCreated, model: platform,
+              choices: [{ index: 0, delta: { reasoning_content: thinking.slice(lastThinking.length) }, finish_reason: null }],
+            });
+            lastThinking = thinking;
+          }
+          if (answer.length > lastAnswer.length) {
+            chunks.push({
+              id: streamId, object: "chat.completion.chunk", created: streamCreated, model: platform,
+              choices: [{ index: 0, delta: { content: answer.slice(lastAnswer.length) }, finish_reason: null }],
+            });
+            lastAnswer = answer;
+          }
+          for (const chunk of chunks) res.write(toSseEvent(chunk));
+        }
+        : undefined;
       if (compaction) {
         // pi 分两种请求：历史/更新要全量交接摘要；切点在一轮中间时另发一个
         // turn-prefix，它只要「这一轮开头」，用全量指令会让 pi 存两份重复摘要。
@@ -319,7 +358,7 @@ export class OpenAiServer {
         // 摘要已经回给 pi 了：下一次正常请求（带 `<summary>`）时清页面换会话。
         await this.opts.backend.markRotation?.(platform, sessionId);
       } else if (toolMessages.length > 0) {
-        result = await askWeb(pageText);
+        result = await askWeb(pageText, undefined, false, streamOnDelta);
       } else if (body.tool_choice !== "none" && tools && tools.length > 0 && setup.turns === 0 && !setup.identity) {
         const firstPrompt = buildFirstRoundPrompt(pageText);
         log(`  轮1：用户的话 + 身份提示（这一轮不给工具）`);
@@ -329,7 +368,7 @@ export class OpenAiServer {
           return json(res, 400, makeOpenAiError("tools 里没有可用的工具名"));
         }
         log(`  轮2：工具说明`);
-        result = await askWeb(toolsMessage, "tools");
+        result = await askWeb(toolsMessage, "tools", false, streamOnDelta);
       } else if (body.tool_choice !== "none" && tools && tools.length > 0 && setup.turns === 1 && !setup.tools) {
         // 身份已经介绍过、工具还没给过：只补工具说明，不重复自我介绍。
         const toolsMessage = buildToolsMessage(tools);
@@ -337,9 +376,9 @@ export class OpenAiServer {
           return json(res, 400, makeOpenAiError("tools 里没有可用的工具名"));
         }
         log(`  轮1：只补工具说明`);
-        result = await askWeb(toolsMessage);
+        result = await askWeb(toolsMessage, undefined, false, streamOnDelta);
       } else {
-        result = await askWeb(pageText);
+        result = await askWeb(pageText, undefined, false, streamOnDelta);
       }
       let parsed = compaction ? { calls: [], text: result.answer } : parseToolBlocks(result.answer, tools);
       let toolCalls = parsed.calls.map((call) => buildOpenAiToolCall(call));
@@ -381,16 +420,22 @@ export class OpenAiServer {
       };
       const response = makeChatCompletion(platform, message, undefined, this.opts.usageInResponse === false ? undefined : wireUsage);
       if (body.stream) {
-        res.writeHead(200, {
-          "content-type": "text/event-stream; charset=utf-8",
-          "cache-control": "no-cache",
-          connection: "keep-alive",
-          // 网页上游一次性答完再分块吐出，不是逐字流；用响应头把这点写明。
-          "x-webpilot-stream": "synthetic",
-        });
-        for (const chunk of streamCompletionEvents(response, body.stream_options?.include_usage === true)) {
-          res.write(toSseEvent(chunk));
+        // 增量已经在回答过程中实时吐完了；这里补工具调用和收尾。
+        // 没走真流式（假后端/mock）时 lastAnswer 为空：把完整正文一次性补发。
+        if (lastAnswer === "" && parsed.text) {
+          res.write(toSseEvent({
+            id: streamId, object: "chat.completion.chunk", created: streamCreated, model: platform,
+            choices: [{ index: 0, delta: { content: parsed.text }, finish_reason: null }],
+          }));
         }
+        const toolCallChunks = streamCompletionEvents(response, false).filter(
+          (chunk) => chunk.choices[0]?.delta?.tool_calls,
+        );
+        for (const chunk of toolCallChunks) res.write(toSseEvent(chunk));
+        const final = streamCompletionEvents(response, body.stream_options?.include_usage === true)
+          .filter((chunk) => chunk.choices[0]?.finish_reason !== null || chunk.usage)
+          .at(-1);
+        if (final) res.write(toSseEvent(final));
         res.write(toSseEvent("[DONE]"));
         res.end();
         return;

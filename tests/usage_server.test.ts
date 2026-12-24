@@ -192,7 +192,7 @@ test("server: tool_choice 指定的工具不在 tools 里 → 400", async () => 
   }
 });
 
-test("server: stream 合成 SSE 用响应头标明，include_usage 时带 usage", async () => {
+test("server: stream SSE 用响应头标明 live，include_usage 时带 usage", async () => {
   const { base, server } = await start({ answer: "你好" });
   try {
     const res = await post(base, {
@@ -201,7 +201,7 @@ test("server: stream 合成 SSE 用响应头标明，include_usage 时带 usage"
       stream: true,
       stream_options: { include_usage: true },
     });
-    assert.equal(res.headers.get("x-webpilot-stream"), "synthetic");
+    assert.equal(res.headers.get("x-webpilot-stream"), "live");
     const text = await res.text();
     assert.match(text, /data: \[DONE\]/);
     const last = text.trim().split("\n\n").at(-2)!;

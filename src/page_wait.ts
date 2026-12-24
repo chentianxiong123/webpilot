@@ -248,6 +248,216 @@ export const WAIT_PROMISE_JS = String.raw`([idleTimeoutMs, tickSrc]) => new Prom
 const initFn = eval(WAIT_INIT_JS) as (cfg: PageWaitConfig) => void;
 const waitFn = eval(WAIT_PROMISE_JS) as (args: (string | number)[]) => Promise<PageWaitResult>;
 
+/* ---------- 流式（增量）版本 ---------- */
+
+export interface PageStreamConfig extends PageWaitConfig {
+  /** 思考区选择器（可选）。配了就把思考文本也增量吐出来。 */
+  thinkingSelector?: string;
+}
+
+export interface PageStreamResult {
+  state: "done" | "captcha" | "timeout";
+  /** 稳定判定时看到的思考区全文。 */
+  thinking: string;
+  /** 稳定判定时看到的回答区全文。 */
+  answer: string;
+  sawGenerating: boolean;
+  sawPrompt: boolean;
+  elapsedMs: number;
+}
+
+/** 装流式状态机（每轮一次）。 */
+export const WAIT_STREAM_INIT_JS = String.raw`(cfg) => {
+  window.__wpStream = { cfg, state: { lastThinking: '', lastAnswer: '', since: 0,
+    sawGen: false, sawPrompt: false, anchor: null, baselineCount: -1, baselineLast: '' } };
+}`;
+
+/**
+ * 流式推进一帧。返回 { thinking, answer, state }：
+ * - thinking/answer 是**当前累计全文**（Node 侧自己 diff 出增量）
+ * - state: 'running' / 'done' / 'captcha'
+ * 信号点：MutationObserver 变化才推进；文本变化才重置静默计时。
+ */
+export const WAIT_STREAM_TICK_JS = String.raw`() => {
+  const w = window.__wpStream;
+  if (!w) return { thinking: '', answer: '', state: 'running' };
+  const c = w.cfg, st = w.state;
+  const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
+  const visible = (e) => {
+    const s = getComputedStyle(e);
+    return s.display !== 'none' && s.visibility !== 'hidden' && e.offsetParent !== null;
+  };
+
+  if (c.captchaCss) {
+    for (const e of document.querySelectorAll(c.captchaCss)) if (visible(e)) return { thinking: '', answer: '', state: 'captcha' };
+  }
+  if (c.captchaTexts && c.captchaTexts.length) {
+    const body = norm(document.body ? document.body.innerText : '');
+    if (c.captchaTexts.some((t) => body.includes(t))) return { thinking: '', answer: '', state: 'captcha' };
+  }
+
+  if (!c.messageSelector) return { thinking: '', answer: '', state: 'running' };
+  const nodes = [...document.querySelectorAll(c.messageSelector)];
+  const ansNodes = c.answerSelector ? [...document.querySelectorAll(c.answerSelector)] : [];
+  const visAns = ansNodes.filter((e) => e.offsetWidth > 0 && e.offsetHeight > 0
+    && getComputedStyle(e).display !== 'none' && getComputedStyle(e).visibility !== 'hidden');
+  const pool = c.answerSelector ? (visAns.length ? visAns : ansNodes) : nodes;
+
+  if (!st.sawPrompt) {
+    const variants = (c.promptVariants || []).filter(Boolean);
+    const rows = c.userSelector ? [...document.querySelectorAll(c.userSelector)] : [];
+    let ok = false;
+    if (rows.length > c.userRowBaseline) ok = true;
+    if (!ok && variants.length) {
+      ok = c.userSelector
+        ? rows.some((e) => { const t = norm(e.innerText); return variants.some((v) => t === v || t.includes(v)); })
+        : nodes.some((e) => { const t = norm(e.innerText); return variants.some((v) => t.includes(v)); });
+    }
+    if (!ok) return { thinking: '', answer: '', state: 'running' };
+    st.anchor = rows.length ? rows[rows.length - 1] : null;
+    st.sawPrompt = true;
+    st.baselineCount = Math.max(0, pool.length - 1);
+    st.baselineLast = st.baselineCount > 0 ? norm(pool[st.baselineCount - 1].innerText) : '';
+    st.lastThinking = ''; st.lastAnswer = ''; st.since = 0; st.sawGen = false;
+  }
+
+  const freshPool = pool.length ? pool : nodes;
+  let fresh;
+  if (st.anchor) {
+    fresh = freshPool.filter((n) => (st.anchor.compareDocumentPosition(n) & 4));
+    if (!fresh.length) return { thinking: '', answer: '', state: 'running' };
+  } else {
+    fresh = freshPool.slice(Math.max(0, st.baselineCount));
+  }
+  const lastNode = fresh[fresh.length - 1];
+  if (!lastNode) return { thinking: '', answer: '', state: 'running' };
+  const strip = (n) => {
+    const x = n.cloneNode(true);
+    if (c.excludeSelectors && c.excludeSelectors.length) {
+      for (const sel of c.excludeSelectors) {
+        try { x.querySelectorAll(sel).forEach((e) => e.remove()); } catch {}
+      }
+    }
+    return norm(x.innerText);
+  };
+  const joined = fresh.map(strip).join(' | ');
+  const lastText = strip(lastNode);
+  if (joined && norm(joined) === norm(c.prompt)) return { thinking: '', answer: '', state: 'running' };
+  if (!lastText) return { thinking: '', answer: '', state: 'running' };
+
+  if (!lastNode.querySelector('pre, .cm-content')) {
+    for (const el of [...lastNode.querySelectorAll('*')]) {
+      const cls = typeof el.className === 'string' ? el.className : '';
+      if (!/code|cm-|editor|highlight/i.test(cls)) continue;
+      if ((el.textContent || '').trim().length > 32) continue;
+      if (el.querySelector('pre, .cm-content')) continue;
+      const leaves = [...el.querySelectorAll('*')].filter((child) => child.children.length === 0);
+      const labelOnly = leaves.length > 0
+        && leaves.every((leaf) => /^[A-Za-z0-9+#._-]{1,16}$/.test((leaf.textContent || '').trim()));
+      if (labelOnly) return { thinking: '', answer: '', state: 'running' };
+    }
+  }
+
+  if (c.doneText && fresh.map(strip).join(' | ').includes(c.doneText)) {
+    return { thinking: st.lastThinking, answer: lastText, state: 'done' };
+  }
+  if (/^(思考中|正在思考|正在执行|生成中)/.test(lastText)) { st.since = 0; st.lastAnswer = ''; return { thinking: '', answer: '', state: 'running' }; }
+
+  let gen = false;
+  if (c.generatingSelector) {
+    for (const e of document.querySelectorAll(c.generatingSelector)) {
+      if (visible(e)) { gen = true; break; }
+    }
+  }
+  if (gen) { st.sawGen = true; st.since = 0; st.lastAnswer = ''; st.lastThinking = ''; return { thinking: '', answer: '', state: 'running' }; }
+
+  const changedSinceBaseline = lastText !== (st.baselineLast || '');
+  if (fresh.length === 0 && !st.sawGen && !changedSinceBaseline) return { thinking: '', answer: '', state: 'running' };
+
+  // 思考区：在本轮回答卡里找 thinking 节点
+  let thinkingText = '';
+  if (c.thinkingSelector) {
+    for (const sel of c.thinkingSelector.split(',')) {
+      const found = lastNode.querySelectorAll(sel.trim());
+      if (found.length) {
+        thinkingText = [...found].map((e) => norm((e).innerText)).join('\n');
+        break;
+      }
+    }
+  }
+
+  if (lastText !== st.lastAnswer) { st.lastAnswer = lastText; st.since = Date.now(); }
+  if (thinkingText !== st.lastThinking) { st.lastThinking = thinkingText; st.since = Date.now(); }
+
+  if (lastText && st.since > 0 && Date.now() - st.since >= c.settleMs) {
+    return { thinking: thinkingText, answer: lastText, state: 'done' };
+  }
+  return { thinking: thinkingText, answer: lastText, state: 'running' };
+}`;
+
+/**
+ * 流式等待：MutationObserver 驱动，每次变化把当前累计 thinking/answer 全文
+ * 通过 `window.__wpStreamEmit` 吐给 Node 侧（Node 用 exposeFunction 注册）。
+ * 稳定时间到 → resolve。空闲超时 → timeout。
+ */
+export const WAIT_STREAM_PROMISE_JS = String.raw`([idleTimeoutMs, tickSrc]) => new Promise((resolve) => {
+  const tick = eval('(' + tickSrc + ')');
+  const cfg = (window.__wpStream && window.__wpStream.cfg) || {};
+  const settleMs = Math.max(20, cfg.settleMs || 200);
+  const start = Date.now();
+  const st = (window.__wpStream && window.__wpStream.state) || {};
+  let finished = false;
+  let idleTimer = null;
+  let settleTimer = null;
+  const emit = (thinking, answer) => {
+    if (typeof window.__wpStreamEmit === 'function') {
+      try { window.__wpStreamEmit({ thinking, answer }); } catch {}
+    }
+  };
+  const finish = (v) => {
+    if (finished) return;
+    finished = true;
+    if (idleTimer) clearTimeout(idleTimer);
+    if (settleTimer) clearTimeout(settleTimer);
+    obs.disconnect();
+    resolve({ state: v, thinking: st.lastThinking || '', answer: st.lastAnswer || '',
+              sawGenerating: !!st.sawGen, sawPrompt: !!st.sawPrompt, elapsedMs: Date.now() - start });
+  };
+  const armIdle = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      if (finished) return;
+      let out = null;
+      try { out = tick(); } catch (e) {
+        finish('error:' + (e && e.message ? e.message : String(e))); return;
+      }
+      if (out.state === 'done' || out.state === 'captcha') { finish(out.state); return; }
+      finish('timeout');
+    }, idleTimeoutMs);
+  };
+  const frame = () => {
+    if (finished) return;
+    let out = null;
+    try { out = tick(); } catch (e) {
+      finish('error:' + (e && e.message ? e.message : String(e))); return;
+    }
+    if (out.state === 'done' || out.state === 'captcha') { finish(out.state); return; }
+    emit(out.thinking, out.answer);
+    if (settleTimer) clearTimeout(settleTimer);
+    const since = st.since || Date.now();
+    const wait = Math.max(20, Math.min(settleMs, settleMs - (Date.now() - since)));
+    settleTimer = setTimeout(frame, wait);
+  };
+  const obs = new MutationObserver(() => {
+    if (finished) return;
+    armIdle();
+    frame();
+  });
+  obs.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true });
+  armIdle();
+  frame();
+})`;
+
 /** 装上状态机（每轮一次）。 */
 export async function installWait(page: Page, cfg: PageWaitConfig): Promise<void> {
   await page.evaluate(initFn, cfg);
@@ -256,4 +466,17 @@ export async function installWait(page: Page, cfg: PageWaitConfig): Promise<void
 /** 等一个结果；空闲 `idleTimeoutMs` 没有 DOM 变化就算超时。 */
 export async function awaitAnswer(page: Page, idleTimeoutMs: number): Promise<PageWaitResult> {
   return await page.evaluate(waitFn, [idleTimeoutMs, WAIT_TICK_JS]);
+}
+
+const streamInitFn = eval(WAIT_STREAM_INIT_JS) as (cfg: PageStreamConfig) => void;
+const streamWaitFn = eval(WAIT_STREAM_PROMISE_JS) as (args: (string | number)[]) => Promise<PageStreamResult>;
+
+/** 装上流式状态机（每轮一次）。 */
+export async function installStreamWait(page: Page, cfg: PageStreamConfig): Promise<void> {
+  await page.evaluate(streamInitFn, cfg);
+}
+
+/** 等一个结果（流式）；增量通过 `window.__wpStreamEmit` 吐给 Node 侧。 */
+export async function awaitAnswerStream(page: Page, idleTimeoutMs: number): Promise<PageStreamResult> {
+  return await page.evaluate(streamWaitFn, [idleTimeoutMs, WAIT_STREAM_TICK_JS]);
 }

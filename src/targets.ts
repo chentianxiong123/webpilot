@@ -332,7 +332,7 @@ export class TargetSupervisor {
     text: string,
     stage?: SetupStage,
     sessionId?: string,
-    opts: { probes?: string[]; compaction?: boolean } = {},
+    opts: { probes?: string[]; compaction?: boolean; onDelta?: (thinking: string, answer: string) => void } = {},
   ): Promise<ChatResult> {
     const target = [...this.targets.values()].find((item) => item.platform === platformKey);
     if (!target) throw new BrowserError(`平台 ${platformKey} 没有打开的 tab`);
@@ -386,8 +386,19 @@ export class TargetSupervisor {
         // 发出去了就把设定标记记上（页面里已经有了，后面别再重复发）。
         if (stage) await this.sessions.markSetup(key, { [stage]: true });
         let answer: string;
+        let thinking: string;
         try {
-          answer = await target.chat.waitAnswer(text);
+          if (opts.onDelta) {
+            const streamed = await target.chat.waitAnswerStream(text, opts.onDelta);
+            answer = streamed.answer;
+            thinking = streamed.thinking;
+          } else {
+            answer = await target.chat.waitAnswer(text);
+            thinking = await target.chat.thinkingText().catch((error: unknown) => {
+              log(`  ${target.platform} 思考区没读出来：${error instanceof Error ? error.message : String(error)}`);
+              return "";
+            });
+          }
         } catch (error) {
           // 发进去了就得记账：那些字确实进了网页，模型之后每一轮都要重读。
           // 回答没拿到就按 0 算（宁少不多，不造账），然后把错原样抛出去。
@@ -402,10 +413,6 @@ export class TargetSupervisor {
           });
           throw error;
         }
-        const thinking = await target.chat.thinkingText().catch((error: unknown) => {
-          log(`  ${target.platform} 思考区没读出来：${error instanceof Error ? error.message : String(error)}`);
-          return "";
-        });
         log(`  ${target.platform} 收到回答 ${Date.now() - t0}ms（${answer.length} 字${thinking ? ` + 思考区 ${thinking.length} 字` : ""}）`);
         const cid = await target.chat.currentCid().catch(() => "");
         const url = target.page.url();

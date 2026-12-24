@@ -980,3 +980,28 @@ suite("browser: 压缩轮不算对话轮数、不重置账本", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+suite("browser: waitAnswerStream 思考区+回答区都增量吐", async () => {
+  site.thinking = true;
+  site.defaultReply = "流式回答正文";
+  try {
+    const chat = new PlaywrightChatPage(page, platform({
+      thinking_selectors: [".thinking-block"],
+      exclude_selectors: [".thinking-block"],
+    }));
+    await chat.waitReady();
+    await chat.send("流式问题");
+    const thinkingChunks: string[] = [];
+    const answerChunks: string[] = [];
+    const { thinking, answer } = await chat.waitAnswerStream("流式问题", (t, a) => {
+      if (t) thinkingChunks.push(t);
+      if (a) answerChunks.push(a);
+    });
+    assert.equal(answer, "流式回答正文");
+    assert.equal(thinking, "思考过程：先想清楚再答。");
+    assert.ok(answerChunks.length > 0, "回答区有增量吐出");
+    assert.ok(thinkingChunks.length > 0, "思考区有增量吐出");
+  } finally {
+    site.thinking = false;
+  }
+});
