@@ -21,8 +21,8 @@ import { appendFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FileMutex, atomicWriteFile } from "./file_lock.ts";
 
-const CN_CHARS_PER_TOKEN = 1.0; // 汉字：1 字 = 1 token
-const EN_CHARS_PER_TOKEN = 2.0; // 英文/标点/数字/空格：2 字 = 1 token
+const CN_CHARS_PER_TOKEN = 1.22; // 汉字：1.22 字 = 1 token（纯中文高估 ~18% 的校准）
+const EN_CHARS_PER_TOKEN = 1.6; // 英文/标点/数字/空格：1.6 字 = 1 token（带英文/数字低估 ~25% 的校准）
 
 export interface Usage {
   /** 计费的输入 = cached_tokens + fresh_tokens。 */

@@ -72,7 +72,7 @@ pi 压缩时发的 1～2 个请求**不带这个头**，只能靠内容指纹（
 
 ## 账
 
-只有自己这一侧：我们发出去的字、我们收回来的字，按系数累加（汉字 1 字 1 token、其余 2 字 1 token）。
+只有自己这一侧：我们发出去的字、我们收回来的字，按系数累加（汉字 1.22 字 1 token、其余 1.6 字 1 token）。
 **不登录站点后台、不读它的日志、不抓它的内部请求。**
 
 `usage.json` 四字段：`tokens_in = tokens_cached + tokens_fresh`、`tokens_out`，带 `schema_version`；
