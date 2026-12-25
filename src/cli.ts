@@ -192,6 +192,7 @@ async function main(): Promise<void> {
       usageInResponse,
       ...(host ? { host } : {}),
       ...(token ? { token } : {}),
+      allowOnlyPi: true,
     });
     setLogger((line) => console.error(`${new Date().toISOString().slice(11, 19)} ${line}`));
     const base = await server.listen();

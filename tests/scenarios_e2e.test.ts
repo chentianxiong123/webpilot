@@ -93,6 +93,7 @@ suite("e2e: 场景回归（mock 网页 + 真 Chrome + 真 HTTP）", async () => 
     await supervisor.start();
     const current = supervisor;
     server = new OpenAiServer({
+      allowOnlyPi: false,
       backend: { models: () => ["mock"], ask: (model, text) => current.chat(model, text) },
       port: 0,
     });

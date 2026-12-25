@@ -16,6 +16,7 @@ async function start() {
     { platform: "mock", context_tokens: 3720, page_tokens: 1739, turns: 7, seeded: true, setup: { identity: true, tools: true } },
   ];
   const server = new OpenAiServer({
+    allowOnlyPi: false,
     backend: {
       models: () => ["mock"],
       ask: async (_platform, text) => ({ answer: `answer:${text}` }),

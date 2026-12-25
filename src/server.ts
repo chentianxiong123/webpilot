@@ -86,6 +86,8 @@ export interface ServerOptions {
    * 于是能拿它的数字和我们账本里的估算对比——这才是「口径好不好」的证据。
    */
   usageInResponse?: boolean;
+  /** 围栏：只允许 pi 客户端（User-Agent 以 pi 开头）。默认开。 */
+  allowOnlyPi?: boolean;
 }
 
 const MAX_BODY = 1024 * 1024;
@@ -174,11 +176,22 @@ export class OpenAiServer {
     return auth === `Bearer ${this.opts.token}`;
   }
 
+  /** 围栏：只允许 pi 客户端（User-Agent 以 pi 开头）。 */
+  private checkPiClient(req: IncomingMessage): boolean {
+    if (this.opts.allowOnlyPi === false) return true;
+    const ua = (req.headers["user-agent"] ?? "").toString();
+    return /^pi(\/|\s|$)/i.test(ua);
+  }
+
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     let platformForLog = "";
     try {
       const url = new URL(req.url ?? "/", "http://localhost");
       if (req.method === "GET" && url.pathname === "/health") return json(res, 200, { ok: true });
+      // 围栏：只允许 pi 客户端（health 除外，探活不受限）。
+      if (!this.checkPiClient(req)) {
+        return json(res, 403, makeOpenAiError("只允许 pi 客户端使用", "forbidden"));
+      }
       if (req.method === "GET" && url.pathname === "/v1/sessions") {
         if (!this.checkAuth(req)) return json(res, 401, makeOpenAiError("unauthorized"));
         const sessions = (await this.opts.backend.sessionStatus?.()) ?? [];

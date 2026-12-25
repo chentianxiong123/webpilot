@@ -32,6 +32,7 @@ async function start(opts: {
   } = {}) {
   const prompts: Array<{ platform: string; text: string; sessionId?: string | undefined }> = [];
   const server = new OpenAiServer({
+    allowOnlyPi: false,
     backend: {
       models: () => ["mock"],
       ask: async (platform, text, _stage, sessionId) => {
@@ -287,6 +288,7 @@ test("usage: 缓存前缀计入 prompt（网页模型每轮重读整段对话）
 test("usage: 响应里带 prompt_tokens_details.cached_tokens（New API 的「缓存↓」）", async () => {
   const prompts: string[] = [];
   const server = new OpenAiServer({
+    allowOnlyPi: false,
     backend: {
       models: () => ["mock"],
       ask: async (_platform, text) => {

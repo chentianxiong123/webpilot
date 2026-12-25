@@ -168,6 +168,7 @@ suite("e2e: OpenAI HTTP 网关 → 网页多工具块 → 外部 pi 执行 → t
     supervisor = new TargetSupervisor({ cdpUrl, platforms: [testPlatform(base)], stateDir });
     await supervisor.start();
     server = new OpenAiServer({
+      allowOnlyPi: false,
       backend: {
         models: () => ["mock"],
         ask: (model, text) => supervisor!.chat(model, text),
@@ -280,6 +281,7 @@ suite("e2e: SSE 流式 tool_calls + 外部 Bash 执行 + SSE 最终回答", asyn
     supervisor = new TargetSupervisor({ cdpUrl, platforms: [testPlatform(base)], stateDir });
     await supervisor.start();
     server = new OpenAiServer({
+      allowOnlyPi: false,
       backend: {
         models: () => ["mock"],
         ask: (model, text) => supervisor!.chat(model, text),

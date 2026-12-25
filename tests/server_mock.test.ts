@@ -27,6 +27,7 @@ async function start(
   const rotations: Array<{ platform: string; sessionId?: string }> = [];
   const queue = [...(opts.answers ?? [])];
   const server = new OpenAiServer({
+    allowOnlyPi: false,
     backend: {
       models: () => ["mock", "mock2"],
       rankSessions: async () => opts.ranked ?? [],
@@ -337,6 +338,7 @@ test("server: 渐进式暴露第一轮失败也走错误映射（不返回半截
   const prompts: string[] = [];
   let calls = 0;
   const server = new OpenAiServer({
+    allowOnlyPi: false,
     backend: {
       models: () => ["mock"],
       ask: async (_platform, text) => {
@@ -864,5 +866,41 @@ test("server: 所有错误强制停——x-should-retry: false，不写 retry-af
     assert.equal(body.error.code, "PROTOCOL_VIOLATION");
   } finally {
     await server3.close();
+  }
+});
+
+test("server: 围栏——非 pi 客户端拒绝，pi 客户端放行", async () => {
+  const server = new OpenAiServer({
+    backend: {
+      models: () => ["mock"],
+      ask: async () => ({ answer: "好的", cid: "c1", url: "http://mock/chat/c1" }),
+    },
+    port: 0,
+  });
+  const base = await server.listen();
+  try {
+    // 不带 UA → 403
+    const denied = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "mock", messages: [{ role: "user", content: "x" }] }),
+    });
+    assert.equal(denied.status, 403);
+    // curl 风格 UA → 403
+    const curl = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST", headers: { "content-type": "application/json", "user-agent": "curl/8.0" },
+      body: JSON.stringify({ model: "mock", messages: [{ role: "user", content: "x" }] }),
+    });
+    assert.equal(curl.status, 403);
+    // pi UA → 放行
+    const ok = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST", headers: { "content-type": "application/json", "user-agent": "pi/1.0.0 (linux; node/22; x64) pi-ai" },
+      body: JSON.stringify({ model: "mock", messages: [{ role: "user", content: "x" }] }),
+    });
+    assert.equal(ok.status, 200);
+    // health 不受围栏限制
+    const health = await fetch(`${base}/health`);
+    assert.equal(health.status, 200);
+  } finally {
+    await server.close();
   }
 });
