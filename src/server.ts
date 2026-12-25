@@ -255,8 +255,10 @@ export class OpenAiServer {
       const probes = probesOf(messages);
       let sessionId = headerSessionId(req);
       // pi 压缩完成后，下一轮请求里会带这条标记：看到了就说明上一轮压缩真的生效了。
+      // pi 的压缩摘要消息 content 是 parts 数组（[{type:"text",text:...}]），
+      // 不是字符串。用 contentToString 统一处理。
       const compactedBefore = messages.some(
-        (m) => typeof m.content === "string" && m.content.startsWith("The conversation history before this point was compacted"),
+        (m) => contentToString(m.content).startsWith("The conversation history before this point was compacted"),
       );
       if (compactedBefore) log(`  上下文已压缩（pi 的摘要标记在消息里）`);
       if (compaction && !sessionId) {
@@ -288,6 +290,22 @@ export class OpenAiServer {
             ? (await this.opts.backend.hasSession?.(platform, sessionId) ?? false)
             : false;
           if (!registered) {
+            // 拒绝前抓一份请求概要 + 完整内容，方便诊断「别处会话搬过来」到底带了多少信息。
+            const sizes = messages.map((m) => {
+              const text = typeof m.content === "string" ? m.content : contentToString(m.content);
+              return `${m.role}:${text.length}`;
+            });
+            log(
+              `  围栏拒绝：user=${userCount} 总条数=${messages.length} `
+              + `总字符=${messages.reduce((sum, m) => sum + (typeof m.content === "string" ? m.content.length : contentToString(m.content).length), 0)} `
+              + `带summary标记=${compactedBefore} 会话=${sessionId ?? "无"} `
+              + `明细=${sizes.join(" ")}`
+            );
+            try {
+              const { writeFile } = await import("node:fs/promises");
+              await writeFile("/tmp/webpilot-dump.json", JSON.stringify({ platform, sessionId, userCount, messages }, null, 2));
+              log("  完整请求已写入 /tmp/webpilot-dump.json");
+            } catch {}
             throw new WebPilotError(
               "BAD_SESSION_ID",
               `带历史的请求必须绑定已注册的会话（user=${userCount}）：别处会话搬不过来，请在同一 tab 续接`,
