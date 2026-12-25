@@ -561,7 +561,7 @@ test("server: 压缩轮打标记；下一轮带 <summary> 才换会话，摘要�
   }
 });
 
-test("server: 没打过换会话标记时，带 <summary> 的请求原样处理，不换会话", async () => {
+test("server: 带 <summary> 的请求总是换会话，摘要拼开场", async () => {
   const { base, server, prompts, rotations } = await start({ answer: "好", setupTurns: 3, rotation: true });
   try {
     const marker = "The conversation history before this point was compacted into the following summary:";
@@ -577,14 +577,16 @@ test("server: 没打过换会话标记时，带 <summary> 的请求原样处理�
       }),
     });
     assert.equal(res.status, 200);
-    assert.equal(rotations.length, 0, "没标记就不许清页面");
-    assert.ok(!prompts.at(-1)!.text.includes("接着上面这段继续做"), "也不许把摘要拼进开场");
+    assert.equal(rotations.length, 1, "带 summary 就换会话");
+    assert.ok(prompts.at(-1)!.text.includes("接着上面这段继续做"), "摘要拼开场");
+    assert.ok(prompts.at(-1)!.text.includes("旧摘要"), "摘要内容拼进开场");
+    assert.ok(!prompts.at(-1)!.text.includes("compacted into the following summary"), "summary 标记不发给网页");
   } finally {
     await server.close();
   }
 });
 
-test("server: 压缩后来了另一个 session id → 不许清那个会话，标记留着", async () => {
+test("server: 压缩后来了另一个 session id → 带 summary 换新会话", async () => {
   const { base, server, rotations, isRotationPending } = await start({
     answer: "好",
     ranked: [{ sessionId: "sid-A", hits: 3 }],
@@ -611,8 +613,8 @@ test("server: 压缩后来了另一个 session id → 不许清那个会话，�
       }),
     });
     assert.equal(res.status, 200);
-    assert.equal(rotations.length, 0, "不是这个 id 的会话，不许清");
-    assert.equal(isRotationPending(), "sid-A", "标记要留着等它自己的那一轮");
+    assert.equal(rotations.length, 1, "带 summary 就换新会话（sid-B）");
+    assert.equal(isRotationPending(), null, "换会话清了平台标记");
   } finally {
     await server.close();
   }

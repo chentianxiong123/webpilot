@@ -28,6 +28,7 @@ import {
   compactionBlob,
   compactionKind,
   compactionSummary,
+  stripSummaryMarker,
   pickSession,
   probesOf,
 } from "./compaction_guard.ts";
@@ -147,7 +148,8 @@ export function buildPagePrompt(
       log(`  跳过自动注入消息（${detectInjection(text)}）`);
       continue;
     }
-    return text;
+    // 剥离 pi 压缩摘要标记（交接上下文不该当用户的话发给网页）。
+    return stripSummaryMarker(text);
   }
   return "";
 }
@@ -310,7 +312,9 @@ export class OpenAiServer {
       // 为什么等这一轮：pi 可能发 1～2 个压缩请求，第二个还要靠旧页面的指纹绑定，不能提前清。
       let pageText = pagePrompt;
       const handover = compaction ? null : compactionSummary(messages);
-      if (handover && (await this.opts.backend.hasRotation?.(platform, sessionId))) {
+      // 带 pi 压缩摘要标记的请求：总是换会话（new 一个新的），摘要当开场。
+      // 压缩可能是在别处做的（webpilot 没参与），所以不依赖 hasRotation。
+      if (handover && compactedBefore) {
         await this.opts.backend.rotate?.(platform, sessionId);
         pageText = buildHandoverPrompt(handover, pagePrompt);
         log(`  压缩后第一轮：换会话，摘要当开场（${handover.length} 字）`);

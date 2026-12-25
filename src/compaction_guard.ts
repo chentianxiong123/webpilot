@@ -160,3 +160,16 @@ export function compactionSummary(messages: ReadonlyArray<{ role: string; conten
   }
   return null;
 }
+
+/**
+ * 剥离 user 消息里的 pi 压缩摘要标记，只留用户的话。
+ * 摘要块（<summary>...</summary>）和前面的标记都不要——
+ * 它们是交接上下文，不该当成用户的话发给网页。
+ */
+export function stripSummaryMarker(text: string): string {
+  const at = text.indexOf(SUMMARY_MARKER);
+  if (at < 0) return text;
+  const close = text.indexOf("</summary>", at);
+  if (close < 0) return "";
+  return text.slice(close + "</summary>".length).trim();
+}
