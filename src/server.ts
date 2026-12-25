@@ -178,11 +178,13 @@ export class OpenAiServer {
     return auth === `Bearer ${this.opts.token}`;
   }
 
-  /** 围栏：只允许 pi 客户端（User-Agent 以 pi 开头）。 */
+  /** 围栏：只允许 pi 客户端（User-Agent 以 pi 开头，或带 x-session-id 亲和头）。 */
   private checkPiClient(req: IncomingMessage): boolean {
     if (this.opts.allowOnlyPi === false) return true;
     const ua = (req.headers["user-agent"] ?? "").toString();
-    return /^pi(\/|\s|$)/i.test(ua);
+    if (/^pi(\/|\s|$)/i.test(ua)) return true;
+    // pi 经 New API 转发时 UA 会被改成 New API 的，但 x-session-id 是 pi 特有的亲和头。
+    return req.headers["x-session-id"] !== undefined;
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
