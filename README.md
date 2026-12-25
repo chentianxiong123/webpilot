@@ -131,5 +131,6 @@ npm run smoke:newapi       # 单条工具闭环
 - [`docs/profile.md`](docs/profile.md)：Chrome profile 与缓存隔离
 - [`docs/错误码与重试机制.md`](docs/错误码与重试机制.md)：pi 的重试决策（status + message 模式）与 webpilot 错误设计
 - [`docs/打字缓冲区映射-讨论.md`](docs/打字缓冲区映射-讨论.md)：逐字符打字流映射到浏览器的设计讨论（不实施）
+- [`docs/pi-消息注入全解析.md`](docs/pi-消息注入全解析.md)：pi 会注入哪些消息、什么时候注入、webpilot 怎么处理
 
 仅自有账号、个人合规自用；仓库不含站点适配绕过风控实现。
