@@ -18,6 +18,7 @@ import {
 import { buildOpenAiToolCall, parseToolBlocks, type ToolDefinition } from "./tool_format.ts";
 import { buildFirstRoundPrompt, buildHandoverPrompt, buildToolsMessage } from "./tool_prompt.ts";
 import { log } from "./log.ts";
+import { detectInjection, isInjected } from "./injection_guard.ts";
 import { estimateTokens, estimateUsage, type Usage, type UsageLedger } from "./usage.ts";
 import { findForeignToolCall } from "./protocol_guard.ts";
 import {
@@ -131,7 +132,20 @@ export function buildPagePrompt(
       })
       .join("\n\n");
   }
-  return lastUserText(messages);
+  // 防护：跳过已知的自动注入消息（压缩/分支摘要、bash 执行输出），
+  // 取最后一条真正的用户文本。未知注入当用户文本（无法区分）。
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i]!;
+    if (message.role !== "user") continue;
+    const text = contentToString(message.content);
+    if (text === "") continue;
+    if (isInjected(text)) {
+      log(`  跳过自动注入消息（${detectInjection(text)}）`);
+      continue;
+    }
+    return text;
+  }
+  return "";
 }
 
 export class OpenAiServer {
