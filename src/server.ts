@@ -277,8 +277,9 @@ export class OpenAiServer {
         log(`  压缩请求（${compaction}）：指纹命中 ${pick.hits} 条 → 会话 ${sessionId ? sessionId.slice(0, 12) : "未带 id 的那个"}`);
       }
       // 围栏：别处会话搬不过来。带历史（>2 条 user）却没绑定已注册会话 → 拒绝。
-      // 压缩请求靠指纹绑定，豁免。第一次请求（≤2 条 user）允许按平台粘。
-      if (!compaction) {
+      // 豁免：压缩请求（指纹绑定）、带 pi 压缩摘要标记的请求（压缩后第一轮）。
+      // 第一次请求（≤2 条 user）允许按平台粘。
+      if (!compaction && !compactedBefore) {
         const userCount = messages.filter((m) => m.role === "user").length;
         if (userCount > 2) {
           const registered = sessionId
