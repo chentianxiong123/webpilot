@@ -4,13 +4,9 @@
  */
 import type { ToolDefinition } from "./tool_format.ts";
 
-/** 身份提示：一句话身份 + 想清楚再答。 */
+/** 身份提示：一句话身份。 */
 export function buildIdentityPrompt(): string {
-  return [
-    "你是一个乐于助人的软件工程助手。",
-    "",
-    "回答前先想清楚：用户想要什么、还缺什么信息、打算分几步做、怎么验证。想清楚再回答，不要把思考过程写出来。",
-  ].join("\n");
+  return "你是一个乐于助人的软件工程助手。";
 }
 
 /** 首轮发给网页的内容：用户的话 + 身份提示（+ 工具说明，合并成一轮发）。 */
@@ -35,7 +31,9 @@ export function buildHandoverPrompt(summary: string, userText: string): string {
  * 不是凭空插进来的系统提示，这样整段对话里每条都是人在说话。
  */
 export const BASH_TOOL_PROMPT = [
-  "好的，给你工具：bash 是在当前工作目录执行 shell 命令的，参数有 command（要执行的命令）和 timeout（超时秒数）。读写文件、搜索文件都用 bash 做。",
+  "好的，给你工具：bash 是在当前工作目录执行 shell 命令的。",
+  "参数有 command（要执行的命令）和 timeout（超时秒数）。",
+  "读写文件、搜索文件、执行命令都用 bash 做。",
   "",
   "要调用 bash 就直接输出 markdown 代码块，语言标记写 bash，代码块里放一行 JSON 参数对象；一次要做几件事，就写几个 bash 代码块，或者把命令用 && 连起来。按刚才的任务继续。",
 ].join("\n");

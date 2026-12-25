@@ -132,7 +132,7 @@ test("server: 网页工具块 → assistant tool_calls 交给外部客户端，�
     // 渐进式暴露：第 1 轮一次性发 用户的话 + 身份 + 工具说明（合并一轮）。
     assert.equal(prompts.length, 1);
     assert.match(prompts[0]!.text, /^执行命令\n\n你是一个乐于助人的软件工程助手/);
-    assert.match(prompts[0]!.text, /想清楚/);
+    assert.doesNotMatch(prompts[0]!.text, /想清楚/);
     assert.doesNotMatch(prompts[0]!.text, /\bpi\b/i);
     assert.match(prompts[0]!.text, /好的，给你工具：bash/);
     assert.match(prompts[0]!.text, /bash 是在当前工作目录执行 shell 命令的/);
