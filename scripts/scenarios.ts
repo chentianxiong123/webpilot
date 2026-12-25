@@ -91,7 +91,7 @@ function sseParts(text: string): { content: string; toolCalls: Array<{ name: str
 export interface Scenario {
   id: string;
   name: string;
-  /** 网页侧依次给出的回答（渐进式暴露：首轮复述 + 工具说明轮），mock 用。 */
+  /** 网页侧依次给出的回答（mock 用）。 */
   script: string[];
   run(ctx: ScenarioCtx): Promise<string>;
 }
@@ -128,7 +128,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "S2",
     name: "单工具闭环 bash",
-    script: ["好的，下一轮给工具。", bash("uname -s"), "Linux"],
+    script: [bash("uname -s"), "Linux"],
     async run(ctx) {
       const user = { role: "user", content: "用 bash 工具执行 uname -s，只输出工具调用。" };
       const turn1 = await post(ctx.api, { model: ctx.platform, tools: TOOLS, messages: [user] });
@@ -150,7 +150,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "S3",
     name: "一次两个 bash 代码块 → 两个 tool_calls",
-    script: ["好的。", bash("echo A") + "\n" + bash("cat /etc/hostname")],
+    script: [bash("echo A") + "\n" + bash("cat /etc/hostname")],
     async run(ctx) {
       const turn1 = await post(ctx.api, {
         model: ctx.platform,
@@ -168,7 +168,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "S4",
     name: "三轮工具循环",
-    script: ["好的，分三次。", bash("echo 1"), bash("echo 2"), bash("echo 3"), "三次都完成了"],
+    script: [bash("echo 1"), bash("echo 2"), bash("echo 3"), "三次都完成了"],
     async run(ctx) {
       const messages: any[] = [{ role: "user", content: "分三次调用 bash：第一次执行 echo 1，第二次执行 echo 2，第三次执行 echo 3。每次只输出一个 bash 代码块，等我回灌结果再继续。" }];
       const seen: string[] = [];
@@ -194,7 +194,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "S5",
     name: "大输出回灌（seq 1 300）",
-    script: ["好的。", bash("seq 1 300"), "末行是 300"],
+    script: [bash("seq 1 300"), "末行是 300"],
     async run(ctx) {
       const user = { role: "user", content: "用 bash 工具执行命令 seq 1 300，只输出工具调用。" };
       const turn1 = await post(ctx.api, { model: ctx.platform, tools: TOOLS, messages: [user] });
@@ -217,7 +217,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "S6",
     name: "正文与工具块混合（content + tool_calls）",
-    script: ["好的。", "先说一句再调用。\n\n" + bash("echo hi")],
+    script: ["先说一句再调用。\n\n" + bash("echo hi")],
     async run(ctx) {
       const turn1 = await post(ctx.api, {
         model: ctx.platform,
@@ -234,7 +234,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "S7",
     name: "SSE 工具轮与最终轮",
-    script: ["好的。", bash("echo sse-ok"), "sse-ok"],
+    script: [bash("echo sse-ok"), "sse-ok"],
     async run(ctx) {
       const user = { role: "user", content: "用 bash 工具执行 echo sse-ok，只输出工具调用。" };
       const turn1 = await postSse(ctx.api, { model: ctx.platform, tools: TOOLS, messages: [user] });

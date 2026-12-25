@@ -129,23 +129,19 @@ test("server: 网页工具块 → assistant tool_calls 交给外部客户端，�
     assert.equal(call.type, "function");
     assert.equal(call.function.name, "Bash");
     assert.deepEqual(JSON.parse(call.function.arguments), { command: "echo hi", timeout: 5 });
-    // 渐进式暴露：第 1 轮只发用户的话 + 一句话身份/深度思考（无工具、无规则），
-    // 第 2 轮自动发极简工具清单 + 强约束的 markdown 格式
-    assert.equal(prompts.length, 2);
+    // 渐进式暴露：第 1 轮一次性发 用户的话 + 身份 + 工具说明（合并一轮）。
+    assert.equal(prompts.length, 1);
     assert.match(prompts[0]!.text, /^执行命令\n\n你是一个乐于助人的软件工程助手/);
-    assert.match(prompts[0]!.text, /这一轮还没有工具/);
     assert.match(prompts[0]!.text, /想清楚/);
     assert.doesNotMatch(prompts[0]!.text, /\bpi\b/i);
-    assert.doesNotMatch(prompts[0]!.text, /Bash：/);
-    assert.doesNotMatch(prompts[0]!.text, /cat 或 sed/);
-    assert.match(prompts[1]!.text, /^好的，给你工具：bash/);
-    assert.match(prompts[1]!.text, /bash 是在当前工作目录执行 shell 命令的/);
-    assert.match(prompts[1]!.text, /语言标记写 bash/);
-    assert.match(prompts[1]!.text, /按刚才的任务继续/);
-    assert.match(prompts[1]!.text, /写几个 bash 代码块/);
-    assert.doesNotMatch(prompts[1]!.text, /Read：|Write：|Edit：|Bash：/);
-    assert.doesNotMatch(prompts[1]!.text, /coding assistant/);
-    assert.doesNotMatch(prompts[1]!.text, /一律不算|工具 Bash|key=value/);
+    assert.match(prompts[0]!.text, /好的，给你工具：bash/);
+    assert.match(prompts[0]!.text, /bash 是在当前工作目录执行 shell 命令的/);
+    assert.match(prompts[0]!.text, /语言标记写 bash/);
+    assert.match(prompts[0]!.text, /按刚才的任务继续/);
+    assert.match(prompts[0]!.text, /写几个 bash 代码块/);
+    assert.doesNotMatch(prompts[0]!.text, /Read：|Write：|Edit：|Bash：/);
+    assert.doesNotMatch(prompts[0]!.text, /coding assistant/);
+    assert.doesNotMatch(prompts[0]!.text, /一律不算|工具 Bash|key=value/);
   } finally {
     await server.close();
   }
@@ -337,7 +333,7 @@ test("server: 失败路径明确报错（缺 tab/验证码/掉登录/会话丢�
   }
 });
 
-test("server: 渐进式暴露第二轮失败也走错误映射（不返回半截响应）", async () => {
+test("server: 渐进式暴露第一轮失败也走错误映射（不返回半截响应）", async () => {
   const prompts: string[] = [];
   let calls = 0;
   const server = new OpenAiServer({
@@ -346,7 +342,7 @@ test("server: 渐进式暴露第二轮失败也走错误映射（不返回半截
       ask: async (_platform, text) => {
         prompts.push(text);
         calls += 1;
-        if (calls === 2) throw new CaptchaError("第二轮弹验证码");
+        if (calls === 1) throw new CaptchaError("第一轮弹验证码");
         return { answer: "好的", cid: "c1", url: "http://mock/chat/c1" };
       },
     },
@@ -361,7 +357,7 @@ test("server: 渐进式暴露第二轮失败也走错误映射（不返回半截
     assert.equal(res.status, 500, "验证码是网页侧失败，不是客户端请求错");
     const body = await res.json() as any;
     assert.match(String(body.error?.message ?? ""), /验证码/);
-    assert.equal(prompts.length, 2);
+    assert.equal(prompts.length, 1);
   } finally {
     await server.close();
   }
@@ -550,12 +546,13 @@ test("server: 压缩轮打标记；下一轮带 <summary> 才换会话，摘要�
     });
     assert.equal(res.status, 200);
     assert.equal(rotations.length, 1, "换会话只做一次");
-    // 0→1 先发「摘要 + 用户的话 + 身份提示」，1→2 再发工具说明，所以看带身份提示那条
-    const first = prompts.map((item) => item.text).find((text) => text.includes("这一轮还没有工具"))!;
+    // 0→1 发「摘要 + 用户的话 + 身份 + 工具说明」合并一轮
+    const first = prompts.map((item) => item.text).find((text) => text.includes("乐于助人的软件工程助手"))!;
     assert.match(first, /接着上面这段继续做/);
     assert.match(first, /把压缩提示词改成交接摘要/, "摘要要带进去");
     assert.match(first, /接着改 chatpage 的换会话/, "用户的话要带进去");
-    assert.match(first, /这一轮还没有工具/, "账本归零 → 重新发身份");
+    assert.match(first, /乐于助人的软件工程助手/, "账本归零 → 重新发身份");
+    assert.match(first, /好的，给你工具：bash/, "账本归零 → 重新发工具说明");
     assert.equal(isRotationPending(), null, "标记用掉就清");
   } finally {
     await server.close();

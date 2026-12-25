@@ -330,7 +330,7 @@ export class TargetSupervisor {
   async chat(
     platformKey: string,
     text: string,
-    stage?: SetupStage,
+    stage?: SetupStage | SetupStage[],
     sessionId?: string,
     opts: { probes?: string[]; compaction?: boolean; onDelta?: (thinking: string, answer: string) => void } = {},
   ): Promise<ChatResult> {
@@ -384,7 +384,11 @@ export class TargetSupervisor {
         await target.chat.send(text);
         log(`  ${target.platform} 已发送 ${Date.now() - t0}ms（缓存前缀 ${cachedTokens} token）`);
         // 发出去了就把设定标记记上（页面里已经有了，后面别再重复发）。
-        if (stage) await this.sessions.markSetup(key, { [stage]: true });
+        if (stage) {
+          const patch: Partial<SessionSetup> = {};
+          for (const s of Array.isArray(stage) ? stage : [stage]) patch[s] = true;
+          await this.sessions.markSetup(key, patch);
+        }
         let answer: string;
         let thinking: string;
         try {

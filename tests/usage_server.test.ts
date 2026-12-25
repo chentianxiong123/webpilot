@@ -149,7 +149,7 @@ test("server: tool_choice=required 但没输出工具调用 → 明确 400，不
     assert.equal(res.status, 400);
     const body = await res.json() as any;
     assert.match(body.error.message, /tool_choice=required/);
-    assert.equal(prompts.length, 2); // 首轮身份 + 二轮工具，没有第三次重发
+    assert.equal(prompts.length, 1); // 首轮身份+工具说明一轮发完，没有第二次重发
   } finally {
     await server.close();
   }
@@ -168,7 +168,7 @@ test("server: tool_choice 指定函数时只暴露这一个工具", async () => 
     const body = await res.json() as any;
     assert.equal(body.choices[0].finish_reason, "tool_calls");
     assert.equal(body.choices[0].message.tool_calls[0].function.name, "edit");
-    const toolsMessage = prompts[1]!.text;
+    const toolsMessage = prompts[0]!.text;
     assert.match(toolsMessage, /edit/);
     assert.doesNotMatch(toolsMessage, /bash/);
   } finally {
@@ -212,15 +212,15 @@ test("server: stream SSE 用响应头标明 live，include_usage 时带 usage", 
   }
 });
 
-test("渐进式暴露：会话里还没发过设定 → 两轮（先身份、再工具说明）", async () => {
+test("渐进式暴露：会话里还没发过设定 → 一轮发身份+工具说明", async () => {
   const { base, server, prompts } = await start({ setup: { identity: false, tools: false } });
   try {
     const res = await post(base, { model: "mock", tools: [bashTool], messages: [{ role: "user", content: "看下当前目录" }] });
     assert.equal(res.status, 200);
-    assert.equal(prompts.length, 2);
+    assert.equal(prompts.length, 1);
     assert.ok(prompts[0]!.text.includes("看下当前目录"), "第一轮要带用户的话");
-    assert.ok(prompts[0]!.text.includes("这一轮还没有工具"), "第一轮要带身份提示");
-    assert.ok(prompts[1]!.text.includes("好的，给你工具：bash"), "第二轮要带 bash 说明");
+    assert.ok(prompts[0]!.text.includes("乐于助人的软件工程助手"), "第一轮要带身份提示");
+    assert.ok(prompts[0]!.text.includes("好的，给你工具：bash"), "第一轮要带 bash 说明");
   } finally {
     await server.close();
   }
@@ -233,7 +233,7 @@ test("渐进式暴露：身份发过、工具没发过 → 只补工具说明，
     assert.equal(res.status, 200);
     assert.equal(prompts.length, 1);
     assert.ok(prompts[0]!.text.includes("好的，给你工具：bash"));
-    assert.ok(!prompts[0]!.text.includes("这一轮还没有工具"), "不该再重复身份提示");
+    assert.ok(!prompts[0]!.text.includes("乐于助人的软件工程助手"), "不该再重复身份提示");
   } finally {
     await server.close();
   }
@@ -424,11 +424,13 @@ test("轮数 ≥2 时即便设定标记是未发，也不再重发设定（回�
   }
 });
 
-test("轮数 0→1 发身份、1→2 发工具说明（只有这两轮发设定）", async () => {
+test("轮数 0→1 发身份+工具说明（一轮发完设定）", async () => {
   const first = await start({ setup: { identity: false, tools: false, turns: 0 } });
   try {
     await post(first.base, { model: "mock", tools: [bashTool], messages: [{ role: "user", content: "问题" }] });
-    assert.equal(first.prompts.length, 2, "0→1 身份、1→2 工具说明");
+    assert.equal(first.prompts.length, 1, "0→1 身份+工具说明合并一轮");
+    assert.ok(first.prompts[0]!.text.includes("乐于助人的软件工程助手"), "带身份");
+    assert.ok(first.prompts[0]!.text.includes("好的，给你工具：bash"), "带工具说明");
   } finally {
     await first.server.close();
   }
@@ -436,7 +438,7 @@ test("轮数 0→1 发身份、1→2 发工具说明（只有这两轮发设定�
   try {
     await post(second.base, { model: "mock", tools: [bashTool], messages: [{ role: "user", content: "问题" }] });
     assert.equal(second.prompts.length, 1);
-    assert.ok(second.prompts[0]!.text.includes("好的，给你工具："), "1→2 只补工具说明");
+    assert.ok(second.prompts[0]!.text.includes("好的，给你工具："), "旧会话迁移只补工具说明");
   } finally {
     await second.server.close();
   }

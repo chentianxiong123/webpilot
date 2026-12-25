@@ -4,26 +4,21 @@
  */
 import type { ToolDefinition } from "./tool_format.ts";
 
-/** 身份提示里的固定标记：用来判断这一页对话里是不是已经自我介绍过。 */
-export const IDENTITY_MARKER = "这一轮还没有工具";
-
-/** 工具说明里的固定标记（写死的 bash 版和按 schema 生成的版本都带这句）。 */
-export const TOOLS_MARKER = "好的，给你工具：";
-
-/** 首轮：一句话身份 + 想清楚 + 本轮无工具。 */
+/** 身份提示：一句话身份 + 想清楚再答。 */
 export function buildIdentityPrompt(): string {
   return [
     "你是一个乐于助人的软件工程助手。",
     "",
     "回答前先想清楚：用户想要什么、还缺什么信息、打算分几步做、怎么验证。想清楚再回答，不要把思考过程写出来。",
-    "",
-    "这一轮还没有工具。先简短复述你理解的任务，下一轮把工具给你。",
   ].join("\n");
 }
 
-/** 首轮发给网页的内容：用户的话在前（平台标题取用户的话，每次不一样），身份提示在后。 */
-export function buildFirstRoundPrompt(userText: string): string {
-  return `${userText}\n\n${buildIdentityPrompt()}`;
+/** 首轮发给网页的内容：用户的话 + 身份提示（+ 工具说明，合并成一轮发）。 */
+export function buildFirstRoundPrompt(userText: string, tools?: ToolDefinition[]): string {
+  const parts = [userText, "", buildIdentityPrompt()];
+  const toolsMessage = tools && tools.length > 0 ? buildToolsMessage(tools) : "";
+  if (toolsMessage) parts.push("", toolsMessage);
+  return parts.join("\n");
 }
 
 /**

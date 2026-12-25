@@ -34,6 +34,7 @@ import { PROTOCOL_CORRECTION } from "./tool_prompt.ts";
 
 /** 这一轮发的是哪一种设定：identity=自我介绍、tools=工具说明。 */
 export type SetupStage = "identity" | "tools";
+export type SetupStageList = SetupStage | SetupStage[];
 
 export interface ChatBackend {
   models(): string[];
@@ -44,7 +45,7 @@ export interface ChatBackend {
   ask(
     platform: string,
     text: string,
-    stage?: SetupStage,
+    stage?: SetupStageList,
     sessionId?: string,
     opts?: { probes?: string[]; compaction?: boolean; onDelta?: (thinking: string, answer: string) => void },
   ): Promise<{
@@ -287,7 +288,7 @@ export class OpenAiServer {
        */
       const askWeb = async (
         text: string,
-        stage?: "identity" | "tools",
+        stage?: SetupStageList,
         compacting = false,
         onDelta?: (thinking: string, answer: string) => void,
       ): Promise<Awaited<ReturnType<typeof this.opts.backend.ask>>> => {
@@ -360,23 +361,18 @@ export class OpenAiServer {
       } else if (toolMessages.length > 0) {
         result = await askWeb(pageText, undefined, false, streamOnDelta);
       } else if (body.tool_choice !== "none" && tools && tools.length > 0 && setup.turns === 0 && !setup.identity) {
-        const firstPrompt = buildFirstRoundPrompt(pageText);
-        log(`  轮1：用户的话 + 身份提示（这一轮不给工具）`);
-        await askWeb(firstPrompt, "identity");
-        const toolsMessage = buildToolsMessage(tools);
-        if (!toolsMessage) {
-          return json(res, 400, makeOpenAiError("tools 里没有可用的工具名"));
-        }
-        log(`  轮2：工具说明`);
-        result = await askWeb(toolsMessage, "tools", false, streamOnDelta);
+        // 第一轮：身份 + 工具说明合并发，一轮搞定。
+        const firstPrompt = buildFirstRoundPrompt(pageText, tools);
+        log(`  轮1：用户的话 + 身份 + 工具说明（合并一轮发）`);
+        result = await askWeb(firstPrompt, ["identity", "tools"], false, streamOnDelta);
       } else if (body.tool_choice !== "none" && tools && tools.length > 0 && setup.turns === 1 && !setup.tools) {
-        // 身份已经介绍过、工具还没给过：只补工具说明，不重复自我介绍。
+        // 旧会话迁移：身份发过、工具还没给过，只补工具说明。
         const toolsMessage = buildToolsMessage(tools);
         if (!toolsMessage) {
           return json(res, 400, makeOpenAiError("tools 里没有可用的工具名"));
         }
         log(`  轮1：只补工具说明`);
-        result = await askWeb(toolsMessage, undefined, false, streamOnDelta);
+        result = await askWeb(toolsMessage, "tools", false, streamOnDelta);
       } else {
         result = await askWeb(pageText, undefined, false, streamOnDelta);
       }
