@@ -18,12 +18,16 @@ export function buildFirstRoundPrompt(userText: string, tools?: ToolDefinition[]
 }
 
 /**
- * 换会话时的开场：把 pi 的交接摘要拼在这一轮用户的话前面。
+ * 换会话时的开场：摘要 + 最近对话文本（用户/助手的话 + 工具调用命令本身，不带工具结果）。
  * 为什么不单独发一轮：单独发的话网页模型会把它当成一个请求去执行（摘要里写着「下一步：…」），
  * 答出来的全是废的；拼在一起它就只是上下文。
+ *
+ * 最后一条「用户：」就是当前这一句，不再另加「用户的话：」标记。
  */
-export function buildHandoverPrompt(summary: string, userText: string): string {
-  return ["接着上面这段继续做。", "", summary, "", "用户的话：", userText].join("\n");
+export function buildHandoverPrompt(summary: string, transcript: string): string {
+  const parts = ["接着上面这段继续做。", "", summary];
+  if (transcript.trim() !== "") parts.push("", transcript.trim());
+  return parts.join("\n");
 }
 
 /**

@@ -28,6 +28,7 @@ import {
   compactionBlob,
   compactionKind,
   compactionSummary,
+  handoverTranscript,
   stripSummaryMarker,
   pickSession,
   probesOf,
@@ -334,8 +335,9 @@ export class OpenAiServer {
       // 压缩可能是在别处做的（webpilot 没参与），所以不依赖 hasRotation。
       if (handover && compactedBefore) {
         await this.opts.backend.rotate?.(platform, sessionId);
-        pageText = buildHandoverPrompt(handover, pagePrompt);
-        log(`  压缩后第一轮：换会话，摘要当开场（${handover.length} 字）`);
+        const transcript = handoverTranscript(messages);
+        pageText = buildHandoverPrompt(handover, transcript);
+        log(`  压缩后第一轮：换会话，摘要 + 对话当开场（摘要 ${handover.length} 字，对话 ${transcript.length} 字）`);
       }
       const setupRaw = (await this.opts.backend.setupState?.(platform, sessionId))
         ?? { identity: false, tools: false, turns: 0 };

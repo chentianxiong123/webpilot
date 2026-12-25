@@ -37,8 +37,8 @@
 2. `compactionKind(messages)` 判是不是压缩请求（`history` / `update` / `prefix`）
 3. 会话 id：只认 `x-session-id`（格式 `/^[A-Za-z0-9._:-]{1,128}$/`，脏值报 `BAD_SESSION_ID`）；
    压缩请求没带 → 内容指纹排名绑定，唯一最高且 ≥1 条才绑，否则 `COMPACTION_UNBOUND`
-4. 压缩后第一轮（消息里有 `<summary>` 且该会话有换会话标记）→ `rotate`：清页面、作废账本、从 0 轮重开，
-   摘要拼进开场
+4. 压缩后第一轮（消息里有 `<summary>`）→ `rotate`：清页面、作废账本、从 0 轮重开，
+   摘要 + 最近对话文本 + 工具调用命令（不带工具结果）拼进开场
 5. `setupState(platform, sessionId)` 定轮数，决定发什么：
    - `turns` 0→1：用户的话 + 身份提示（这一轮不给工具）
    - `turns` 1→2：工具说明（写死 bash）

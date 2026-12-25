@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isInjected } from "./injection_guard.ts";
 
 /**
  * pi 的压缩请求识别。
@@ -172,4 +173,57 @@ export function stripSummaryMarker(text: string): string {
   const close = text.indexOf("</summary>", at);
   if (close < 0) return "";
   return text.slice(close + "</summary>".length).trim();
+}
+
+export interface TranscriptMessage {
+  role: string;
+  content?: unknown;
+  tool_calls?: ReadonlyArray<{ function?: { name?: string; arguments?: string } }>;
+}
+
+/**
+ * 压缩后开场的对话文本：user/assistant 的话 + 助手发起的工具调用命令本身。
+ * 不要工具结果（role=tool）——实测占最大头（57k 字里 35k，62%），多数是源码
+ * dump 和测试输出；要重读模型可以自己再调 bash。system 和摘要标记那条也不要。
+ *
+ * 对话从摘要那条之后开始取（前面已经被摘要概括）；最后一条「用户：」就是当前请求。
+ */
+export function handoverTranscript(messages: ReadonlyArray<TranscriptMessage>): string {
+  let start = 0;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i]!;
+    if (message.role === "user" && textOf(message.content).includes(SUMMARY_MARKER)) {
+      start = i + 1;
+      break;
+    }
+  }
+  const blocks: string[] = [];
+  for (let i = start; i < messages.length; i += 1) {
+    const message = messages[i]!;
+    if (message.role === "system" || message.role === "tool") continue;
+    if (message.role === "user") {
+      const text = textOf(message.content).trim();
+      if (text === "" || isInjected(text)) continue;
+      blocks.push(`用户：${text}`);
+      continue;
+    }
+    if (message.role !== "assistant") continue;
+    const text = textOf(message.content).trim();
+    const calls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+    const fences: string[] = [];
+    for (const call of calls) {
+      const name = call?.function?.name;
+      if (typeof name !== "string" || name.trim() === "") continue;
+      const args = typeof call.function?.arguments === "string"
+        ? call.function.arguments
+        : JSON.stringify(call.function?.arguments ?? {});
+      fences.push(["```" + name, args, "```"].join("\n"));
+    }
+    if (text !== "") {
+      blocks.push(fences.length > 0 ? `助手：${text}\n\n${fences.join("\n\n")}` : `助手：${text}`);
+    } else if (fences.length > 0) {
+      blocks.push(`助手：\n${fences.join("\n\n")}`);
+    }
+  }
+  return blocks.join("\n\n");
 }

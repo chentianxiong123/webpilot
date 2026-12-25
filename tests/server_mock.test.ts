@@ -586,6 +586,46 @@ test("server: 带 <summary> 的请求总是换会话，摘要拼开场", async (
   }
 });
 
+test("server: 压缩后开场带对话文本和工具调用命令，不带工具结果", async () => {
+  const { base, server, prompts, rotations } = await start({ answer: "好", setupTurns: 3, rotation: true });
+  try {
+    const marker = "The conversation history before this point was compacted into the following summary:";
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "mock",
+        tools,
+        messages: [
+          { role: "user", content: `${marker}\n\n<summary>\n旧摘要\n</summary>` },
+          { role: "user", content: "先看一下目录" },
+          {
+            role: "assistant",
+            content: "我看一眼。",
+            tool_calls: [{ id: "call_1", type: "function", function: { name: "bash", arguments: '{"command":"ls -la"}' } }],
+          },
+          { role: "tool", tool_call_id: "call_1", content: "总用量 12\n一大段源码 dump" },
+          { role: "assistant", content: "目录看完了。" },
+          { role: "user", content: "现在做下一件事" },
+        ],
+      }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(rotations.length, 1, "带 summary 就换会话");
+    const text = prompts.at(-1)!.text;
+    assert.ok(text.includes("旧摘要"), "摘要拼进开场");
+    assert.ok(text.includes("用户：先看一下目录"), "前面的用户话在");
+    assert.ok(text.includes("助手：我看一眼。"), "助手的话在");
+    assert.ok(text.includes("```bash\n{\"command\":\"ls -la\"}\n```"), "工具调用命令本身还原成代码块");
+    assert.ok(text.includes("助手：目录看完了。"), "后面的助手话在");
+    assert.ok(text.includes("用户：现在做下一件事"), "最后一句用户话在");
+    assert.ok(!text.includes("总用量 12"), "工具结果不要");
+    assert.ok(!text.includes("compacted into the following summary"), "summary 标记不发给网页");
+  } finally {
+    await server.close();
+  }
+});
+
 test("server: 压缩后来了另一个 session id → 带 summary 换新会话", async () => {
   const { base, server, rotations, isRotationPending } = await start({
     answer: "好",
