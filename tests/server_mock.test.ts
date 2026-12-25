@@ -904,3 +904,66 @@ test("server: 围栏——非 pi 客户端拒绝，pi 客户端放行", async ()
     await server.close();
   }
 });
+
+test("server: 围栏——带历史却没绑定已注册会话 → 拒绝", async () => {
+  const server = new OpenAiServer({
+    backend: {
+      models: () => ["mock"],
+      ask: async () => ({ answer: "好的", cid: "c1", url: "http://mock/chat/c1" }),
+    },
+    port: 0,
+  });
+  const base = await server.listen();
+  try {
+    // 3 条 user + 无 id → 拒绝
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST", headers: { "content-type": "application/json", "user-agent": "pi" },
+      body: JSON.stringify({
+        model: "mock",
+        messages: [
+          { role: "user", content: "第一句" },
+          { role: "assistant", content: "回" },
+          { role: "user", content: "第二句" },
+          { role: "assistant", content: "回" },
+          { role: "user", content: "第三句" },
+        ],
+      }),
+    });
+    assert.equal(res.status, 400);
+    const body = await res.json() as any;
+    assert.match(body.error.message, /别处会话搬不过来/);
+  } finally {
+    await server.close();
+  }
+});
+
+test("server: 围栏——带历史且绑定已注册会话 → 放行", async () => {
+  const server = new OpenAiServer({
+    backend: {
+      models: () => ["mock"],
+      ask: async () => ({ answer: "好的", cid: "c1", url: "http://mock/chat/c1" }),
+      hasSession: async () => true,
+    },
+    port: 0,
+  });
+  const base = await server.listen();
+  try {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "user-agent": "pi", "x-session-id": "sid-ok" },
+      body: JSON.stringify({
+        model: "mock",
+        messages: [
+          { role: "user", content: "第一句" },
+          { role: "assistant", content: "回" },
+          { role: "user", content: "第二句" },
+          { role: "assistant", content: "回" },
+          { role: "user", content: "第三句" },
+        ],
+      }),
+    });
+    assert.equal(res.status, 200);
+  } finally {
+    await server.close();
+  }
+});

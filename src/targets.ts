@@ -275,6 +275,10 @@ export class TargetSupervisor {
     return await this.sessions.hasRotation(platformKey, sessionId ?? "");
   }
 
+  async hasSession(platformKey: string, sessionId?: string): Promise<boolean> {
+    return (await this.sessions.get(sessionKey(platformKey, sessionId))) !== null;
+  }
+
   /**
    * 换会话：清空页面 → 这个平台的账本全作废 → 从 0 轮重开。
    * 必须连账本一起清：`setupState` 在页面为空时会去接手同平台其他会话的旧账，

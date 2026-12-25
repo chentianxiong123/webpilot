@@ -64,6 +64,8 @@ export interface ChatBackend {
   /** 压缩完打标记：记下压缩时绑定的 session id（会话身份只有它一个来源）。 */
   markRotation?(platform: string, sessionId?: string): Promise<void>;
   hasRotation?(platform: string, sessionId?: string): Promise<boolean>;
+  /** 这个 session id 在账本里有没有注册过记录。 */
+  hasSession?(platform: string, sessionId?: string): Promise<boolean>;
   /** 换会话：清空页面 + 账本重开（摘要随后当开场发进去）。 */
   rotate?(platform: string, sessionId?: string): Promise<void>;
   /** 会话池快照（对账用）。 */
@@ -271,6 +273,22 @@ export class OpenAiServer {
         }
         sessionId = pick.sessionId || undefined;
         log(`  压缩请求（${compaction}）：指纹命中 ${pick.hits} 条 → 会话 ${sessionId ? sessionId.slice(0, 12) : "未带 id 的那个"}`);
+      }
+      // 围栏：别处会话搬不过来。带历史（>2 条 user）却没绑定已注册会话 → 拒绝。
+      // 压缩请求靠指纹绑定，豁免。第一次请求（≤2 条 user）允许按平台粘。
+      if (!compaction) {
+        const userCount = messages.filter((m) => m.role === "user").length;
+        if (userCount > 2) {
+          const registered = sessionId
+            ? (await this.opts.backend.hasSession?.(platform, sessionId) ?? false)
+            : false;
+          if (!registered) {
+            throw new WebPilotError(
+              "BAD_SESSION_ID",
+              `带历史的请求必须绑定已注册的会话（user=${userCount}）：别处会话搬不过来，请在同一 tab 续接`,
+            );
+          }
+        }
       }
       // 外部客户端（如 pi）执行工具；webpilot 只把网页输出转成 tool_calls。
       // 渐进式暴露：一个网页会话里只做一次——先发用户的话 + 身份提示（不带工具），
