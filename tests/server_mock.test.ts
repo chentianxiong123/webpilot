@@ -1149,3 +1149,38 @@ test("server: 流中途报错 → 吐 error 事件 + 带错误码的 finish_reas
     await server.close();
   }
 });
+
+test("server: 开场发送失败时不记摘要指纹（否则页面空着却被当成发过了）", async () => {
+  const { base, server, rotations } = await start({ fail: new BrowserError("页面没了"), setupTurns: 3, rotation: true, handover: true });
+  try {
+    const marker = "The conversation history before this point was compacted into the following summary:";
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "mock",
+        messages: [
+          { role: "user", content: `${marker}\n\n<summary>摘要</summary>` },
+          { role: "user", content: "继续" },
+        ],
+      }),
+    });
+    assert.equal(res.status, 500);
+    assert.equal(rotations.length, 1, "换会话做了");
+    // 同一个摘要再来一次：因为上次没发成功，必须再换一次（不许当成已经开场过）
+    await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "mock",
+        messages: [
+          { role: "user", content: `${marker}\n\n<summary>摘要</summary>` },
+          { role: "user", content: "继续" },
+        ],
+      }),
+    });
+    assert.equal(rotations.length, 2, "上次没发成功 → 这次还得重建开场");
+  } finally {
+    await server.close();
+  }
+});

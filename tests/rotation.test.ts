@@ -66,3 +66,85 @@ test("rotation: 标记挂在 session id 上——别的 id 不算，同一个 id
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("rotation: 摘要指纹落盘、换进程还在；清平台时跟着作废", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "webpilot-handover-"));
+  try {
+    const pool = new SessionPool(dir);
+    assert.equal(await pool.getHandoverHash("newapi/agnes#sid-a"), "", "一开始没有指纹");
+    await pool.setHandoverHash("newapi/agnes#sid-a", "abc123");
+    assert.equal(await pool.getHandoverHash("newapi/agnes#sid-a"), "abc123");
+    // serve 重启：指纹必须还在（不然每轮都会重建开场）
+    const restarted = new SessionPool(dir);
+    assert.equal(await restarted.getHandoverHash("newapi/agnes#sid-a"), "abc123");
+    // 换会话会 clearPlatform，指纹跟着作废（所以必须 rotate 之后再写）
+    await restarted.clearPlatform("newapi/agnes");
+    assert.equal(await pool.getHandoverHash("newapi/agnes#sid-a"), "");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("rotation: 后端没接摘要指纹时要叫一声（不然每轮都清页面）", async () => {
+  const { OpenAiServer } = await import("../src/server.ts");
+  const { setLogger } = await import("../src/log.ts");
+  const lines: string[] = [];
+  setLogger((line) => lines.push(line));
+  const server = new OpenAiServer({
+    allowOnlyPi: false,
+    backend: {
+      models: () => ["mock"],
+      setupState: async () => ({ identity: true, tools: true, turns: 3 }),
+      ask: async () => ({ answer: "好", cid: "c1", url: "http://mock/chat/c1" }),
+      rotate: async () => {},
+      // 故意不接 handoverHash / markHandover
+    },
+    port: 0,
+  });
+  const base = await server.listen();
+  try {
+    const marker = "The conversation history before this point was compacted into the following summary:";
+    await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "mock",
+        messages: [
+          { role: "user", content: `${marker}\n\n<summary>摘要</summary>` },
+          { role: "user", content: "继续" },
+        ],
+      }),
+    });
+    assert.ok(lines.some((line) => line.includes("后端没接摘要指纹")), `日志里要有警告：${lines.join(" / ")}`);
+  } finally {
+    await server.close();
+    setLogger(() => {});
+  }
+});
+
+test("rotation: serve 的后端适配层把换会话/摘要指纹都接上了（漏接就每轮清页面）", async () => {
+  const { supervisorBackend } = await import("../src/cli.ts");
+  const calls: string[] = [];
+  const fake = {
+    chat: async () => ({ answer: "x", cid: "", url: "" }),
+    setupState: async () => ({ identity: false, tools: false, turns: 0 }),
+    rankSessions: async () => [],
+    markRotation: async () => { calls.push("markRotation"); },
+    hasRotation: async () => false,
+    rotate: async () => { calls.push("rotate"); },
+    handoverHash: async () => "h1",
+    markHandover: async (_m: string, _s: string | undefined, h: string) => { calls.push(`markHandover:${h}`); },
+    sessionStatus: async () => [],
+    rebaseSession: async () => ({}),
+  } as unknown as Parameters<typeof supervisorBackend>[0];
+  const backend = supervisorBackend(fake, [{ key: "mock" } as never]);
+  for (const name of [
+    "models", "ask", "setupState", "rankSessions", "markRotation", "hasRotation",
+    "rotate", "handoverHash", "markHandover", "sessionStatus", "rebaseSession",
+  ] as const) {
+    assert.equal(typeof backend[name], "function", `后端适配层漏接了 ${name}`);
+  }
+  assert.equal(await backend.handoverHash!("mock", "sid"), "h1");
+  await backend.markHandover!("mock", "sid", "h2");
+  assert.deepEqual(calls, ["markHandover:h2"]);
+});

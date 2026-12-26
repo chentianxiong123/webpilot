@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { loadAppConfigFile, type ChatPlatformConfig } from "./config.ts";
 import { buildOpenAiToolCall, parseToolBlocks } from "./tool_format.ts";
-import { OpenAiServer } from "./server.ts";
+import { OpenAiServer, type ServerOptions } from "./server.ts";
 import { setLogger } from "./log.ts";
 import { UsageLedger } from "./usage.ts";
 import { TargetSupervisor } from "./targets.ts";
@@ -38,6 +38,31 @@ function optionValue(args: string[], name: string, fallback?: string): string | 
   const index = args.indexOf(name);
   if (index < 0) return fallback;
   return args[index + 1];
+}
+
+/**
+ * serve 的后端适配层：全部转给 TargetSupervisor。
+ *
+ * 抽成函数是因为漏接一个方法不会报错，只会在真机上表现为“每轮都换会话”——
+ * 之前漏接了 handoverHash / markHandover，页面被反复清空。现在有测试盯这张接线表。
+ */
+export function supervisorBackend(
+  supervisor: TargetSupervisor,
+  platforms: ChatPlatformConfig[],
+): NonNullable<ServerOptions["backend"]> {
+  return {
+    models: () => platforms.map((p) => p.key),
+    ask: (model, text, stage, sessionId, opts) => supervisor.chat(model, text, stage, sessionId, opts),
+    setupState: (model, sessionId) => supervisor.setupState(model, sessionId),
+    rankSessions: (blob) => supervisor.rankSessions(blob),
+    markRotation: (model, sessionId) => supervisor.markRotation(model, sessionId),
+    hasRotation: (model, sessionId) => supervisor.hasRotation(model, sessionId),
+    rotate: (model, sessionId) => supervisor.rotate(model, sessionId),
+    handoverHash: (model, sessionId) => supervisor.handoverHash(model, sessionId),
+    markHandover: (model, sessionId, hash) => supervisor.markHandover(model, sessionId, hash),
+    sessionStatus: () => supervisor.sessionStatus(),
+    rebaseSession: (model, mode, tokens) => supervisor.rebaseSession(model, mode, tokens),
+  };
 }
 
 async function main(): Promise<void> {
@@ -176,17 +201,7 @@ async function main(): Promise<void> {
     });
     await supervisor.start();
     const server = new OpenAiServer({
-      backend: {
-        models: () => platforms.map((p) => p.key),
-        ask: (model, text, stage, sessionId, opts) => supervisor.chat(model, text, stage, sessionId, opts),
-        setupState: (model, sessionId) => supervisor.setupState(model, sessionId),
-        rankSessions: (blob) => supervisor.rankSessions(blob),
-        markRotation: (model, sessionId) => supervisor.markRotation(model, sessionId),
-        hasRotation: (model, sessionId) => supervisor.hasRotation(model, sessionId),
-        rotate: (model, sessionId) => supervisor.rotate(model, sessionId),
-        sessionStatus: () => supervisor.sessionStatus(),
-        rebaseSession: (model, mode, tokens) => supervisor.rebaseSession(model, mode, tokens),
-      },
+      backend: supervisorBackend(supervisor, platforms),
       port,
       usage: new UsageLedger(stateDir),
       usageInResponse,

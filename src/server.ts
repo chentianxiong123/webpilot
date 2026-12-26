@@ -364,6 +364,9 @@ export class OpenAiServer {
       // 压缩完 pi 下一轮会带一条带 `<summary>` 的 user 消息回来：这时才换会话。
       // 为什么等这一轮：pi 可能发 1～2 个压缩请求，第二个还要靠旧页面的指纹绑定，不能提前清。
       let pageText = pagePrompt;
+      // 这一轮换会话时要记的摘要指纹：**等发完再记**。
+      // 发送失败时不能记，否则页面是空的、账本却说开场发过了，下一轮就不会再拼。
+      let handoverToMark: string | null = null;
       const handover = compaction ? null : compactionSummary(messages);
       // 带 pi 压缩摘要标记的请求：换新会话，摘要 + 对话当开场。
       // 但 pi 的摘要消息会一直留在历史里，所以只能拿**摘要指纹**判断是不是新的一次压缩：
@@ -371,12 +374,16 @@ export class OpenAiServer {
       // 否则每一轮都会把刚聊的页面再清一遍，工具结果永远进不了网页。
       if (handover && compactedBefore) {
         const hash = summaryHash(handover);
+        if (!this.opts.backend.handoverHash || !this.opts.backend.markHandover) {
+          // 接线漏了就会每轮都清页面重建开场（真机踩过一次），所以这里叫一声。
+          log(`⚠ 后端没接摘要指纹（handoverHash/markHandover）：这一轮换会话，之后每轮都会重来`);
+        }
         const already = (await this.opts.backend.handoverHash?.(platform, sessionId)) ?? "";
         if (already !== hash) {
           await this.opts.backend.rotate?.(platform, sessionId);
           const transcript = handoverTranscript(messages);
           pageText = buildHandoverPrompt(handover, transcript);
-          await this.opts.backend.markHandover?.(platform, sessionId, hash);
+          handoverToMark = hash;
           log(`  压缩后第一轮：换会话，摘要 + 对话当开场（摘要 ${handover.length} 字，对话 ${transcript.length} 字）`);
         } else {
           log(`  摘要（${hash}）已经当过这页的开场，这一轮按增量发`);
@@ -492,6 +499,10 @@ export class OpenAiServer {
         result = await askWeb(pageText, undefined, false, streamOnDelta);
       }
       let parsed = compaction ? { calls: [], text: result.answer } : parseToolBlocks(result.answer, tools);
+      // 开场真的发出去了，才记下用的是哪份摘要（下一轮据此不再重建）。
+      if (handoverToMark) {
+        await this.opts.backend.markHandover?.(platform, sessionId, handoverToMark);
+      }
       let toolCalls = parsed.calls.map((call) => buildOpenAiToolCall(call));
       // 压缩轮的回答是一段摘要：不解析工具、不做协议纠正、不重发。
       let foreign = compaction ? null : findForeignToolCall(result.answer);

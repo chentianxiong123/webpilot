@@ -129,13 +129,16 @@ function emptyEntry(platform: string, cid = "", url = ""): SessionEntry {
 }
 
 function normalizeEntry(platform: string, raw: Partial<SessionEntry> | undefined): SessionEntry {
-  const base = emptyEntry(platform);
+  // platform 参数可能是 `平台#会话id` 整串键，平台名只取前半段
+  const platformName = platform.split("#")[0] ?? platform;
+  const base = emptyEntry(platformName);
   if (!raw) return base;
   const merged = {
     ...base,
     ...raw,
-    // 键是 session id 之后，条目里的 platform 要保留原值（老账本没有就退回键）
-    platform: raw.platform ?? platform,
+    // 键是 `平台#会话id` 之后，条目里的 platform 要保留原值；
+    // 老账本没这个字段时退回键的前半段（整串键不能当平台名，不然 clearPlatform 漏掉它）
+    platform: raw.platform ?? platform.split("#")[0] ?? platform,
     setup: { ...base.setup, ...(raw.setup ?? {}) },
     probes: raw.probes ?? [],
     handover_hash: raw.handover_hash ?? "",
