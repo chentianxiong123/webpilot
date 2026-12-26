@@ -229,3 +229,19 @@ test("handover: 对话文本只取 user/assistant 文本 + 工具调用命令，
   ];
   assert.ok(!handoverTranscript(withOld).includes("摘要前面的老消息"), "对话文本从摘要之后开始");
 });
+
+test("handover: 工具调用参数自带三反引号时围栏加长（不撕开代码块）", () => {
+  const messages = [
+    { role: "user", content: "先跑一下" },
+    {
+      role: "assistant",
+      content: "好",
+      tool_calls: [{ function: { name: "bash", arguments: '{"command":"echo \\"```\\" > /tmp/x"}' } }],
+    },
+    { role: "user", content: "继续" },
+  ];
+  const transcript = handoverTranscript(messages);
+  assert.ok(transcript.includes("````bash\n"), "围栏加长到四个反引号");
+  assert.ok(transcript.includes("\n````"), "闭合也加长");
+  assert.equal((transcript.match(/^```[^`]/gm) ?? []).length, 0, "没有用三反引号开头的围栏");
+});

@@ -183,6 +183,15 @@ export function summaryHash(summary: string): string {
   return createHash("sha256").update(summary).digest("hex").slice(0, 16);
 }
 
+/**
+ * 工具调用围栏：参数里自带三反引号时把围栏加长，否则会把块提前关掉、历史跟着乱。
+ * 和回灌工具结果（`fenceOutput`）一个道理，只是这里带语言标记。
+ */
+function fenceForCall(name: string, body: string): string {
+  const fence = body.includes("```") ? "````" : "```";
+  return `${fence}${name}\n${body}\n${fence}`;
+}
+
 export interface TranscriptMessage {
   role: string;
   content?: unknown;
@@ -225,7 +234,7 @@ export function handoverTranscript(messages: ReadonlyArray<TranscriptMessage>): 
       const args = typeof call.function?.arguments === "string"
         ? call.function.arguments
         : JSON.stringify(call.function?.arguments ?? {});
-      fences.push(["```" + name, args, "```"].join("\n"));
+      fences.push(fenceForCall(name, args));
     }
     if (text !== "") {
       blocks.push(fences.length > 0 ? `助手：${text}\n\n${fences.join("\n\n")}` : `助手：${text}`);
