@@ -1050,3 +1050,27 @@ suite("browser: 点了发送但页面没出现新气泡 → 立刻报 SEND_FAILE
     site.dropSends = false;
   }
 });
+
+suite("browser: 发送按钮还是 disabled 时不许点（点了会静默丢消息）", async () => {
+  const chat = new PlaywrightChatPage(page, platform({ answer_timeout_ms: 2000 }));
+  await chat.waitReady();
+  await page.evaluate(() => {
+    const btn = document.getElementById("send-btn") as HTMLButtonElement | null;
+    if (btn) btn.disabled = true;
+  });
+  try {
+    await assert.rejects(
+      () => chat.send("按钮点不动"),
+      (error: unknown) => {
+        assert.equal((error as WebPilotError).code, "SEND_FAILED");
+        assert.match((error as Error).message, /disabled/);
+        return true;
+      },
+    );
+  } finally {
+    await page.evaluate(() => {
+      const btn = document.getElementById("send-btn") as HTMLButtonElement | null;
+      if (btn) btn.disabled = false;
+    });
+  }
+});

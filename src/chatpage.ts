@@ -434,6 +434,7 @@ export class PlaywrightChatPage {
     }, selectorCandidates(this.config.user_selector));
 
     const cfg = this.cfg();
+    await this.scrollToBottom();
     const box = await this.pickInput(15_000);
     await box.waitFor({ state: "visible", timeout: 15_000 }).catch(() => undefined);
     await inputGuard.run(async () => {
@@ -443,8 +444,13 @@ export class PlaywrightChatPage {
         await box.click();
         await box.fill(text);
         const fastSend = selectorCandidates(this.config.send_selector);
-        if (fastSend.length > 0) await this.page.locator(fastSend[0]!).first().click();
-        else await this.page.keyboard.press("Enter");
+        if (fastSend.length > 0) {
+          const fastBtn = this.page.locator(fastSend[0]!).first();
+          await this.waitSendEnabled(fastBtn, Math.min(20_000, cfg.answer_timeout_ms));
+          await fastBtn.click();
+        } else {
+          await this.page.keyboard.press("Enter");
+        }
         return;
       }
       await this.dismissOverlays(box);
@@ -458,6 +464,7 @@ export class PlaywrightChatPage {
       if (sendSelectors.length > 0) {
         const btn = await this.firstVisible(this.config.send_selector, 5_000);
         if (!btn) throw new SelectorError(`平台 ${this.config.key} 发送按钮未出现: ${JSON.stringify(this.config.send_selector)}`);
+        await this.waitSendEnabled(btn, Math.min(20_000, cfg.answer_timeout_ms));
         await this.humanClick(btn);
       } else {
         await this.page.keyboard.press("Enter");
@@ -470,6 +477,42 @@ export class PlaywrightChatPage {
    * 点完发送之后必须看到新气泡：看不到就是没发出去。
    * 不校验的话，后面只能靠等待状态机干等到超时（真机踩过：静默失败 → 180s 后才报超时）。
    */
+  /**
+   * 把对话区滚到底。长对话时站点懒渲染/虚拟化，不滚到底新消息可能不挂 DOM，
+   * 而且发送按钮和输入框也可能被旧内容顶出可视区。每轮发之前都做一次。
+   */
+  async scrollToBottom(): Promise<void> {
+    await this.page.evaluate(() => {
+      const scrollers: Element[] = [];
+      for (const el of Array.from(document.querySelectorAll("*"))) {
+        const node = el as HTMLElement;
+        if (node.scrollHeight > node.clientHeight + 40 && /auto|scroll/.test(getComputedStyle(node).overflowY)) {
+          scrollers.push(node);
+        }
+      }
+      for (const el of scrollers) (el as HTMLElement).scrollTop = (el as HTMLElement).scrollHeight;
+      window.scrollTo(0, document.body.scrollHeight);
+    }).catch(() => undefined);
+  }
+
+  /**
+   * 等发送按钮变成可点。站点在收尾时会把 submit 按钮置 disabled，
+   * 这时候点它**什么都不会发生而且不报错**（真机踩过：消息静默丢失）。
+   */
+  private async waitSendEnabled(btn: Locator, timeoutMs = 20_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const disabled = await btn.isDisabled().catch(() => false);
+      const editable = await btn.isEditable().catch(() => true);
+      if (!disabled && editable) return;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    throw new WebPilotError(
+      "SEND_FAILED",
+      `平台 ${this.config.key} 发送按钮 ${timeoutMs}ms 内一直是 disabled（页面可能还在生成），这一轮没发。`,
+    );
+  }
+
   private async confirmSent(usersBefore: number, text: string): Promise<void> {
     const selectors = selectorCandidates(this.config.user_selector);
     const probe = async (): Promise<{ count: number; replaced: boolean; grew: boolean }> =>
@@ -1152,6 +1195,7 @@ export class PlaywrightChatPage {
     };
     let lastThinking = "";
     let lastAnswer = "";
+    await this.scrollToBottom();
     let slot = streamEmitSlots.get(this.page);
     if (!slot) {
       slot = { emit: null };
