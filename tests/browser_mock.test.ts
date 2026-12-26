@@ -1029,3 +1029,24 @@ suite("browser: 同一张 page 连续两次 waitAnswerStream 不许撞 exposeFun
     site.defaultReply = "";
   }
 });
+
+suite("browser: 点了发送但页面没出现新气泡 → 立刻报 SEND_FAILED（不许干等超时）", async () => {
+  site.dropSends = true;
+  try {
+    const chat = new PlaywrightChatPage(page, platform({ answer_timeout_ms: 30_000 }));
+    await chat.waitReady();
+    const started = Date.now();
+    await assert.rejects(
+      () => chat.send("这一句发不出去"),
+      (error: unknown) => {
+        assert.ok(error instanceof WebPilotError, "要抛 WebPilotError");
+        assert.equal((error as WebPilotError).code, "SEND_FAILED");
+        assert.match((error as Error).message, /没出现新气泡/);
+        return true;
+      },
+    );
+    assert.ok(Date.now() - started < 20_000, "十几秒内就该报错，不是等 answer_timeout");
+  } finally {
+    site.dropSends = false;
+  }
+});

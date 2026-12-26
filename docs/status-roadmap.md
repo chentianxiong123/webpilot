@@ -136,7 +136,7 @@ WEBPILOT_CAPTURE_DIR=/tmp/webpilot-capture node src/cli.ts serve ...
 |---|---|---|
 | 400 | 客户端请求侧问题 | 协议跑偏（`PROTOCOL_VIOLATION`）、`TOOL_CHOICE_REQUIRED`、`COMPACTION_UNBOUND`、`BAD_SESSION_ID`、脏 `x-session-id` |
 | 429 | 平台冷却 | `RateLimitError` |
-| 500 | 网关/网页侧失败（不是客户端请求错了） | `BrowserError` / `SessionLostError` / `CaptchaError` / `LoginExpiredError` / `UploadError` / `SelectorError` / `TIMEOUT` |
+| 500 | 网关/网页侧失败（不是客户端请求错了） | `BrowserError` / `SessionLostError` / `CaptchaError` / `LoginExpiredError` / `UploadError` / `SelectorError` / `TIMEOUT` / `SEND_FAILED`（点了发送但页面没出现新气泡，6 秒内报，不干等超时） |
 
 未知错误一律 500，**保留原消息**，不静默吞。
 

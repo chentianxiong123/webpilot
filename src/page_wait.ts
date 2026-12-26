@@ -96,6 +96,7 @@ export const WAIT_TICK_JS = String.raw`() => {
   const pool = c.answerSelector ? (visAns.length ? visAns : ansNodes) : nodes;
 
   // 2. 发送确认：本轮 prompt 真的进了会话，才允许判完成（绝不拿旧节点判稳）
+  if (!st.firstSeenAt) st.firstSeenAt = Date.now();
   if (!st.sawPrompt) {
     const variants = (c.promptVariants || []).filter(Boolean);
     const rows = c.userSelector ? [...document.querySelectorAll(c.userSelector)] : [];
@@ -143,7 +144,10 @@ export const WAIT_TICK_JS = String.raw`() => {
 
   // 4. 代码块外壳：容器里有短标签、但没有代码正文 → 继续等
   //    （真机实测：气泡创建瞬间只有语言标签 "bash"，几十毫秒后正文才进 DOM）
-  if (!lastNode.querySelector('pre, .cm-content')) {
+  // 代码块外壳（只有语言标签、正文还没渲染）不能当答案。
+  // 但不能无限等：短命令的完整代码块也可能只有十几个字符，跟外壳长得一样，
+  // 所以最多扣 5 秒，之后认它。
+  if (!lastNode.querySelector('pre, .cm-content') && (Date.now() - (st.firstSeenAt || Date.now())) < 5000) {
     for (const el of [...lastNode.querySelectorAll('*')]) {
       const cls = typeof el.className === 'string' ? el.className : '';
       if (!/code|cm-|editor|highlight/i.test(cls)) continue;
@@ -319,6 +323,7 @@ export const WAIT_STREAM_TICK_JS = String.raw`() => {
     st.baselineCount = Math.max(0, pool.length - 1);
     st.baselineLast = st.baselineCount > 0 ? norm(pool[st.baselineCount - 1].innerText) : '';
     st.lastThinking = ''; st.lastAnswer = ''; st.since = 0; st.sawGen = false;
+    st.firstSeenAt = Date.now();
   }
 
   const freshPool = pool.length ? pool : nodes;

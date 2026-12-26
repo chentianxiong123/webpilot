@@ -21,6 +21,8 @@ export class MockChatSite {
   mangleUser = false;
   /** >0 时只保留最近这么多条消息（模拟站点虚拟化：加新的、删旧的，DOM 条数不变）。 */
   maxRows = 0;
+  /** 模拟静默发送失败：点了发送但页面上什么都不出现 */
+  dropSends = false;
   /** 模拟 CodeMirror 代码块：带行号栏和语言标签栏（真实站点会这样） */
   codeMirror = false;
   /** 模拟真实站点：代码块外壳（只有语言标签）先出现，正文晚一点才渲染。 */
@@ -200,6 +202,8 @@ export class MockChatSite {
         if (!text) return;
         // 渲染开关由服务端实时给出：测试里改了 site.codeMirror / shellFirstMs 要立刻生效
         const flags = await (await fetch(BASE + "/api/flags")).json();
+        // 模拟「点了发送但什么都没发生」：输入框被清掉、气泡不出现（真机踩过的静默失败）
+        if (flags.dropSends) { input.value = ""; return; }
         const codeMirrorNow = flags.codeMirror;
         // 渲染开关每轮现取：测试里改了 site.thinking 要立刻生效（不用 reload 页面）
         THINKING = flags.thinking;
@@ -314,6 +318,7 @@ export class MockChatSite {
         virtualizeCode: this.virtualizeCode,
         thinking: this.thinking,
         sources: this.sources,
+        dropSends: this.dropSends,
       });
       return;
     }

@@ -421,6 +421,17 @@ export class PlaywrightChatPage {
     if (!text) throw new WebPilotError("INPUT", "发送内容不能为空");
     await this.assertNoCaptcha();
     await this.captureBaseline(text);
+    const usersBefore = this.baseline?.users ?? 0;
+    // 钉住「发送前最后一个用户气泡」：发完它要么被新节点顶掉，要么自己的文字变了。
+    // 虚拟化站点（删旧气泡、条数不变）只能靠这个判断有没有发出去。
+    await this.page.evaluate((sels) => {
+      const w = window as unknown as { __wpUserAnchor?: Element | null; __wpUserAnchorText?: string };
+      let rows: Element[] = [];
+      for (const sel of sels) rows = rows.concat(Array.from(document.querySelectorAll(sel)));
+      const last = rows.at(-1) ?? null;
+      w.__wpUserAnchor = last;
+      w.__wpUserAnchorText = last?.textContent ?? "";
+    }, selectorCandidates(this.config.user_selector));
 
     const cfg = this.cfg();
     const box = await this.pickInput(15_000);
@@ -452,6 +463,40 @@ export class PlaywrightChatPage {
         await this.page.keyboard.press("Enter");
       }
     });
+    await this.confirmSent(usersBefore, text);
+  }
+
+  /**
+   * 点完发送之后必须看到新气泡：看不到就是没发出去。
+   * 不校验的话，后面只能靠等待状态机干等到超时（真机踩过：静默失败 → 180s 后才报超时）。
+   */
+  private async confirmSent(usersBefore: number, text: string): Promise<void> {
+    const selectors = selectorCandidates(this.config.user_selector);
+    const probe = async (): Promise<{ count: number; replaced: boolean; grew: boolean }> =>
+      await this.page.evaluate((sels) => {
+        const w = window as unknown as { __wpUserAnchor?: Element | null; __wpUserAnchorText?: string };
+        let rows: Element[] = [];
+        for (const sel of sels) rows = rows.concat(Array.from(document.querySelectorAll(sel)));
+        const last = rows.at(-1) ?? null;
+        const anchor = w.__wpUserAnchor ?? null;
+        return {
+          count: rows.length,
+          // 虚拟化站点会删旧气泡、条数不变：认「最后一个换了」或「锚点那一条的文字变了」
+          replaced: anchor !== null && last !== anchor,
+          grew: anchor === null ? true : (anchor.textContent || "") !== (w.__wpUserAnchorText ?? ""),
+        };
+      }, selectors);
+    for (let i = 0; i < 30; i += 1) {
+      const state = await probe();
+      if (state.count > usersBefore || state.replaced || state.grew) return;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    const now = await probe();
+    throw new WebPilotError(
+      "SEND_FAILED",
+      `平台 ${this.config.key} 点了发送但页面上没出现新气泡（发送前 ${usersBefore} 条，现在 ${now.count} 条）。`
+      + `这一轮没发出去，不发请求、不重试。尾巴：${JSON.stringify(text.slice(-80))}`,
+    );
   }
 
   /**
