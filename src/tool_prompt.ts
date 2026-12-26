@@ -1,6 +1,6 @@
 /**
  * 提示词：对齐 dsh 极简模式与 pi 的写法——句子短、语气平、不堆规则、不反复强调。
- * 全中文；唯一的标记是 markdown 代码块（语言标记 = 工具名，正文 = 参数 JSON）。
+ * 全中文；唯一的标记是 markdown 代码块（语言标记 = 工具名，正文 = 命令本身）。
  */
 import type { ToolDefinition } from "./tool_format.ts";
 
@@ -33,13 +33,15 @@ export function buildHandoverPrompt(summary: string, transcript: string): string
 /**
  * 写死的 bash-only 说明。用用户接话的口吻写：第二句是接着助手「需要工具」那句往下聊，
  * 不是凭空插进来的系统提示，这样整段对话里每条都是人在说话。
+ *
+ * 代码块里写**命令本身**，不是 JSON。bash 只有一个 command，没有第二个参数：
+ * 要封顶就写 shell 原生的 `timeout 300 <命令>`。
  */
 export const BASH_TOOL_PROMPT = [
   "好的，给你工具：bash 是在当前工作目录执行 shell 命令的。",
-  "参数有 command（要执行的命令）和 timeout（超时秒数）。",
   "读写文件、搜索文件、执行命令都用 bash 做。",
   "",
-  "要调用 bash 就直接输出 markdown 代码块，语言标记写 bash，代码块里放一行 JSON 参数对象；一次要做几件事，就写几个 bash 代码块，或者把命令用 && 连起来。按刚才的任务继续。",
+  "要调用 bash 就直接输出 markdown 代码块，语言标记写 bash，代码块里写要执行的命令；一次要做几件事，就写几个 bash 代码块，或者把命令用 && 连起来。按刚才的任务继续。",
 ].join("\n");
 
 /**
@@ -49,7 +51,7 @@ export const BASH_TOOL_PROMPT = [
 export const PROTOCOL_CORRECTION = [
   "别用 <tool_call> 这种写法，我这里读不到。",
   "",
-  "要调用工具就直接输出 markdown 代码块，语言标记写工具名，代码块里放一行 JSON 参数对象。按刚才的任务继续。",
+  "要调用工具就直接输出 markdown 代码块，语言标记写 bash，代码块里写要执行的命令。按刚才的任务继续。",
 ].join("\n");
 
 function hasBash(tools: ToolDefinition[] | undefined): boolean {

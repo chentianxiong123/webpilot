@@ -189,3 +189,18 @@ test("tool_format: 模型把工具名写进 json 代码块时也能还原（包�
   const e = parseToolBlocks('```json\n{"tool": "Read", "arguments": [1]}\n```', tools2);
   assert.equal(e.calls.length, 0);
 });
+
+test("tool_prompt: bash 只教裸命令，不提 JSON、不提 timeout 参数", async () => {
+  const { BASH_TOOL_PROMPT, PROTOCOL_CORRECTION } = await import("../src/tool_prompt.ts");
+  assert.ok(BASH_TOOL_PROMPT.includes("代码块里写要执行的命令"), "教的是命令本身");
+  assert.ok(!BASH_TOOL_PROMPT.includes("JSON"), "不许再教 JSON");
+  assert.ok(!BASH_TOOL_PROMPT.includes("timeout"), "不许再提 timeout 参数");
+  assert.ok(PROTOCOL_CORRECTION.includes("代码块里写要执行的命令"), "纠正里也是裸命令");
+  assert.ok(!PROTOCOL_CORRECTION.includes("JSON"), "纠正里不许提 JSON");
+});
+
+test("parseToolBlocks: 正文在代码块前面照样算调用（正常写法「我先看看。+ 块」）", () => {
+  const parsed = parseToolBlocks("我先看看目录。\n\n```bash\nls -la\n```", tools);
+  assert.equal(parsed.calls.length, 1, "块前面的正文不影响");
+  assert.equal(parsed.calls[0]!.arguments.command, "ls -la");
+});

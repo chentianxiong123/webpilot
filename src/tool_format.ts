@@ -218,7 +218,7 @@ function tryParseJson(text: string): unknown {
  * 三道门，防止把「正文里讲解命令」的代码块当成调用去执行：
  * 1. 只给带 `command` 参数的工具（现在只有 bash）；
  * 2. 块不是 JSON 形状（以 `{` / `[` 开头的当 JSON 解析失败，不当命令）；
- * 3. 整段回答只有代码块、没有前后正文（有正文就是在讲解，不是在调）。
+ * 3. 最后一个代码块之后没有正文（块后面还接着说话，就是在讲解）。
  * 误判的代价是执行错命令，漏判只是这一轮不调——所以宁可漏。
  */
 function bareCommandArguments(body: string, tool: ToolDefinition, allowBare: boolean): Record<string, unknown> | null {
@@ -230,21 +230,28 @@ function bareCommandArguments(body: string, tool: ToolDefinition, allowBare: boo
   return { command: straightQuotes(command) };
 }
 
-/** 整段回答里除代码块外还有没有正文（有正文就不收裸命令）。 */
-function hasProseOutsideFences(lines: string[]): boolean {
+/**
+ * 最后一个代码块之后还有没有正文。
+ *
+ * 裸命令成为唯一教法之后，正常回答就是「我先看看。+ 代码块」——正文在块前面，照样是调用。
+ * 但解释一个命令时，块后面通常还有话（「跑完再看结果」），那就是在讲解，不能当调用去执行。
+ */
+function hasProseAfterLastFence(lines: string[]): boolean {
+  let lastClose = -1;
   let i = 0;
   while (i < lines.length) {
     const line = lines[i]!.replace(/\r$/, "");
     if (!OPEN_FENCE_RE.test(line)) {
-      if (line.trim() !== "") return true;
       i += 1;
       continue;
     }
     let close = i + 1;
     while (close < lines.length && !CLOSE_FENCE_RE.test(lines[close]!.replace(/\r$/, ""))) close += 1;
+    lastClose = close;
     i = close + 1;
   }
-  return false;
+  if (lastClose < 0) return true;
+  return lines.slice(lastClose + 1).some((line) => line.trim() !== "");
 }
 
 function parseArguments(body: string, tool: ToolDefinition): Record<string, unknown> | null {
@@ -295,7 +302,7 @@ const ENVELOPE_LANGS = new Set(["json", "jsonc", "json5"]);
 export function parseToolBlocks(text: string, tools?: ToolDefinition[]): { text: string; calls: ParsedToolCall[] } {
   if (!text) return { text: "", calls: [] };
   const lines = text.split("\n");
-  const allowBare = !hasProseOutsideFences(lines);
+  const allowBare = !hasProseAfterLastFence(lines);
   const calls: ParsedToolCall[] = [];
   const content: string[] = [];
   let i = 0;
