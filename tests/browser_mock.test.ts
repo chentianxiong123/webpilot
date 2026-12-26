@@ -1074,3 +1074,23 @@ suite("browser: 发送按钮还是 disabled 时不许点（点了会静默丢消
     });
   }
 });
+
+suite("browser: 站点虚拟化（用户气泡数不变）时也能等到回答", async () => {
+  // 真机踩过：send() 已经看到新气泡，但等待状态机自己判「发出去了没有」时
+  // 靠条数/文字变体，虚拟化站点两条都不成立 → 干等到超时。
+  site.maxRows = 2;
+  site.defaultReply = "虚拟化下的回答";
+  try {
+    const chat = new PlaywrightChatPage(page, platform({ answer_timeout_ms: 20_000 }));
+    await chat.waitReady();
+    await chat.send("第一条");
+    const first = await chat.waitAnswerStream("第一条", () => {});
+    assert.equal(first.answer, "虚拟化下的回答");
+    await chat.send("第二条");
+    const second = await chat.waitAnswerStream("第二条", () => {});
+    assert.equal(second.answer, "虚拟化下的回答", "第二次也要认出来");
+  } finally {
+    site.maxRows = 0;
+    site.defaultReply = "";
+  }
+});

@@ -209,10 +209,13 @@ export const WAIT_PROMISE_JS = String.raw`([idleTimeoutMs, tickSrc]) => new Prom
     finished = true;
     if (idleTimer) clearTimeout(idleTimer);
     if (settleTimer) clearTimeout(settleTimer);
+    clearTimeout(hardTimer);
     obs.disconnect();
     resolve({ state: v, text: st.last || '', sawGenerating: !!st.sawGen,
               sawPrompt: !!st.sawPrompt, elapsedMs: Date.now() - start });
   };
+  // 绝对上限：页面要是有一直在变的元素（相对时间之类），空闲计时器永远不触发。
+  const hardTimer = setTimeout(() => finish('timeout'), idleTimeoutMs);
   const armIdle = () => {
     if (idleTimer) clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {
@@ -257,6 +260,12 @@ const waitFn = eval(WAIT_PROMISE_JS) as (args: (string | number)[]) => Promise<P
 export interface PageStreamConfig extends PageWaitConfig {
   /** 思考区选择器（可选）。配了就把思考文本也增量吐出来。 */
   thinkingSelector?: string;
+  /**
+   * 已经确认发出去了（`send()` 校验过新气泡），等待阶段不用再自己判一遍。
+   * 站点的「发出去了没有」判据很脆：虚拟化会删旧气泡（条数不变）、
+   * 带代码块的消息渲染后文字跟原文差很远（变体匹配不上）。
+   */
+  assumeSent?: boolean;
 }
 
 export interface PageStreamResult {
@@ -272,8 +281,19 @@ export interface PageStreamResult {
 
 /** 装流式状态机（每轮一次）。 */
 export const WAIT_STREAM_INIT_JS = String.raw`(cfg) => {
-  window.__wpStream = { cfg, state: { lastThinking: '', lastAnswer: '', since: 0,
-    sawGen: false, sawPrompt: false, anchor: null, baselineCount: -1, baselineLast: '' } };
+  const st = { lastThinking: '', lastAnswer: '', since: 0,
+    sawGen: false, sawPrompt: false, anchor: null, baselineCount: -1, baselineLast: '', firstSeenAt: Date.now() };
+  // send() 已经确认新气泡出现：直接认定「发出去了」，锚点钉在最后一个用户气泡上。
+  if (cfg.assumeSent) {
+    const rows = cfg.userSelector ? Array.from(document.querySelectorAll(cfg.userSelector)) : [];
+    const pool = cfg.answerSelector ? Array.from(document.querySelectorAll(cfg.answerSelector))
+      : Array.from(document.querySelectorAll(cfg.messageSelector || ''));
+    st.sawPrompt = true;
+    st.anchor = rows.length ? rows[rows.length - 1] : null;
+    st.baselineCount = pool.length;
+    st.baselineLast = pool.length ? (pool[pool.length - 1].innerText || '').replace(/\s+/g, ' ').trim() : '';
+  }
+  window.__wpStream = { cfg, state: st };
 }`;
 
 /**

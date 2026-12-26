@@ -1192,6 +1192,8 @@ export class PlaywrightChatPage {
       needStable,
       settleMs,
       thinkingSelector: selectorCandidates(cfg.thinking_selectors ?? []).join(","),
+      // send() 已经确认新气泡出现，这里不再自己判一遍
+      assumeSent: true,
     };
     let lastThinking = "";
     let lastAnswer = "";
