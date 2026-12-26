@@ -94,3 +94,37 @@ test("parseToolBlocks: 字符串参数里的弯引号还原成直引号（写 JS
   const parsed = parseToolBlocks(text, [WRITE_TOOL]);
   assert.equal(parsed.calls[0]!.arguments.content, '{"a":1}');
 });
+
+test("parseToolBlocks: 裸命令写法（纯 bash，不带 JSON）也认成 bash 调用", () => {
+  const parsed = parseToolBlocks("```bash\ncd /x && npm test 2>&1 | tail -80\n```", TOOLS);
+  assert.deepEqual(parsed.calls, [{ name: "bash", arguments: { command: "cd /x && npm test 2>&1 | tail -80" } }]);
+  // 多行 heredoc 原样保留
+  const heredoc = parseToolBlocks("```bash\ncat > a.txt <<'EOF'\n第一行\n第二行\nEOF\n```", TOOLS);
+  assert.equal(heredoc.calls.length, 1);
+  assert.ok(String(heredoc.calls[0]!.arguments.command).includes("第二行"));
+});
+
+test("parseToolBlocks: 只有带 command 参数的工具收裸命令；别的工具还是只认 JSON", () => {
+  // read 的裸写法不认（它不是命令），留在正文里
+  const parsed = parseToolBlocks("```read\n/tmp/a.txt\n```", TOOLS);
+  assert.equal(parsed.calls.length, 0, "read 的裸写法不当调用");
+  assert.ok(parsed.text.includes("/tmp/a.txt"), "留在正文里");
+  // bash 的空块也不算
+  assert.equal(parseToolBlocks("```bash\n\n```", TOOLS).calls.length, 0);
+});
+
+test("parseToolBlocks: 弯引号在裸命令里还原成直引号", () => {
+  const parsed = parseToolBlocks("```bash\necho “你好”\n```", TOOLS);
+  assert.equal(parsed.calls[0]!.arguments.command, 'echo "你好"');
+});
+
+test("parseToolBlocks: 有前后正文时，裸命令块不当调用（讲解格式，别去执行）", () => {
+  const parsed = parseToolBlocks("要先这样跑：\n```bash\nrm -rf /tmp/x\n```\n跑完再看结果。", TOOLS);
+  assert.equal(parsed.calls.length, 0, "有正文就是讲解");
+  assert.ok(parsed.text.includes("rm -rf /tmp/x"), "原样留在正文里");
+});
+
+test("parseToolBlocks: 裸命令不看 JSON 形状的块（那是在尝试写 JSON，解析失败就是失败）", () => {
+  assert.equal(parseToolBlocks("```bash\n[\"ls\"]\n```", TOOLS).calls.length, 0);
+  assert.equal(parseToolBlocks("```bash\n{command: ls}\n```", TOOLS).calls.length, 0);
+});

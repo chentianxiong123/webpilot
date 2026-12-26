@@ -215,7 +215,7 @@ test("handover: 对话文本只取 user/assistant 文本 + 工具调用命令，
   const transcript = handoverTranscript(messages);
   assert.ok(transcript.includes("用户：先看下目录"), "用户的话在");
   assert.ok(transcript.includes("助手：我看一眼。"), "助手的话在");
-  assert.ok(transcript.includes("```bash\n{\"command\":\"ls -la\"}\n```"), "工具调用命令本身还原成代码块");
+  assert.ok(transcript.includes("```bash\nls -la\n```"), "工具调用命令本身还原成代码块（纯 bash，不是 JSON）");
   assert.ok(transcript.includes("助手：目录看完了。"), "后面的助手话在");
   assert.ok(transcript.includes("用户：现在做下一件事"), "最后一句用户话在");
   assert.ok(!transcript.includes("总用量 12"), "工具结果不要");
@@ -244,4 +244,26 @@ test("handover: 工具调用参数自带三反引号时围栏加长（不撕开�
   assert.ok(transcript.includes("````bash\n"), "围栏加长到四个反引号");
   assert.ok(transcript.includes("\n````"), "闭合也加长");
   assert.equal((transcript.match(/^```[^`]/gm) ?? []).length, 0, "没有用三反引号开头的围栏");
+});
+
+test("handover: 工具调用在历史里是纯 bash 命令，不是 JSON 外壳", () => {
+  const messages = [
+    { role: "user", content: "跑测试" },
+    {
+      role: "assistant",
+      content: "好",
+      tool_calls: [{ function: { name: "bash", arguments: '{"command":"cd /x && npm test 2>&1 | tail -80"}' } }],
+    },
+    {
+      role: "assistant",
+      content: "写个文件",
+      tool_calls: [{ function: { name: "bash", arguments: '{"command":"cat > a.txt <<\'EOF\'\\n第一行\\nEOF"}' } }],
+    },
+    { role: "user", content: "继续" },
+  ];
+  const transcript = handoverTranscript(messages);
+  assert.ok(transcript.includes("```bash\ncd /x && npm test 2>&1 | tail -80\n```"), "单行命令是裸的");
+  assert.ok(!transcript.includes('"command"'), "没有 JSON 外壳");
+  assert.ok(!transcript.includes('\\"'), "没有转义引号");
+  assert.ok(transcript.includes("cat > a.txt <<'EOF'\n第一行\nEOF"), "多行命令是真换行，不是 \\n");
 });

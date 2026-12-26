@@ -8,8 +8,16 @@
  * {"path": "/tmp/a.txt", "limit": 20}
  * ```
  *
- * 判定严格：语言标记必须命中客户端声明的工具名（大小写不敏感），正文必须是 JSON 对象。
- * 任何一条不满足就当成普通代码块，留在正文里，不会被误当成工具调用。
+ * 判定严格：语言标记必须命中客户端声明的工具名（大小写不敏感），正文是 JSON 参数对象；
+ * 带 `command` 参数的工具（现在只有 bash）另收一种写法——代码块里直接是命令本身：
+ *
+ * ```bash
+ * npm test 2>&1 | tail -80
+ * ```
+ *
+ * 为什么收第二种：换会话开场的历史里，工具调用是纯 bash（人写的那个样子），
+ * 网页模型会跟着学。两种写法是同一种协议，不是新协议。
+ * 除这两种以外就当成普通代码块，留在正文里，不会被误当成工具调用。
  */
 import { randomUUID } from "node:crypto";
 import { ToolError } from "./errors.ts";
@@ -203,6 +211,42 @@ function tryParseJson(text: string): unknown {
   }
 }
 
+/**
+ * 裸命令写法：代码块里直接是命令本身，不是 JSON。
+ *
+ * 为什么收：开场历史里的工具调用就是纯 bash（人写的那个样子），网页模型会跟着学。
+ * 三道门，防止把「正文里讲解命令」的代码块当成调用去执行：
+ * 1. 只给带 `command` 参数的工具（现在只有 bash）；
+ * 2. 块不是 JSON 形状（以 `{` / `[` 开头的当 JSON 解析失败，不当命令）；
+ * 3. 整段回答只有代码块、没有前后正文（有正文就是在讲解，不是在调）。
+ * 误判的代价是执行错命令，漏判只是这一轮不调——所以宁可漏。
+ */
+function bareCommandArguments(body: string, tool: ToolDefinition, allowBare: boolean): Record<string, unknown> | null {
+  if (!allowBare) return null;
+  if (!tool.function.parameters?.properties?.command) return null;
+  const command = body.trim();
+  if (command === "") return null;
+  if (command.startsWith("{") || command.startsWith("[")) return null;
+  return { command: straightQuotes(command) };
+}
+
+/** 整段回答里除代码块外还有没有正文（有正文就不收裸命令）。 */
+function hasProseOutsideFences(lines: string[]): boolean {
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i]!.replace(/\r$/, "");
+    if (!OPEN_FENCE_RE.test(line)) {
+      if (line.trim() !== "") return true;
+      i += 1;
+      continue;
+    }
+    let close = i + 1;
+    while (close < lines.length && !CLOSE_FENCE_RE.test(lines[close]!.replace(/\r$/, ""))) close += 1;
+    i = close + 1;
+  }
+  return false;
+}
+
 function parseArguments(body: string, tool: ToolDefinition): Record<string, unknown> | null {
   const raw = tryParseJson(body.trim());
   if (raw === null) return null;
@@ -251,6 +295,7 @@ const ENVELOPE_LANGS = new Set(["json", "jsonc", "json5"]);
 export function parseToolBlocks(text: string, tools?: ToolDefinition[]): { text: string; calls: ParsedToolCall[] } {
   if (!text) return { text: "", calls: [] };
   const lines = text.split("\n");
+  const allowBare = !hasProseOutsideFences(lines);
   const calls: ParsedToolCall[] = [];
   const content: string[] = [];
   let i = 0;
@@ -275,6 +320,12 @@ export function parseToolBlocks(text: string, tools?: ToolDefinition[]): { text:
       const args = parseArguments(body, tool);
       if (args) {
         calls.push({ name: tool.function.name, arguments: args });
+        i = close + 1;
+        continue;
+      }
+      const bare = bareCommandArguments(body, tool, allowBare);
+      if (bare) {
+        calls.push({ name: tool.function.name, arguments: bare });
         i = close + 1;
         continue;
       }

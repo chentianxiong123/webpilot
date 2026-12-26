@@ -625,7 +625,7 @@ test("server: 压缩后开场带对话文本和工具调用命令，不带工具
     assert.ok(text.includes("旧摘要"), "摘要拼进开场");
     assert.ok(text.includes("用户：先看一下目录"), "前面的用户话在");
     assert.ok(text.includes("助手：我看一眼。"), "助手的话在");
-    assert.ok(text.includes("```bash\n{\"command\":\"ls -la\"}\n```"), "工具调用命令本身还原成代码块");
+    assert.ok(text.includes("```bash\nls -la\n```"), "工具调用命令本身还原成代码块（纯 bash）");
     assert.ok(text.includes("助手：目录看完了。"), "后面的助手话在");
     assert.ok(text.includes("用户：现在做下一件事"), "最后一句用户话在");
     assert.ok(!text.includes("总用量 12"), "工具结果不要");

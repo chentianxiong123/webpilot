@@ -184,6 +184,22 @@ export function summaryHash(summary: string): string {
 }
 
 /**
+ * 工具调用参数 → 命令本身。
+ * bash 的参数只有一个 `command` 键，历史里发裸命令（不是 JSON 外壳）：
+ * 转义符号少、更像人写的、模型读着不隔一层。
+ */
+export function plainCommandOf(argumentsText: string): string {
+  try {
+    const parsed: unknown = JSON.parse(argumentsText);
+    if (typeof parsed === "string") return parsed;
+    if (parsed && typeof parsed === "object" && typeof (parsed as { command?: unknown }).command === "string") {
+      return (parsed as { command: string }).command;
+    }
+  } catch {}
+  return argumentsText;
+}
+
+/**
  * 工具调用围栏：参数里自带三反引号时把围栏加长，否则会把块提前关掉、历史跟着乱。
  * 和回灌工具结果（`fenceOutput`）一个道理，只是这里带语言标记。
  */
@@ -234,7 +250,7 @@ export function handoverTranscript(messages: ReadonlyArray<TranscriptMessage>): 
       const args = typeof call.function?.arguments === "string"
         ? call.function.arguments
         : JSON.stringify(call.function?.arguments ?? {});
-      fences.push(fenceForCall(name, args));
+      fences.push(fenceForCall(name, plainCommandOf(args)));
     }
     if (text !== "") {
       blocks.push(fences.length > 0 ? `助手：${text}\n\n${fences.join("\n\n")}` : `助手：${text}`);
