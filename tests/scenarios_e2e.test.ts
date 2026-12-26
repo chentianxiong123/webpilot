@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,6 +17,7 @@ import { OpenAiServer } from "../src/server.ts";
 import { TargetSupervisor } from "../src/targets.ts";
 import { SCENARIOS, runScenarios } from "../scripts/scenarios.ts";
 import { MockChatSite } from "./mock_chat_site.ts";
+import { killChrome, removeDir } from "./tmp_cleanup.ts";
 
 const CHROME = process.env.CHROME_PATH || "/usr/bin/google-chrome";
 const suite = existsSync(CHROME) ? test : test.skip;
@@ -132,8 +133,9 @@ suite("e2e: 场景回归（mock 网页 + 真 Chrome + 真 HTTP）", async () => 
     await server?.close();
     await supervisor?.stop();
     await site.stop();
-    if (chrome) chrome.kill("SIGKILL");
-    await rm(stateDir, { recursive: true, force: true });
-    await rm(profileDir, { recursive: true, force: true });
+    await killChrome(chrome);
+    chrome = null;
+    await removeDir(stateDir);
+    await removeDir(profileDir);
   }
 });

@@ -6,13 +6,14 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { DEFAULT_PLATFORM, type ChatPlatformConfig } from "../src/config.ts";
 import { OpenAiServer } from "../src/server.ts";
+import { killChrome, removeDir } from "./tmp_cleanup.ts";
 import { TargetSupervisor } from "../src/targets.ts";
 import { MockChatSite } from "./mock_chat_site.ts";
 
@@ -241,14 +242,12 @@ suite("e2e: OpenAI HTTP 网关 → 网页多工具块 → 外部 pi 执行 → t
   } finally {
     await server?.close();
     await supervisor?.stop();
-    if (chrome) {
-      chrome.kill("SIGKILL");
-      chrome = null;
-    }
+    await killChrome(chrome);
+    chrome = null;
     await site.stop();
-    await rm(workdir, { recursive: true, force: true });
-    await rm(stateDir, { recursive: true, force: true });
-    await rm(profileDir, { recursive: true, force: true });
+    await removeDir(workdir);
+    await removeDir(stateDir);
+    await removeDir(profileDir);
   }
 });
 
@@ -355,13 +354,11 @@ suite("e2e: SSE 流式 tool_calls + 外部 Bash 执行 + SSE 最终回答", asyn
   } finally {
     await server?.close();
     await supervisor?.stop();
-    if (chrome) {
-      chrome.kill("SIGKILL");
-      chrome = null;
-    }
+    await killChrome(chrome);
+    chrome = null;
     await site.stop();
-    await rm(workdir, { recursive: true, force: true });
-    await rm(stateDir, { recursive: true, force: true });
-    await rm(profileDir, { recursive: true, force: true });
+    await removeDir(workdir);
+    await removeDir(stateDir);
+    await removeDir(profileDir);
   }
 });

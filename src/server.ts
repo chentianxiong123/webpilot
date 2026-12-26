@@ -1,6 +1,7 @@
 /** OpenAI 兼容 HTTP 入口：网页工具块 → assistant tool_calls 交给外部客户端执行。 */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { join } from "node:path";
 import { BrowserError, CaptchaError, LoginExpiredError, RateLimitError, SelectorError, SessionLostError, UploadError, WebPilotError } from "./errors.ts";
 import {
   assistantToolCallsMessage,
@@ -109,6 +110,32 @@ function toolNamesById(messages: ChatMessage[]): Map<string, string> {
 
 /** 结果用 markdown 代码块包起来：站点 markdown 渲染会把普通文本里的缩进吃掉、把 ** 当强调、
  * 把直引号排成弯引号，原始输出必须放代码块里才不会被改写。内容自己带围栏时加长围栏。 */
+/**
+ * 抓一份进来的原始请求，方便人看「客户端到底发了什么」。
+ * 只碰我们收到的字（红线：不读站点后台、不抓它的内部请求）。
+ * 设了 `WEBPILOT_CAPTURE_DIR` 才写，一个请求一个文件，目录里只留最近 20 份。
+ */
+async function captureRequest(dir: string | undefined, req: IncomingMessage, raw: string): Promise<void> {
+  if (!dir) return;
+  try {
+    const { mkdir, readdir, unlink, writeFile } = await import("node:fs/promises");
+    await mkdir(dir, { recursive: true });
+    const at = new Date().toISOString().replace(/[:.]/g, "-");
+    let body: unknown = raw;
+    try {
+      body = JSON.parse(raw);
+    } catch {}
+    await writeFile(
+      join(dir, `req-${at}.json`),
+      JSON.stringify({ at, method: req.method, url: req.url, headers: req.headers, body }, null, 2),
+    );
+    const files = (await readdir(dir)).filter((name) => name.startsWith("req-")).sort();
+    for (const name of files.slice(0, Math.max(0, files.length - 20))) await unlink(join(dir, name));
+  } catch (error) {
+    log(`⚠ 抓包失败：${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 function fenceOutput(content: string): string {
   const fence = content.includes("```") ? "````" : "```";
   return `${fence}\n${content.replace(/\n+$/, "")}\n${fence}`;
@@ -227,6 +254,7 @@ export class OpenAiServer {
       }
       if (!this.checkAuth(req)) return json(res, 401, makeOpenAiError("unauthorized"));
       const raw = await readBody(req, this.opts.maxBodyBytes ?? MAX_BODY);
+      await captureRequest(process.env.WEBPILOT_CAPTURE_DIR, req, raw);
       let body: ChatCompletionRequest;
       try {
         body = JSON.parse(raw) as ChatCompletionRequest;

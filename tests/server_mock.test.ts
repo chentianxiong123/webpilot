@@ -1009,3 +1009,34 @@ test("server: 围栏——带历史且绑定已注册会话 → 放行", async (
     await server.close();
   }
 });
+
+test("server: 设了 WEBPILOT_CAPTURE_DIR 就把原始请求抓下来，目录只留最近 20 份", async () => {
+  const { mkdtemp, readdir, readFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp(join(tmpdir(), "webpilot-capture-"));
+  process.env.WEBPILOT_CAPTURE_DIR = dir;
+  const { base, server } = await start({ answer: "好" });
+  try {
+    for (let i = 0; i < 22; i += 1) {
+      const res = await fetch(`${base}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-session-id": "sid-cap" },
+        body: JSON.stringify({ model: "mock", messages: [{ role: "user", content: `第 ${i} 句` }] }),
+      });
+      assert.equal(res.status, 200);
+    }
+    const files = (await readdir(dir)).filter((name) => name.startsWith("req-")).sort();
+    assert.equal(files.length, 20, "只留最近 20 份");
+    const last = JSON.parse(await readFile(join(dir, files.at(-1)!), "utf8")) as {
+      body: { messages: Array<{ content: string }> };
+      headers: Record<string, string>;
+    };
+    assert.equal(last.body.messages[0]!.content, "第 21 句", "抓的是原始请求体");
+    assert.equal(last.headers["x-session-id"], "sid-cap", "头也抓下来");
+  } finally {
+    delete process.env.WEBPILOT_CAPTURE_DIR;
+    await server.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

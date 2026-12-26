@@ -104,6 +104,13 @@ node src/cli.ts parse <file>
 
 HTTP 侧另有 `GET /v1/sessions`、`POST /v1/sessions/rebase`（对齐页面现量，四种口径）。
 
+看客户端到底发了什么：启动时给 `WEBPILOT_CAPTURE_DIR` 就会把每个进来的 chat 请求
+（头 + 原始 body）写成 `req-<时间>.json`，目录里只留最近 20 份。只抓我们收到的字，不碰站点。
+
+```bash
+WEBPILOT_CAPTURE_DIR=/tmp/webpilot-capture node src/cli.ts serve ...
+```
+
 ## 7. 平台配置
 
 `platforms/*.json` 10 家（豆包/DeepSeek/Kimi/通义/智谱/元宝/秘塔/商汤/文心/通义国际），
@@ -112,7 +119,7 @@ HTTP 侧另有 `GET /v1/sessions`、`POST /v1/sessions/rebase`（对齐页面现
 
 ## 8. 测试
 
-全部离线 mock（mock 网页 + 真 Chrome headless + 真 HTTP），518 条，约 50s：
+全部离线 mock（mock 网页 + 真 Chrome headless + 真 HTTP），541 条，约 50s：
 
 `core` / `openai_more` / `tool_format_more` / `server_mock` / `browser_mock` / `infra_mock` /
 `config_profiles_more` / `e2e_mock` / `usage_server` / `scenarios_e2e` / `sessions_api` /
