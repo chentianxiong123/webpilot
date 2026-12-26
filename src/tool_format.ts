@@ -370,3 +370,33 @@ export function parseOpenAiToolArguments(call: OpenAiToolCall): Record<string, u
   }
   return value as Record<string, unknown>;
 }
+
+/**
+ * 流式只吐正文：代码块里的东西不吐。
+ *
+ * 回答里的代码块可能就是工具调用（后面以 `tool_calls` 发出），先当 `content` 吐一遍就是重复——
+ * 客户端会同时看到「正文里一条命令」和「一个工具调用」。
+ * 未闭合的尾块也不吐：那多半就是还在写工具调用。
+ */
+export function proseOnly(text: string): string {
+  const lines = text.split("\n");
+  const out: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i]!.replace(/\r$/, "");
+    if (!OPEN_FENCE_RE.test(line)) {
+      out.push(line);
+      i += 1;
+      continue;
+    }
+    let close = i + 1;
+    while (close < lines.length && !CLOSE_FENCE_RE.test(lines[close]!.replace(/\r$/, ""))) close += 1;
+    if (close >= lines.length) break; // 没闭合：后面全部不吐
+    i = close + 1;
+  }
+  // 正在写的那一行如果以反引号开头，先扣着：可能是还没写完的围栏，
+  // 先吐出去就成了正文里的杂符（收尾补尾巴时也对不上前缀）。
+  const last = out.at(-1);
+  if (last !== undefined && !text.endsWith("\n") && /^[ \t]*`/.test(last)) out.pop();
+  return out.join("\n");
+}

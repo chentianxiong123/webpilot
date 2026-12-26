@@ -17,7 +17,7 @@ import {
   type ChatCompletionRequest,
   type ChatMessage,
 } from "./openai.ts";
-import { buildOpenAiToolCall, parseToolBlocks, type ToolDefinition } from "./tool_format.ts";
+import { buildOpenAiToolCall, parseToolBlocks, proseOnly, type ToolDefinition } from "./tool_format.ts";
 import { buildFirstRoundPrompt, buildHandoverPrompt, buildToolsMessage } from "./tool_prompt.ts";
 import { log } from "./log.ts";
 import { detectInjection, isInjected } from "./injection_guard.ts";
@@ -439,7 +439,8 @@ export class OpenAiServer {
       const streamId = `chatcmpl-${platform}-${Date.now()}`;
       const streamCreated = Math.floor(Date.now() / 1000);
       let lastThinking = "";
-      let lastAnswer = "";
+      // 流式只吐正文（代码块不吐）：块可能就是工具调用，吐了就成重复。
+      let shownText = "";
       if (body.stream) {
         res.writeHead(200, {
           "content-type": "text/event-stream; charset=utf-8",
@@ -462,12 +463,13 @@ export class OpenAiServer {
             });
             lastThinking = thinking;
           }
-          if (answer.length > lastAnswer.length) {
+          const shown = proseOnly(answer);
+          if (shown.length > shownText.length) {
             chunks.push({
               id: streamId, object: "chat.completion.chunk", created: streamCreated, model: platform,
-              choices: [{ index: 0, delta: { content: answer.slice(lastAnswer.length) }, finish_reason: null }],
+              choices: [{ index: 0, delta: { content: shown.slice(shownText.length) }, finish_reason: null }],
             });
-            lastAnswer = answer;
+            shownText = shown;
           }
           for (const chunk of chunks) res.write(toSseEvent(chunk));
         }
@@ -542,9 +544,15 @@ export class OpenAiServer {
       };
       const response = makeChatCompletion(platform, message, undefined, this.opts.usageInResponse === false ? undefined : wireUsage);
       if (body.stream) {
-        // 增量已经在回答过程中实时吐完了；这里补工具调用和收尾。
-        // 没走真流式（假后端/mock）时 lastAnswer 为空：把完整正文一次性补发。
-        if (lastAnswer === "" && parsed.text) {
+        // 增量已经在回答过程中实时吐完了；这里补正文尾巴、工具调用和收尾。
+        // 流式只吐了代码块外面的正文，所以正文里如果还有没吐的（比如不是工具调用的普通代码块）
+        // 这里一次性补上；纯工具调用的话 parsed.text 不包含块，不会重复。
+        if (parsed.text && parsed.text.startsWith(shownText) && parsed.text.length > shownText.length) {
+          res.write(toSseEvent({
+            id: streamId, object: "chat.completion.chunk", created: streamCreated, model: platform,
+            choices: [{ index: 0, delta: { content: parsed.text.slice(shownText.length) }, finish_reason: null }],
+          }));
+        } else if (shownText === "" && parsed.text) {
           res.write(toSseEvent({
             id: streamId, object: "chat.completion.chunk", created: streamCreated, model: platform,
             choices: [{ index: 0, delta: { content: parsed.text }, finish_reason: null }],

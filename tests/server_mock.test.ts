@@ -18,6 +18,8 @@ async function start(
     rotation?: boolean;
     /** 给假后端接上摘要指纹（handoverHash/markHandover） */
     handover?: boolean;
+    /** 让假后端把回答当增量吐一次（模拟真流式） */
+    streaming?: boolean;
     /** 让假 rotate 抛错（模拟换会话时网页失败） */
     failRotation?: Error;
   } = {},
@@ -41,6 +43,8 @@ async function start(
         if (opts.rateLimit) throw new RateLimitError("cooling", 30);
         if (opts.fail) throw opts.fail;
         const answer = opts.answersFor ? opts.answersFor(text) : (queue.shift() ?? opts.answer ?? `answer:${text}`);
+        // 模拟真流式：把整段回答当一次增量吐出去
+        if (opts.streaming) askOpts?.onDelta?.("", answer);
         return { answer, cid: "c1", url: "http://mock/chat/c1" };
       },
     },
@@ -1180,6 +1184,57 @@ test("server: 开场发送失败时不记摘要指纹（否则页面空着却被
       }),
     });
     assert.equal(rotations.length, 2, "上次没发成功 → 这次还得重建开场");
+  } finally {
+    await server.close();
+  }
+});
+
+test("server: 流式回答是工具调用时，content 里不许再重复那条命令", async () => {
+  const { base, server } = await start({ answer: "我看一眼。\n\n```bash\nls -la\n```", setupTurns: 3 });
+  try {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "mock", stream: true, tools, messages: [{ role: "user", content: "看下目录" }] }),
+    });
+    const text = await res.text();
+    const chunks = text.split("\n\n").filter((line) => line.startsWith("data: ") && !line.includes("[DONE]"));
+    let content = "";
+    let calls = 0;
+    for (const chunk of chunks) {
+      const payload = JSON.parse(chunk.slice(6)) as { choices?: Array<{ delta?: { content?: string; tool_calls?: unknown[] } }> };
+      const delta = payload.choices?.[0]?.delta;
+      if (delta?.content) content += delta.content;
+      if (delta?.tool_calls) calls += delta.tool_calls.length;
+    }
+    assert.equal(content, "我看一眼。", `content 只该有正文：${JSON.stringify(content)}`);
+    assert.ok(!content.includes("ls -la"), "命令不许出现在 content 里");
+    assert.ok(calls > 0, "工具调用照样发");
+  } finally {
+    await server.close();
+  }
+});
+
+test("server: 真流式下 content 只有正文，代码块走 tool_calls（不重复）", async () => {
+  const { base, server } = await start({ answer: "我看一眼。\n\n```bash\nls -la\n```", setupTurns: 3, streaming: true });
+  try {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "mock", stream: true, tools, messages: [{ role: "user", content: "看下目录" }] }),
+    });
+    const text = await res.text();
+    let content = "";
+    let calls = 0;
+    for (const chunk of text.split("\n\n").filter((line) => line.startsWith("data: ") && !line.includes("[DONE]"))) {
+      const payload = JSON.parse(chunk.slice(6)) as { choices?: Array<{ delta?: { content?: string; tool_calls?: unknown[] } }> };
+      const delta = payload.choices?.[0]?.delta;
+      if (delta?.content) content += delta.content;
+      if (delta?.tool_calls) calls += delta.tool_calls.length;
+    }
+    assert.equal(content, "我看一眼。\n", `流式 content 只该有正文：${JSON.stringify(content)}`);
+    assert.ok(!content.includes("ls -la"), "命令不许出现在流式 content 里");
+    assert.ok(calls > 0, "工具调用照样发");
   } finally {
     await server.close();
   }
