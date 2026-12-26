@@ -175,6 +175,14 @@ export function stripSummaryMarker(text: string): string {
   return text.slice(close + "</summary>".length).trim();
 }
 
+/**
+ * 摘要指纹：同一份摘要只当一次开场。
+ * pi 的摘要消息会一直留在历史里，所以“有摘要标记”不代表“刚压缩过”。
+ */
+export function summaryHash(summary: string): string {
+  return createHash("sha256").update(summary).digest("hex").slice(0, 16);
+}
+
 export interface TranscriptMessage {
   role: string;
   content?: unknown;

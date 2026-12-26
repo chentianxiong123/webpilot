@@ -16,6 +16,8 @@ async function start(
     setupTurns?: number;
     /** 给假后端接上换会话那一套（markRotation/hasRotation/rotate） */
     rotation?: boolean;
+    /** 给假后端接上摘要指纹（handoverHash/markHandover） */
+    handover?: boolean;
     /** 让假 rotate 抛错（模拟换会话时网页失败） */
     failRotation?: Error;
   } = {},
@@ -24,6 +26,7 @@ async function start(
   const calls: Array<{ text: string; opts?: { probes?: string[]; compaction?: boolean } }> = [];
   let turns = opts.setupTurns ?? 0;
   let rotationPending: string | null = null;
+  let handoverDone = "";
   const rotations: Array<{ platform: string; sessionId?: string }> = [];
   const queue = [...(opts.answers ?? [])];
   const server = new OpenAiServer({
@@ -53,6 +56,12 @@ async function start(
       rotations.push({ platform, ...(sessionId ? { sessionId } : {}) });
       rotationPending = null;
       turns = 0;
+    };
+  }
+  if (opts.handover) {
+    backend.handoverHash = async () => handoverDone;
+    backend.markHandover = async (_platform: string, _sessionId: string | undefined, hash: string) => {
+      handoverDone = hash;
     };
   }
   const base = await server.listen();
@@ -1038,5 +1047,105 @@ test("server: 设了 WEBPILOT_CAPTURE_DIR 就把原始请求抓下来，目录�
     delete process.env.WEBPILOT_CAPTURE_DIR;
     await server.close();
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("server: 同一份摘要只换一次会话，第二轮按增量发（工具结果能进网页）", async () => {
+  const { base, server, prompts, rotations } = await start({
+    answersFor: (text) => (text.includes("bash 的结果") ? "好，测试通过" : "```bash\n{\"command\":\"npm test\"}\n```"),
+    setupTurns: 3,
+    rotation: true,
+    handover: true,
+  });
+  try {
+    const marker = "The conversation history before this point was compacted into the following summary:";
+    const tools = [{
+      type: "function" as const,
+      function: { name: "bash", parameters: { properties: { command: { type: "string" as const } } } },
+    }];
+    const summary = { role: "user", content: [{ type: "text", text: `${marker}\n\n<summary>\n旧摘要\n</summary>` }] };
+    const base0 = [
+      summary,
+      { role: "user", content: "先看下项目" },
+      { role: "assistant", content: "我看一眼", tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: '{"command":"ls"}' } }] },
+      { role: "tool", tool_call_id: "c1", content: "README.md" },
+      { role: "user", content: "跑一下测试" },
+    ];
+    const first = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "mock", tools, messages: base0 }),
+    });
+    assert.equal(first.status, 200);
+    assert.equal(rotations.length, 1, "第一轮换会话");
+    assert.ok(prompts.at(-1)!.text.includes("旧摘要"), "摘要在开场里");
+
+    // 第二轮：pi 执行完 bash 回传结果，历史里那条摘要还在（pi 一直会带）
+    const second = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "mock",
+        tools,
+        messages: [
+          ...base0,
+          { role: "assistant", content: null, tool_calls: [{ id: "c2", type: "function", function: { name: "bash", arguments: '{"command":"npm test"}' } }] },
+          { role: "tool", tool_call_id: "c2", content: "540 passed" },
+        ],
+      }),
+    });
+    assert.equal(second.status, 200);
+    assert.equal(rotations.length, 1, "同一份摘要不重复换会话");
+    const sent = prompts.at(-1)!.text;
+    assert.ok(sent.includes("bash 的结果"), "第二轮发的是工具结果");
+    assert.ok(sent.includes("540 passed"), "工具结果内容进网页");
+    assert.ok(!sent.includes("接着上面这段继续做"), "不再重发开场");
+  } finally {
+    await server.close();
+  }
+});
+
+test("server: 摘要换了（新一次压缩）才再换会话", async () => {
+  const { base, server, rotations } = await start({ answer: "好", setupTurns: 3, rotation: true, handover: true });
+  try {
+    const marker = "The conversation history before this point was compacted into the following summary:";
+    const send = (text: string) => fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "mock",
+        messages: [
+          { role: "user", content: `${marker}\n\n<summary>\n${text}\n</summary>` },
+          { role: "user", content: "继续" },
+        ],
+      }),
+    });
+    await send("第一次压缩的摘要");
+    assert.equal(rotations.length, 1);
+    await send("第一次压缩的摘要");
+    assert.equal(rotations.length, 1, "同一份摘要不再换");
+    await send("第二次压缩的新摘要");
+    assert.equal(rotations.length, 2, "摘要换了就换会话");
+  } finally {
+    await server.close();
+  }
+});
+
+test("server: 流中途报错 → 吐 error 事件 + 带错误码的 finish_reason", async () => {
+  const { base, server } = await start({ fail: new BrowserError("页面没了"), setupTurns: 3 });
+  try {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "mock", stream: true, messages: [{ role: "user", content: "问一句" }] }),
+    });
+    const text = await res.text();
+    assert.ok(text.includes('"error"'), "有 error 事件");
+    assert.ok(text.includes("页面没了"), "错误原因在里面");
+    assert.ok(/webpilot_[A-Z_]+/.test(text), "finish_reason 带自己的错误码");
+    assert.ok(text.includes("[DONE]"), "流正常收尾");
+    assert.ok(!/retry|重试/i.test(text), "不给任何可重试的字样");
+  } finally {
+    await server.close();
   }
 });

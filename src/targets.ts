@@ -271,6 +271,14 @@ export class TargetSupervisor {
     await this.sessions.markRotation(platformKey, sessionId ?? "");
   }
 
+  async handoverHash(platformKey: string, sessionId?: string): Promise<string> {
+    return await this.sessions.getHandoverHash(sessionKey(platformKey, sessionId));
+  }
+
+  async markHandover(platformKey: string, sessionId: string | undefined, hash: string): Promise<void> {
+    await this.sessions.setHandoverHash(sessionKey(platformKey, sessionId), hash);
+  }
+
   async hasRotation(platformKey: string, sessionId?: string): Promise<boolean> {
     return await this.sessions.hasRotation(platformKey, sessionId ?? "");
   }

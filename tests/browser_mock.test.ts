@@ -1005,3 +1005,27 @@ suite("browser: waitAnswerStream 思考区+回答区都增量吐", async () => {
     site.thinking = false;
   }
 });
+
+suite("browser: 同一张 page 连续两次 waitAnswerStream 不许撞 exposeFunction", async () => {
+  // 真机踩到的：换会话后再问一轮，Playwright 抛
+  // `Function "__wpStreamEmit" has been already registered`，整轮 500，
+  // 下游只看到“流莫名其妙断了”。
+  site.defaultReply = "第二次流式回答";
+  try {
+    const chat = new PlaywrightChatPage(page, platform());
+    await chat.waitReady();
+    await chat.send("第一个问题");
+    const firstChunks: string[] = [];
+    const first = await chat.waitAnswerStream("第一个问题", (t, a) => { if (a) firstChunks.push(a); });
+    assert.equal(first.answer, "第二次流式回答");
+    assert.ok(firstChunks.length > 0, "第一次有增量");
+
+    await chat.send("第二个问题");
+    const secondChunks: string[] = [];
+    const second = await chat.waitAnswerStream("第二个问题", (t, a) => { if (a) secondChunks.push(a); });
+    assert.equal(second.answer, "第二次流式回答", "第二次照样能等到回答");
+    assert.ok(secondChunks.length > 0, "第二次也有增量（回调换成了新的那个）");
+  } finally {
+    site.defaultReply = "";
+  }
+});

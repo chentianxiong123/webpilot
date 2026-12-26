@@ -127,6 +127,15 @@ export function toSseEvent(chunk: ChatCompletionChunk | "[DONE]"): string {
   return `data: ${chunk === "[DONE]" ? "[DONE]" : JSON.stringify(chunk)}\n\n`;
 }
 
+/**
+ * 非标准事件：流中途出错时吐的 `{"error":…}`，以及 finish_reason 里带自己的错误码。
+ * 不走 `ChatCompletionChunk` 类型——OpenAI 协议里没有这两种形状，但流已经开始了，
+ * 不告诉下游「为什么断」，下游只会报一句“流没了”。
+ */
+export function toSseRawEvent(payload: unknown): string {
+  return `data: ${typeof payload === "string" ? payload : JSON.stringify(payload)}\n\n`;
+}
+
 /** 把一个完整响应拆成 OpenAI 标准 SSE 流（role → content/tool_calls → finish → usage? → [DONE]）。 */
 export function streamCompletionEvents(
   response: ChatCompletionResponse,

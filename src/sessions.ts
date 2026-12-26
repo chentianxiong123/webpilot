@@ -81,6 +81,13 @@ export interface SessionEntry {
    * 压缩请求不带 session id，而且整段历史被序列化成一条大消息，只能按子串找回会话。
    */
   probes: string[];
+  /**
+   * 当前这页对话的开场用的是哪份压缩摘要（sha256 前 16 位）。
+   * pi 的摘要消息会一直留在历史里（`convertToLlm` 每轮都把它转成 user 消息），
+   * 所以「历史里有摘要标记」不等于「刚压缩过」——不记这个的话，每一轮都会再清页面、
+   * 再拼一遍开场，工具结果永远发不进去。摘要换了（新一次压缩）才重建。
+   */
+  handover_hash: string;
   log: SessionTurn[];
 }
 
@@ -116,6 +123,7 @@ function emptyEntry(platform: string, cid = "", url = ""): SessionEntry {
     answer_tokens: 0,
     seeded: false,
     probes: [],
+    handover_hash: "",
     log: [],
   };
 }
@@ -130,6 +138,7 @@ function normalizeEntry(platform: string, raw: Partial<SessionEntry> | undefined
     platform: raw.platform ?? platform,
     setup: { ...base.setup, ...(raw.setup ?? {}) },
     probes: raw.probes ?? [],
+    handover_hash: raw.handover_hash ?? "",
     // 老账本里叫 fingerprints（按整条 hash），已经不用了，读进来直接丢掉，别再写回去
     fingerprints: undefined as never,
     log: raw.log ?? [],
@@ -371,6 +380,21 @@ export class SessionPool {
     await this.mutate((data) => {
       delete data.sessions[key];
     });
+  }
+
+  /** 记下这页对话的开场用的是哪份摘要。 */
+  async setHandoverHash(key: string, hash: string): Promise<void> {
+    await this.mutate((data) => {
+      const entry = normalizeEntry(key, data.sessions[key]);
+      entry.handover_hash = hash;
+      entry.last_used = now();
+      data.sessions[key] = entry;
+    });
+  }
+
+  /** 这页对话的开场是用哪份摘要拼的（没拼过就是空串）。 */
+  async getHandoverHash(key: string): Promise<string> {
+    return (await this.get(key))?.handover_hash ?? "";
   }
 
   /** 压缩完了：记下压缩时绑定的 session id，下一次**同一个 id** 的正常请求才换会话。 */

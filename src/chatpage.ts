@@ -87,6 +87,14 @@ function effective(cfg: ChatPlatformConfig): ChatPlatformConfig & typeof DEFAULT
 export const DEFAULT_WEBSEARCH_BAR = '[class*="chatContentWebSearch"]';
 export const DEFAULT_WEBSEARCH_REF = '[class*="reference-popover" i]';
 
+/**
+ * 每张 page 一个流式回调槽。必须是 per page 的：
+ * 同一个 page 上可能建好几个 PlaywrightChatPage（换配置、换平台），
+ * Playwright 对同名 exposeFunction 第二次直接抛错。
+ * 槽里存的是“当前这一轮的回调”，绑定只注册一次，每轮换槽内容。
+ */
+const streamEmitSlots = new WeakMap<Page, { emit: ((thinking: string, answer: string) => void) | null }>();
+
 export class PlaywrightChatPage {
   private baseline: AnswerBaseline | null = null;
   readonly page: Page;
@@ -1099,15 +1107,20 @@ export class PlaywrightChatPage {
     };
     let lastThinking = "";
     let lastAnswer = "";
-    // exposeFunction 每次覆盖；流式期间不导航，句柄有效。
-    await this.page.exposeFunction("__wpStreamEmit", (payload: { thinking?: string; answer?: string }) => {
-      const t = payload.thinking ?? "";
-      const a = payload.answer ?? "";
-      if (t === lastThinking && a === lastAnswer) return;
-      lastThinking = t;
-      lastAnswer = a;
-      onDelta(t, a);
-    });
+    let slot = streamEmitSlots.get(this.page);
+    if (!slot) {
+      slot = { emit: null };
+      streamEmitSlots.set(this.page, slot);
+      await this.page.exposeFunction("__wpStreamEmit", (payload: { thinking?: string; answer?: string }) => {
+        slot!.emit?.(payload.thinking ?? "", payload.answer ?? "");
+      });
+    }
+    slot.emit = (thinking: string, answer: string) => {
+      if (thinking === lastThinking && answer === lastAnswer) return;
+      lastThinking = thinking;
+      lastAnswer = answer;
+      onDelta(thinking, answer);
+    };
     await installStreamWait(this.page, streamCfg);
     const result = await awaitAnswerStream(this.page, timeout);
     const where = `平台 ${this.config.key}`;

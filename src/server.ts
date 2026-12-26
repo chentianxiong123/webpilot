@@ -13,6 +13,7 @@ import {
   makeOpenAiError,
   streamCompletionEvents,
   toSseEvent,
+  toSseRawEvent,
   type ChatCompletionRequest,
   type ChatMessage,
 } from "./openai.ts";
@@ -31,6 +32,7 @@ import {
   compactionSummary,
   handoverTranscript,
   stripSummaryMarker,
+  summaryHash,
   pickSession,
   probesOf,
 } from "./compaction_guard.ts";
@@ -71,6 +73,10 @@ export interface ChatBackend {
   hasSession?(platform: string, sessionId?: string): Promise<boolean>;
   /** 换会话：清空页面 + 账本重开（摘要随后当开场发进去）。 */
   rotate?(platform: string, sessionId?: string): Promise<void>;
+  /** 这页对话的开场是用哪份摘要拼的（没拼过就是空串）。 */
+  handoverHash?(platform: string, sessionId?: string): Promise<string>;
+  /** 记下这页对话的开场用的是哪份摘要。 */
+  markHandover?(platform: string, sessionId: string | undefined, hash: string): Promise<void>;
   /** 会话池快照（对账用）。 */
   sessionStatus?(): Promise<unknown[]>;
   /** 基线对齐：拿页面现在的真实内容重算上下文起点。 */
@@ -359,13 +365,22 @@ export class OpenAiServer {
       // 为什么等这一轮：pi 可能发 1～2 个压缩请求，第二个还要靠旧页面的指纹绑定，不能提前清。
       let pageText = pagePrompt;
       const handover = compaction ? null : compactionSummary(messages);
-      // 带 pi 压缩摘要标记的请求：总是换会话（new 一个新的），摘要当开场。
-      // 压缩可能是在别处做的（webpilot 没参与），所以不依赖 hasRotation。
+      // 带 pi 压缩摘要标记的请求：换新会话，摘要 + 对话当开场。
+      // 但 pi 的摘要消息会一直留在历史里，所以只能拿**摘要指纹**判断是不是新的一次压缩：
+      // 同一份摘要已经当开场发过 → 这一轮按普通增量发（新用户话 / bash 结果），
+      // 否则每一轮都会把刚聊的页面再清一遍，工具结果永远进不了网页。
       if (handover && compactedBefore) {
-        await this.opts.backend.rotate?.(platform, sessionId);
-        const transcript = handoverTranscript(messages);
-        pageText = buildHandoverPrompt(handover, transcript);
-        log(`  压缩后第一轮：换会话，摘要 + 对话当开场（摘要 ${handover.length} 字，对话 ${transcript.length} 字）`);
+        const hash = summaryHash(handover);
+        const already = (await this.opts.backend.handoverHash?.(platform, sessionId)) ?? "";
+        if (already !== hash) {
+          await this.opts.backend.rotate?.(platform, sessionId);
+          const transcript = handoverTranscript(messages);
+          pageText = buildHandoverPrompt(handover, transcript);
+          await this.opts.backend.markHandover?.(platform, sessionId, hash);
+          log(`  压缩后第一轮：换会话，摘要 + 对话当开场（摘要 ${handover.length} 字，对话 ${transcript.length} 字）`);
+        } else {
+          log(`  摘要（${hash}）已经当过这页的开场，这一轮按增量发`);
+        }
       }
       const setupRaw = (await this.opts.backend.setupState?.(platform, sessionId))
         ?? { identity: false, tools: false, turns: 0 };
@@ -550,7 +565,22 @@ export class OpenAiServer {
         res.setHeader("x-should-retry", "false");
         const code = error instanceof WebPilotError ? error.code : "INTERNAL_ERROR";
         json(res, status, makeOpenAiError(message, status === 500 ? "server_error" : "invalid_request_error", code));
-      } else res.end();
+      } else {
+        // 流已经开始了，状态码改不了。吐一个明确的 error 事件 + 带错误码的收尾 chunk，
+        // 让下游看到的是「服务端报错：代码」而不是「流莫名其妙断了」。
+        // 同样不给任何可重试的字样。
+        const code = error instanceof WebPilotError ? error.code : "INTERNAL_ERROR";
+        res.write(toSseRawEvent({ error: { message, type: "server_error", code } }));
+        res.write(toSseRawEvent({
+          id: `chatcmpl-${platformForLog || "?"}-${Date.now()}`,
+          object: "chat.completion.chunk",
+          created: Math.floor(Date.now() / 1000),
+          model: platformForLog || "?",
+          choices: [{ index: 0, delta: {}, finish_reason: `webpilot_${code}` }],
+        }));
+        res.write(toSseEvent("[DONE]"));
+        res.end();
+      }
     }
   }
 }
