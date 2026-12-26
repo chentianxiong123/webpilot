@@ -68,6 +68,18 @@
 会话池那边同步：`send` 成功但 `waitAnswer` 抛错时，这一轮的发进去的量照样进
 `context_tokens`，否则之后每轮的 `cached_tokens` 都会偏低。
 
+## 重置：归档再归零，不是删
+
+「账要记花掉的」说的是**不能把已发生的消耗抹成没发生**。测试要干净基线时，正确做法是
+**归档旧账再归零**：
+
+```bash
+mv state/usage.json state/usage.bak-<时间>.json   # 旧的留着
+# 然后写一份空账：message_count/tokens_* 全 0，by_platform/by_conversation 空
+```
+
+生产里不做这件事；调试/真机测之前做一次，不然新测的数字会被上一轮的烧号淹没。
+
 ## 明确不估算的部分
 
 | 不算的 | 理由 |
