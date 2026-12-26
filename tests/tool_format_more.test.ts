@@ -129,18 +129,3 @@ test("parseToolBlocks: 裸命令不看 JSON 形状的块（那是在尝试写 JS
   assert.equal(parseToolBlocks("```bash\n{command: ls}\n```", TOOLS).calls.length, 0);
 });
 
-test("proseOnly: 流式只吐代码块外面的正文（工具调用不许当 content 吐一遍）", async () => {
-  const { proseOnly } = await import("../src/tool_format.ts");
-  // 纯工具调用：什么都不吐
-  assert.equal(proseOnly("```bash\nls -la\n```"), "");
-  // 正文 + 工具调用：只吐正文
-  assert.equal(proseOnly("我先看看。\n\n```bash\nls -la\n```"), "我先看看。\n");
-  // 未闭合的尾块：块里的内容不吐
-  assert.equal(proseOnly("我先看看。\n\n```bash\nls"), "我先看看。\n");
-  // 正在写的围栏（以反引号开头的最后一行）先扣着
-  assert.equal(proseOnly("我先看看。\n``"), "我先看看。");
-  // 普通代码块也不吐（它不是正文里的一段话）
-  assert.equal(proseOnly("示例：\n```bash\necho hi\n```\n完事"), "示例：\n完事");
-  // 没有代码块：原样
-  assert.equal(proseOnly("就是一句话"), "就是一句话");
-});

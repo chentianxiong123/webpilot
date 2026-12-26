@@ -17,7 +17,7 @@ import {
   type ChatCompletionRequest,
   type ChatMessage,
 } from "./openai.ts";
-import { buildOpenAiToolCall, parseToolBlocks, proseOnly, type ToolDefinition } from "./tool_format.ts";
+import { buildOpenAiToolCall, parseToolBlocks, type ToolDefinition } from "./tool_format.ts";
 import { buildFirstRoundPrompt, buildHandoverPrompt, buildToolsMessage } from "./tool_prompt.ts";
 import { log } from "./log.ts";
 import { detectInjection, isInjected } from "./injection_guard.ts";
@@ -439,8 +439,6 @@ export class OpenAiServer {
       const streamId = `chatcmpl-${platform}-${Date.now()}`;
       const streamCreated = Math.floor(Date.now() / 1000);
       let lastThinking = "";
-      // 流式只吐正文（代码块不吐）：块可能就是工具调用，吐了就成重复。
-      let shownText = "";
       if (body.stream) {
         res.writeHead(200, {
           "content-type": "text/event-stream; charset=utf-8",
@@ -454,24 +452,18 @@ export class OpenAiServer {
         }));
       }
       const streamOnDelta = body.stream
-        ? (thinking: string, answer: string) => {
-          const chunks: ChatCompletionChunk[] = [];
-          if (thinking.length > lastThinking.length) {
-            chunks.push({
-              id: streamId, object: "chat.completion.chunk", created: streamCreated, model: platform,
-              choices: [{ index: 0, delta: { reasoning_content: thinking.slice(lastThinking.length) }, finish_reason: null }],
-            });
-            lastThinking = thinking;
-          }
-          const shown = proseOnly(answer);
-          if (shown.length > shownText.length) {
-            chunks.push({
-              id: streamId, object: "chat.completion.chunk", created: streamCreated, model: platform,
-              choices: [{ index: 0, delta: { content: shown.slice(shownText.length) }, finish_reason: null }],
-            });
-            shownText = shown;
-          }
-          for (const chunk of chunks) res.write(toSseEvent(chunk));
+        ? (thinking: string) => {
+          // **正文不吐增量**。页面流式读到的是渲染后的文本，markdown 代码块在 DOM 里已经变成
+          // 带标题和行号的代码框，围栏反引号不存在——没法区分正文和命令，吐出去就是重复
+          // （客户端会同时看到“正文里一条命令”和“一个工具调用”）。
+          // 正文等答完、解析完，用 parsed.text 一次发。
+          if (thinking.length <= lastThinking.length) return;
+          const chunk: ChatCompletionChunk = {
+            id: streamId, object: "chat.completion.chunk", created: streamCreated, model: platform,
+            choices: [{ index: 0, delta: { reasoning_content: thinking.slice(lastThinking.length) }, finish_reason: null }],
+          };
+          lastThinking = thinking;
+          res.write(toSseEvent(chunk));
         }
         : undefined;
       if (compaction) {
@@ -544,15 +536,9 @@ export class OpenAiServer {
       };
       const response = makeChatCompletion(platform, message, undefined, this.opts.usageInResponse === false ? undefined : wireUsage);
       if (body.stream) {
-        // 增量已经在回答过程中实时吐完了；这里补正文尾巴、工具调用和收尾。
-        // 流式只吐了代码块外面的正文，所以正文里如果还有没吐的（比如不是工具调用的普通代码块）
-        // 这里一次性补上；纯工具调用的话 parsed.text 不包含块，不会重复。
-        if (parsed.text && parsed.text.startsWith(shownText) && parsed.text.length > shownText.length) {
-          res.write(toSseEvent({
-            id: streamId, object: "chat.completion.chunk", created: streamCreated, model: platform,
-            choices: [{ index: 0, delta: { content: parsed.text.slice(shownText.length) }, finish_reason: null }],
-          }));
-        } else if (shownText === "" && parsed.text) {
+        // 正文一次性发（流式期间只吐了思考区）。parsed.text 已经把工具调用块剔掉了，
+        // 所以工具调用场景这里为空，不会和 tool_calls 重复。
+        if (parsed.text) {
           res.write(toSseEvent({
             id: streamId, object: "chat.completion.chunk", created: streamCreated, model: platform,
             choices: [{ index: 0, delta: { content: parsed.text }, finish_reason: null }],

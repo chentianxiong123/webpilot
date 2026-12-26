@@ -1232,7 +1232,7 @@ test("server: 真流式下 content 只有正文，代码块走 tool_calls（不�
       if (delta?.content) content += delta.content;
       if (delta?.tool_calls) calls += delta.tool_calls.length;
     }
-    assert.equal(content, "我看一眼。\n", `流式 content 只该有正文：${JSON.stringify(content)}`);
+    assert.equal(content, "我看一眼。", `流式 content 只该有正文：${JSON.stringify(content)}`);
     assert.ok(!content.includes("ls -la"), "命令不许出现在流式 content 里");
     assert.ok(calls > 0, "工具调用照样发");
   } finally {
