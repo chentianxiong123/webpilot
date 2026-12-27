@@ -95,6 +95,25 @@ export const DEFAULT_WEBSEARCH_REF = '[class*="reference-popover" i]';
  */
 const streamEmitSlots = new WeakMap<Page, { emit: ((thinking: string, answer: string) => void) | null }>();
 
+/**
+ * 上一次落点的鼠标坐标。CDP 的鼠标位置是**浏览器全局状态**，所以记在模块级，
+ * 不是每个 page 一份——输入本来就被 inputGuard 全局串行了。
+ *
+ * 真人连点两下，第二下是从第一下的落点出发的；每次都用「目标 ±(120,80)」当起点，
+ * 等于每次都从屏幕角落瞬移过去，轨迹起点永远是随机的，这本身就是特征。
+ */
+let lastMousePoint: { x: number; y: number } | null = null;
+
+/** 轨迹起点：有上一次落点就从那儿出发（带一点手腕抖动），没有才用老的随机偏移。 */
+export function trajectoryStart(
+  target: { x: number; y: number },
+  last: { x: number; y: number } | null,
+  rand: (min: number, max: number) => number,
+): { x: number; y: number } {
+  if (last) return { x: last.x + rand(-14, 14), y: last.y + rand(-12, 12) };
+  return { x: target.x + rand(-120, 120), y: target.y + rand(-80, 80) };
+}
+
 export class PlaywrightChatPage {
   private baseline: AnswerBaseline | null = null;
   readonly page: Page;
@@ -375,8 +394,9 @@ export class PlaywrightChatPage {
     const ty = bb.y + bb.height / 2;
     const session = await this.page.context().newCDPSession(this.page);
     try {
-      let x = tx + randInt(-120, 120);
-      let y = ty + randInt(-80, 80);
+      const start = trajectoryStart({ x: tx, y: ty }, lastMousePoint, randInt);
+      const x = start.x;
+      const y = start.y;
       const steps = randInt(12, 22);
       for (let i = 1; i <= steps; i += 1) {
         const t = i / steps;
@@ -387,12 +407,14 @@ export class PlaywrightChatPage {
         await sleep(randInt(8, 20));
       }
       await session.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: tx, y: ty });
-      log(`  鼠标：${steps} 步缓动轨迹 → (${Math.round(tx)}, ${Math.round(ty)})`);
+      log(`  鼠标：${steps} 步缓动轨迹 (${Math.round(x)}, ${Math.round(y)}) → (${Math.round(tx)}, ${Math.round(ty)})`);
       await sleep(randInt(40, 120));
       // 按住多久松手：老项目 30~80ms
       await session.send("Input.dispatchMouseEvent", { type: "mousePressed", x: tx, y: ty, button: "left", clickCount: 1 });
       await sleep(randInt(30, 80));
       await session.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: tx, y: ty, button: "left", clickCount: 1 });
+      // 记下落点：下一次点击从这里出发
+      lastMousePoint = { x: tx, y: ty };
     } catch (error) {
       throw new BrowserError(`点击失败: ${(error as Error).message}`);
     } finally {

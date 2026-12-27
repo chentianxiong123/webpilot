@@ -8,7 +8,7 @@ import { existsSync } from "node:fs";
 import test, { after, before } from "node:test";
 import { chromium, type Page } from "playwright";
 import { CdpSession } from "../src/browser.ts";
-import { PlaywrightChatPage } from "../src/chatpage.ts";
+import { PlaywrightChatPage, trajectoryStart } from "../src/chatpage.ts";
 import { COMPACTION_PROMPT } from "../src/compaction_guard.ts";
 import { DEFAULT_PLATFORM, type ChatPlatformConfig } from "../src/config.ts";
 import { BrowserError, CaptchaError, LoginExpiredError, SelectorError, SessionLostError, WebPilotError } from "../src/errors.ts";
@@ -1093,4 +1093,19 @@ suite("browser: 站点虚拟化（用户气泡数不变）时也能等到回答"
     site.maxRows = 0;
     site.defaultReply = "";
   }
+});
+
+test("鼠标轨迹起点：有上次落点就从那儿出发，没有才用随机偏移", () => {
+  const target = { x: 900, y: 500 };
+  const fixed = () => 0;
+  // 第一次：没有落点 → 目标 ±(120,80)
+  assert.deepEqual(trajectoryStart(target, null, fixed), { x: 900, y: 500 });
+  assert.deepEqual(trajectoryStart(target, null, (min, max) => (min + max) / 2), { x: 900, y: 500 });
+  assert.deepEqual(trajectoryStart(target, null, (min) => min), { x: 780, y: 420 });
+  assert.deepEqual(trajectoryStart(target, null, (_min, max) => max), { x: 1020, y: 580 });
+  // 第二次：从上次落点附近出发（±14,±12），不是再从角落跳过去
+  const from = trajectoryStart(target, { x: 200, y: 100 }, (min, max) => (min + max) / 2);
+  assert.deepEqual(from, { x: 200, y: 100 });
+  const near = trajectoryStart(target, { x: 200, y: 100 }, (_min, max) => max);
+  assert.ok(Math.abs(near.x - 200) <= 14 && Math.abs(near.y - 100) <= 12, `要贴着上次落点：${JSON.stringify(near)}`);
 });
