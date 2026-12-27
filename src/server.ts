@@ -561,7 +561,8 @@ export class OpenAiServer {
         // 第一轮：身份 + 工具说明合并发，一轮搞定。
         const firstPrompt = buildFirstRoundPrompt(pageText, tools);
         log(`  轮1：用户的话 + 身份 + 工具说明（合并一轮发）`);
-        result = await askWeb(firstPrompt, ["identity", "tools"], false, streamOnDelta);
+        // 交接文本走附件时，附件也得带上（这一轮就是压缩后的第一轮）
+        result = await askWeb(firstPrompt, ["identity", "tools"], false, streamOnDelta, images, handoverFile, handoverFallback);
       } else if (body.tool_choice !== "none" && tools && tools.length > 0 && setup.turns === 1 && !setup.tools) {
         // 旧会话迁移：身份发过、工具还没给过，只补工具说明。
         const toolsMessage = buildToolsMessage(tools);
@@ -569,7 +570,7 @@ export class OpenAiServer {
           return json(res, 400, makeOpenAiError("tools 里没有可用的工具名"));
         }
         log(`  轮1：只补工具说明`);
-        result = await askWeb(toolsMessage, "tools", false, streamOnDelta);
+        result = await askWeb(toolsMessage, "tools", false, streamOnDelta, images, handoverFile, handoverFallback);
       } else {
         result = await askWeb(pageText, undefined, false, streamOnDelta, images, handoverFile, handoverFallback);
       }

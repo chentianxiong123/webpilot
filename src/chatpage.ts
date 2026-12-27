@@ -1368,7 +1368,9 @@ export class PlaywrightChatPage {
    * 选上传路径（老项目 `_choose_upload_target`）：静态 file input 优先（`setInputFiles` 最稳），
    * 没有才走拖拽落点。双 input 并存时按 `accept` 选口（文档口 / 图片口）。
    */
-  private async chooseUploadTarget(kind: UploadKind): Promise<{ mode: "static"; locator: Locator } | { mode: "drop" }> {
+  private async chooseUploadTarget(kind: UploadKind): Promise<
+    { mode: "static"; locator: Locator } | { mode: "chooser" } | { mode: "drop" }
+  > {
     const staticInputs = this.page.locator('input[type="file"]');
     const count = await staticInputs.count();
     if (count > 0) return { mode: "static", locator: await this.pickStaticInput(staticInputs, count, kind) };
@@ -1380,7 +1382,46 @@ export class PlaywrightChatPage {
       const freshCount = await fresh.count();
       if (freshCount > 0) return { mode: "static", locator: await this.pickStaticInput(fresh, freshCount, kind) };
     }
+    // file chooser 模式（商汤式）：file input 是点击后动态创建的，探测时看不到。
+    // 必须真实 click()（JS dispatchEvent 不被 React 接收，老项目实测 no-chooser）。
+    if (upload?.box_selector) return { mode: "chooser" };
     return { mode: "drop" };
+  }
+
+  /**
+   * file chooser 模式：点上传框 → 接住系统文件选择 → setFiles。
+   * 双入口平台（商汤）按 `upload.image_box_index` 选口：0=文档 1=图片。
+   */
+  private async uploadViaChooser(payloads: UploadPayload[], kind: UploadKind): Promise<void> {
+    const upload = this.cfg().upload;
+    const selector = selectorCandidates(upload?.box_selector ?? "").join(", ");
+    if (!selector) throw new UploadError(`平台 ${this.config.key} 没配 upload.box_selector，用不了 file chooser 模式`);
+    const boxes = this.page.locator(selector);
+    const count = await boxes.count();
+    if (count === 0) throw new UploadError(`平台 ${this.config.key} 上传框未出现: ${selector}`);
+    const index = kind === "image" ? (upload?.image_box_index ?? 0) : 0;
+    if (index >= count) {
+      throw new UploadError(`平台 ${this.config.key} ${kind === "image" ? "图片口" : "文档口"}下标 ${index} 超出上传框数量 ${count}`);
+    }
+    const box = boxes.nth(index);
+    let chooser;
+    try {
+      [chooser] = await Promise.all([
+        this.page.waitForEvent("filechooser", { timeout: 10_000 }),
+        box.click({ timeout: 8_000 }),
+      ]);
+    } catch (error) {
+      throw new UploadError(
+        `平台 ${this.config.key} 点了上传框但没弹出文件选择（${(error as Error).message.slice(0, 120)}）`,
+      );
+    }
+    await chooser.setFiles(
+      payloads.map((file) => ({
+        name: file.name,
+        mimeType: file.mimeType ?? "application/octet-stream",
+        buffer: file.buffer,
+      })),
+    );
   }
 
   /**
@@ -1429,6 +1470,8 @@ export class PlaywrightChatPage {
           buffer: file.buffer,
         })),
       );
+    } else if (target.mode === "chooser") {
+      await this.uploadViaChooser(payloads, kind);
     } else {
       await this.dropFiles(payloads, kind);
     }
