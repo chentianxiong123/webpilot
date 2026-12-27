@@ -17,10 +17,10 @@ function usage(): void {
 用法:
   node src/cli.ts parse <file>
   node src/cli.ts serve --platform <platform.json> --cdp <url> [--state-dir state] [--port 8787] [--token KEY]
-      [--max-rounds-per-day N] [--platform-cooldown-s N]
+      [--max-rounds-per-day N]
       [--ask-interval-min-ms N] [--ask-interval-max-ms N]
   node src/cli.ts serve --config <config.json> [--cdp <url>] [--state-dir state] [--port 8787] [--token KEY]
-      [--max-rounds-per-day N] [--platform-cooldown-s N]
+      [--max-rounds-per-day N]
       [--ask-interval-min-ms N] [--ask-interval-max-ms N]
   node src/cli.ts profiles list --root <dir>
   node src/cli.ts profiles create --root <dir> <name>
@@ -171,7 +171,6 @@ async function main(): Promise<void> {
       configState = loaded.state_dir ?? configState;
       if (loaded.rate_limit) {
         if (loaded.rate_limit.max_rounds_per_day !== undefined) configRateLimit.max_rounds_per_day = loaded.rate_limit.max_rounds_per_day;
-        if (loaded.rate_limit.platform_cooldown_s !== undefined) configRateLimit.platform_cooldown_s = loaded.rate_limit.platform_cooldown_s;
         if (loaded.rate_limit.ask_interval_min_ms !== undefined) configRateLimit.ask_interval_min_ms = loaded.rate_limit.ask_interval_min_ms;
         if (loaded.rate_limit.ask_interval_max_ms !== undefined) configRateLimit.ask_interval_max_ms = loaded.rate_limit.ask_interval_max_ms;
       }
@@ -186,17 +185,11 @@ async function main(): Promise<void> {
     const usageInResponse = !rest.includes("--no-usage");
     const token = optionValue(rest, "--token");
     const maxRoundsRaw = optionValue(rest, "--max-rounds-per-day");
-    const cooldownRaw = optionValue(rest, "--platform-cooldown-s");
     const rateLimit: RateLimitConfig = { ...configRateLimit };
     if (maxRoundsRaw !== undefined) {
       const n = Number(maxRoundsRaw);
       if (!Number.isFinite(n) || n < 0) throw new Error("--max-rounds-per-day 必须是非负数字");
       rateLimit.max_rounds_per_day = n;
-    }
-    if (cooldownRaw !== undefined) {
-      const n = Number(cooldownRaw);
-      if (!Number.isFinite(n) || n < 0) throw new Error("--platform-cooldown-s 必须是非负数字");
-      rateLimit.platform_cooldown_s = n;
     }
     // 提问前随机间隔（老项目 min_interval/max_interval，设置里 2~9 秒）
     const intervalMinRaw = optionValue(rest, "--ask-interval-min-ms");
@@ -232,7 +225,6 @@ async function main(): Promise<void> {
     // 把护栏参数打在日志里：撞上限时一眼能看出是多少、在哪。
     console.log(
       `限速：每日 ${rateLimit.max_rounds_per_day ?? RATE_LIMIT_DEFAULTS.max_rounds_per_day} 轮 / `
-      + `失败冷却 ${rateLimit.platform_cooldown_s ?? RATE_LIMIT_DEFAULTS.platform_cooldown_s}s，`
       + `提问间隔 ${rateLimit.ask_interval_min_ms ?? 0}~${rateLimit.ask_interval_max_ms ?? 0}ms，`
       + `计数文件 ${stateDir}/limits.json`,
     );

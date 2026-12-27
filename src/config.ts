@@ -199,7 +199,6 @@ export function validatePlatformConfig(cfg: ChatPlatformConfig): ChatPlatformCon
 
 export interface RateLimitConfig {
   max_rounds_per_day?: number;
-  platform_cooldown_s?: number;
   ask_interval_min_ms?: number;
   ask_interval_max_ms?: number;
 }
@@ -215,18 +214,16 @@ function parseRateLimit(raw: unknown): RateLimitConfig {
   if (raw === undefined) return {};
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error("rate_limit 必须是对象");
   const obj = raw as Record<string, unknown>;
+  // 冷却已经废除（失败就报错，不自动停摆）。老配置里还留着这行会让人以为它在生效。
+  if (obj.platform_cooldown_s !== undefined) {
+    throw new Error("rate_limit.platform_cooldown_s 已废除（没有冷却机制了），把这一行删掉");
+  }
   const out: RateLimitConfig = {};
   if (obj.max_rounds_per_day !== undefined) {
     if (typeof obj.max_rounds_per_day !== "number" || !Number.isFinite(obj.max_rounds_per_day) || obj.max_rounds_per_day < 0) {
       throw new Error("rate_limit.max_rounds_per_day 必须是非负数字");
     }
     out.max_rounds_per_day = obj.max_rounds_per_day;
-  }
-  if (obj.platform_cooldown_s !== undefined) {
-    if (typeof obj.platform_cooldown_s !== "number" || !Number.isFinite(obj.platform_cooldown_s) || obj.platform_cooldown_s < 0) {
-      throw new Error("rate_limit.platform_cooldown_s 必须是非负数字");
-    }
-    out.platform_cooldown_s = obj.platform_cooldown_s;
   }
   for (const field of ["ask_interval_min_ms", "ask_interval_max_ms"] as const) {
     const value = obj[field];

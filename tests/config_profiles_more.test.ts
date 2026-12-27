@@ -102,14 +102,18 @@ test("config: rate_limit 解析与校验（CLI/supervisor 能拿到）", async (
   };
   const parsed = parseAppConfig({
     platforms: [basePlatform],
-    rate_limit: { max_rounds_per_day: 5, platform_cooldown_s: 0 },
+    rate_limit: { max_rounds_per_day: 5, ask_interval_min_ms: 2000, ask_interval_max_ms: 9000 },
   });
-  assert.deepEqual(parsed.rate_limit, { max_rounds_per_day: 5, platform_cooldown_s: 0 });
+  assert.deepEqual(parsed.rate_limit, { max_rounds_per_day: 5, ask_interval_min_ms: 2000, ask_interval_max_ms: 9000 });
   const empty = parseAppConfig({ platforms: [basePlatform] });
   assert.equal(empty.rate_limit, undefined);
   assert.throws(() => parseAppConfig({ platforms: [basePlatform], rate_limit: [] }), /rate_limit 必须是对象/);
   assert.throws(() => parseAppConfig({ platforms: [basePlatform], rate_limit: { max_rounds_per_day: -1 } }), /非负数字/);
-  assert.throws(() => parseAppConfig({ platforms: [basePlatform], rate_limit: { platform_cooldown_s: "5" } }), /非负数字/);
+  // 冷却已废除：老配置里还写着就直接报错，不许静默忽略
+  assert.throws(
+    () => parseAppConfig({ platforms: [basePlatform], rate_limit: { platform_cooldown_s: 300 } }),
+    /已废除/,
+  );
 });
 
 test("profiles: 反自动化启动参数对齐老项目（AutomationControlled + 1280x720）", () => {

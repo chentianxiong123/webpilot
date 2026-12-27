@@ -43,7 +43,7 @@ export class CaptchaError extends WebPilotError {
 }
 
 export class RateLimitError extends WebPilotError {
-  /** 冷却剩余秒数（有就写进 retry-after 头，下游按它退避）。 */
+  /** 剩余秒数（当前只有每日轮次护栏会用到）。 */
   readonly retryAfterS?: number | undefined;
   constructor(message: string, retryAfterS?: number) {
     super("RATE_LIMIT", message);

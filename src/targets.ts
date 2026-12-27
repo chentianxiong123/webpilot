@@ -52,7 +52,7 @@ export interface TargetSupervisorOptions {
   cdpUrl: string;
   platforms: ChatPlatformConfig[];
   stateDir: string;
-  rateLimit?: { max_rounds_per_day?: number; platform_cooldown_s?: number };
+  rateLimit?: { max_rounds_per_day?: number };
   pollIntervalMs?: number;
   /** 发现 tab 停在平台首页而状态里有 cid 时，自动回到那个会话（默认 true）。 */
   autoResume?: boolean;
@@ -456,7 +456,6 @@ export class TargetSupervisor {
         return { answer, cid, url, cachedTokens };
       } catch (error) {
         target.last_error = error instanceof Error ? error.message : String(error);
-        await this.limiter.recordFailure(platformKey, this.opts.rateLimit);
         throw error;
       } finally {
         target.busy = false;

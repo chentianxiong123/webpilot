@@ -38,40 +38,26 @@ test("KeyedMutex: 任务抛错后释放锁", async () => {
   assert.equal(await mutex.run("k", async () => "ok"), "ok");
 });
 
-test("RateLimiter: 每日上限、冷却、成功后清冷却、持久化", async () => {
+test("RateLimiter: 每日上限、跨天重置、持久化（没有冷却这回事）", async () => {
   const dir = await tmp();
   try {
     let now = 1_000_000;
     const limiter = new PlatformRateLimiter(dir, () => now);
-    await limiter.assertAvailable("p", { max_rounds_per_day: 2, platform_cooldown_s: 10 });
+    await limiter.assertAvailable("p", { max_rounds_per_day: 2 });
     await limiter.recordSuccess("p");
-    await limiter.assertAvailable("p", { max_rounds_per_day: 2, platform_cooldown_s: 10 });
+    await limiter.assertAvailable("p", { max_rounds_per_day: 2 });
     await limiter.recordSuccess("p");
-    await assert.rejects(() => limiter.assertAvailable("p", { max_rounds_per_day: 2, platform_cooldown_s: 10 }), RateLimitError);
-    const dir2 = dir;
-    const limiter2 = new PlatformRateLimiter(dir2, () => now);
-    await assert.rejects(() => limiter2.assertAvailable("p", { max_rounds_per_day: 2, platform_cooldown_s: 10 }), /上限/);
+    await assert.rejects(() => limiter.assertAvailable("p", { max_rounds_per_day: 2 }), RateLimitError);
+    // 换个进程读同一个文件：账还在
+    const limiter2 = new PlatformRateLimiter(dir, () => now);
+    await assert.rejects(() => limiter2.assertAvailable("p", { max_rounds_per_day: 2 }), /上限/);
+    // 跨天归零
     now += 86_400_000;
-    await limiter2.assertAvailable("p", { max_rounds_per_day: 2, platform_cooldown_s: 10 });
-    await limiter2.recordFailure("p", { platform_cooldown_s: 10 });
-    await assert.rejects(() => limiter2.assertAvailable("p", { platform_cooldown_s: 10 }), /冷却中/);
-    const status = await limiter2.status();
-    assert.equal(status.cooldown_s.p, 10);
-    now += 11_000;
-    await limiter2.assertAvailable("p", { platform_cooldown_s: 10 });
+    await limiter2.assertAvailable("p", { max_rounds_per_day: 2 });
+    // 失败不写任何东西：不冷却、不涨轮次
     await limiter2.recordSuccess("p");
-    assert.equal((await limiter2.status()).cooldown_s.p, undefined);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("RateLimiter: 冷却 0 表示关闭，失败不写冷却", async () => {
-  const dir = await tmp();
-  try {
-    const limiter = new PlatformRateLimiter(dir, () => 1000);
-    await limiter.recordFailure("p", { platform_cooldown_s: 0 });
-    assert.deepEqual(await limiter.status(), { daily: {}, cooldown_s: {} });
+    const status = await limiter2.status();
+    assert.deepEqual(status, { daily: { p: 1 } });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

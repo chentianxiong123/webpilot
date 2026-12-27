@@ -1,4 +1,8 @@
-/** 平台冷却 + 每日轮次上限。状态落盘，进程重启继续生效。 */
+/**
+ * 每日轮次上限（防跑飞）+ 提问前随机间隔。状态落盘，进程重启继续生效。
+ *
+ * **没有冷却**：失败了就失败，报错交给客户端；不自动停摆。用户明确要求废掉。
+ */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { RateLimitError } from "./errors.ts";
@@ -8,7 +12,6 @@ import { KeyedMutex } from "./locks.ts";
 interface LimitsFile {
   date: string;
   daily: Record<string, number>;
-  cooldown_until: Record<string, number>;
 }
 
 function today(now: () => number): string {
@@ -17,14 +20,13 @@ function today(now: () => number): string {
 
 export interface RateLimitSettings {
   max_rounds_per_day: number;
-  platform_cooldown_s: number;
   /** 提问前随机间隔（老项目 min_interval / max_interval，秒）：默认 0 = 不等 */
   ask_interval_min_ms?: number;
   ask_interval_max_ms?: number;
 }
 
 // 默认按「一天 1000 轮」兜底：这是防跑飞的护栏，不是业务限额（40 轮一天连自测都不够）。
-export const RATE_LIMIT_DEFAULTS: RateLimitSettings = { max_rounds_per_day: 1000, platform_cooldown_s: 300 };
+export const RATE_LIMIT_DEFAULTS: RateLimitSettings = { max_rounds_per_day: 1000 };
 
 export class PlatformRateLimiter {
   private readonly file: string;
@@ -64,15 +66,11 @@ export class PlatformRateLimiter {
     try {
       const parsed = JSON.parse(await readFile(this.file, "utf8")) as Partial<LimitsFile>;
       const date = today(this.now);
-      if (parsed.date !== date) return { date, daily: {}, cooldown_until: {} };
-      return {
-        date,
-        daily: parsed.daily ?? {},
-        cooldown_until: parsed.cooldown_until ?? {},
-      };
+      if (parsed.date !== date) return { date, daily: {} };
+      return { date, daily: parsed.daily ?? {} };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        return { date: today(this.now), daily: {}, cooldown_until: {} };
+        return { date: today(this.now), daily: {} };
       }
       throw error;
     }
@@ -86,11 +84,6 @@ export class PlatformRateLimiter {
     return await this.withFile(async () => {
       const merged = { ...RATE_LIMIT_DEFAULTS, ...settings };
       const data = await this.load();
-      const until = data.cooldown_until[platform] ?? 0;
-      if (until > this.now()) {
-        const seconds = Math.ceil((until - this.now()) / 1000);
-        throw new RateLimitError(`平台 ${platform} 冷却中（剩余 ${seconds}s）`, seconds);
-      }
       const rounds = data.daily[platform] ?? 0;
       if (rounds >= merged.max_rounds_per_day) {
         throw new RateLimitError(`平台 ${platform} 今日轮次已达上限 ${merged.max_rounds_per_day}`);
@@ -102,30 +95,14 @@ export class PlatformRateLimiter {
     await this.withFile(async () => {
       const data = await this.load();
       data.daily[platform] = (data.daily[platform] ?? 0) + 1;
-      delete data.cooldown_until[platform];
       await this.save(data);
     });
   }
 
-  async recordFailure(platform: string, settings: Partial<RateLimitSettings> = {}): Promise<void> {
-    const merged = { ...RATE_LIMIT_DEFAULTS, ...settings };
-    if (merged.platform_cooldown_s <= 0) return;
-    await this.withFile(async () => {
-      const data = await this.load();
-      data.cooldown_until[platform] = this.now() + merged.platform_cooldown_s * 1000;
-      await this.save(data);
-    });
-  }
-
-  async status(): Promise<{ daily: Record<string, number>; cooldown_s: Record<string, number> }> {
+  async status(): Promise<{ daily: Record<string, number> }> {
     return await this.withFile(async () => {
       const data = await this.load();
-      const cooldown_s: Record<string, number> = {};
-      for (const [platform, until] of Object.entries(data.cooldown_until)) {
-        const seconds = Math.ceil((until - this.now()) / 1000);
-        if (seconds > 0) cooldown_s[platform] = seconds;
-      }
-      return { daily: data.daily, cooldown_s };
+      return { daily: data.daily };
     });
   }
 }

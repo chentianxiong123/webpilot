@@ -77,7 +77,7 @@
 rm state/usage.json     # 下次记账自己重建
 ```
 
-会话账（`sessions.json`）、限速（`limits.json`）一样：重置时一起清，别把上一轮的轮数/冷却带过来。
+会话账（`sessions.json`）、限速（`limits.json`）一样：重置时一起清，别把上一轮的轮数带过来。
 
 ## 明确不估算的部分
 
