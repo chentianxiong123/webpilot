@@ -436,6 +436,7 @@ export class PlaywrightChatPage {
   async send(text: string): Promise<void> {
     if (!text) throw new WebPilotError("INPUT", "发送内容不能为空");
     await this.assertNoCaptcha();
+    await this.assertPageIdle();
     await this.captureBaseline(text);
     const usersBefore = this.baseline?.users ?? 0;
     // 钉住「发送前最后一个用户气泡」：发完它要么被新节点顶掉，要么自己的文字变了。
@@ -530,6 +531,33 @@ export class PlaywrightChatPage {
     throw new WebPilotError(
       "SEND_FAILED",
       `平台 ${this.config.key} 发送按钮 ${timeoutMs}ms 内一直是 disabled（页面可能还在生成），这一轮没发。`,
+    );
+  }
+
+  /**
+   * 页面还在生成就别发（共用电脑时用户可能自己点了一次发送）。
+   *
+   * 判据只用平台自己的配置：回答气泡数 > 完成标记数，说明最后一条没收尾。
+   * 没配 `done_selector` / `assistant_selector` 的平台就跳过——不猜。
+   */
+  private async assertPageIdle(): Promise<void> {
+    const doneSelectors = selectorCandidates(this.config.done_selector ?? "");
+    const assistantSelectors = selectorCandidates(this.config.assistant_selector ?? "");
+    if (doneSelectors.length === 0 || assistantSelectors.length === 0) return;
+    const counts = await this.page
+      .evaluate(
+        ({ assistant, done }) => ({
+          assistants: Math.max(...assistant.map((sel) => document.querySelectorAll(sel).length), 0),
+          dones: Math.max(...done.map((sel) => document.querySelectorAll(sel).length), 0),
+        }),
+        { assistant: assistantSelectors, done: doneSelectors },
+      )
+      .catch(() => null);
+    if (!counts || counts.assistants <= counts.dones) return;
+    throw new WebPilotError(
+      "SEND_FAILED",
+      `平台 ${this.config.key} 页面上还有一条回答没收尾（回答 ${counts.assistants} 条 / 完成标记 ${counts.dones} 个），` +
+        "可能有人手动发过。这一轮没发。",
     );
   }
 

@@ -1109,3 +1109,28 @@ test("鼠标轨迹起点：有上次落点就从那儿出发，没有才用随�
   const near = trajectoryStart(target, { x: 200, y: 100 }, (_min, max) => max);
   assert.ok(Math.abs(near.x - 200) <= 14 && Math.abs(near.y - 100) <= 12, `要贴着上次落点：${JSON.stringify(near)}`);
 });
+
+suite("browser: 页面上有没收尾的回答就不发（共用电脑时有人手动发过）", async () => {
+  site.defaultReply = "有人手动发过";
+  const chat = new PlaywrightChatPage(page, platform());
+  await chat.waitReady();
+  await chat.send("第一轮");
+  await chat.waitAnswer("第一轮");
+  // 完成标记配成永远匹配不到 → 认为最后一条还没收尾
+  const busyChat = new PlaywrightChatPage(page, platform({ done_selector: ".never-done-marker" }));
+  await busyChat.waitReady();
+  await assert.rejects(
+    () => busyChat.send("第二轮"),
+    (error: unknown) => {
+      assert.ok(error instanceof WebPilotError);
+      assert.equal(error.code, "SEND_FAILED");
+      assert.match(error.message, /没收尾/);
+      return true;
+    },
+  );
+  // 配了正确的完成标记就照常发
+  const okChat = new PlaywrightChatPage(page, platform({ done_selector: ".ai-msg" }));
+  await okChat.waitReady();
+  await okChat.send("配了标记就能发");
+  await okChat.waitAnswer("配了标记就能发");
+});
