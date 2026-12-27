@@ -838,7 +838,7 @@ suite("browser: 设定状态由会话池记——后续提问不再重发自我�
     assert.deepEqual(await supervisor.setupState("mock"), { identity: false, tools: false, turns: 0 });
 
     // 第一问：身份 + 工具说明两轮
-    await supervisor.chat("mock", "用户的话\n\n你是一个乐于助人的软件工程助手。", "identity");
+    await supervisor.chat("mock", "用户的话\n\n你帮我忙。", "identity");
     await supervisor.chat("mock", "好的，给你工具：bash ……", "tools");
     assert.deepEqual(await supervisor.setupState("mock"), { identity: true, tools: true, turns: 2 });
 

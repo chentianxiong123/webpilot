@@ -145,7 +145,7 @@ test("server: 网页工具块 → assistant tool_calls 交给外部客户端，�
     assert.deepEqual(JSON.parse(call.function.arguments), { command: "echo hi" });
     // 渐进式暴露：第 1 轮一次性发 用户的话 + 身份 + 工具说明（合并一轮）。
     assert.equal(prompts.length, 1);
-    assert.match(prompts[0]!.text, /^执行命令\n\n你是一个乐于助人的软件工程助手/);
+    assert.match(prompts[0]!.text, /^执行命令\n\n你帮我忙。/);
     assert.doesNotMatch(prompts[0]!.text, /想清楚/);
     assert.doesNotMatch(prompts[0]!.text, /\bpi\b/i);
     assert.match(prompts[0]!.text, /好的，给你工具：bash/);
@@ -562,11 +562,11 @@ test("server: 压缩轮打标记；下一轮带 <summary> 才换会话，摘要�
     assert.equal(res.status, 200);
     assert.equal(rotations.length, 1, "换会话只做一次");
     // 0→1 发「摘要 + 用户的话 + 身份 + 工具说明」合并一轮
-    const first = prompts.map((item) => item.text).find((text) => text.includes("乐于助人的软件工程助手"))!;
+    const first = prompts.map((item) => item.text).find((text) => text.includes("你帮我忙。"))!;
     assert.match(first, /接着上面这段继续做/);
     assert.match(first, /把压缩提示词改成交接摘要/, "摘要要带进去");
     assert.match(first, /接着改 chatpage 的换会话/, "用户的话要带进去");
-    assert.match(first, /乐于助人的软件工程助手/, "账本归零 → 重新发身份");
+    assert.match(first, /你帮我忙。/, "账本归零 → 重新发身份");
     assert.match(first, /好的，给你工具：bash/, "账本归零 → 重新发工具说明");
     assert.equal(isRotationPending(), null, "标记用掉就清");
   } finally {
@@ -627,11 +627,11 @@ test("server: 压缩后开场带对话文本和工具调用命令，不带工具
     assert.equal(rotations.length, 1, "带 summary 就换会话");
     const text = prompts.at(-1)!.text;
     assert.ok(text.includes("旧摘要"), "摘要拼进开场");
-    assert.ok(text.includes("用户：先看一下目录"), "前面的用户话在");
-    assert.ok(text.includes("助手：我看一眼。"), "助手的话在");
+    assert.ok(text.includes("我：先看一下目录"), "前面的用户话在");
+    assert.ok(text.includes("AI：我看一眼。"), "助手的话在");
     assert.ok(text.includes("```bash\nls -la\n```"), "工具调用命令本身还原成代码块（纯 bash）");
-    assert.ok(text.includes("助手：目录看完了。"), "后面的助手话在");
-    assert.ok(text.includes("用户：现在做下一件事"), "最后一句用户话在");
+    assert.ok(text.includes("AI：目录看完了。"), "后面的助手话在");
+    assert.ok(text.includes("我：现在做下一件事"), "最后一句用户话在");
     assert.ok(!text.includes("总用量 12"), "工具结果不要");
     assert.ok(!text.includes("compacted into the following summary"), "summary 标记不发给网页");
   } finally {

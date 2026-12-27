@@ -220,7 +220,7 @@ test("渐进式暴露：会话里还没发过设定 → 一轮发身份+工具�
     assert.equal(res.status, 200);
     assert.equal(prompts.length, 1);
     assert.ok(prompts[0]!.text.includes("看下当前目录"), "第一轮要带用户的话");
-    assert.ok(prompts[0]!.text.includes("乐于助人的软件工程助手"), "第一轮要带身份提示");
+    assert.ok(prompts[0]!.text.includes("你帮我忙。"), "第一轮要带身份提示");
     assert.ok(prompts[0]!.text.includes("好的，给你工具：bash"), "第一轮要带 bash 说明");
   } finally {
     await server.close();
@@ -234,7 +234,7 @@ test("渐进式暴露：身份发过、工具没发过 → 只补工具说明，
     assert.equal(res.status, 200);
     assert.equal(prompts.length, 1);
     assert.ok(prompts[0]!.text.includes("好的，给你工具：bash"));
-    assert.ok(!prompts[0]!.text.includes("乐于助人的软件工程助手"), "不该再重复身份提示");
+    assert.ok(!prompts[0]!.text.includes("你帮我忙。"), "不该再重复身份提示");
   } finally {
     await server.close();
   }
@@ -431,7 +431,7 @@ test("轮数 0→1 发身份+工具说明（一轮发完设定）", async () => 
   try {
     await post(first.base, { model: "mock", tools: [bashTool], messages: [{ role: "user", content: "问题" }] });
     assert.equal(first.prompts.length, 1, "0→1 身份+工具说明合并一轮");
-    assert.ok(first.prompts[0]!.text.includes("乐于助人的软件工程助手"), "带身份");
+    assert.ok(first.prompts[0]!.text.includes("你帮我忙。"), "带身份");
     assert.ok(first.prompts[0]!.text.includes("好的，给你工具：bash"), "带工具说明");
   } finally {
     await first.server.close();

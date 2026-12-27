@@ -188,10 +188,10 @@ test("compaction: 摘要标签被站点渲染吃掉时退回标记后的全文",
 });
 
 test("handover: 摘要在前，对话文本接在后面，不再加「用户的话：」标记", () => {
-  const prompt = buildHandoverPrompt("目标：改压缩提示词\n下一步：跑测试", "用户：继续做");
+  const prompt = buildHandoverPrompt("目标：改压缩提示词\n下一步：跑测试", "我：继续做");
   // 顺序：开场 → 摘要 → 对话文本
   assert.ok(prompt.startsWith("接着上面这段继续做。\n\n"), "开场在最前");
-  assert.ok(prompt.includes("\n\n目标：改压缩提示词\n下一步：跑测试\n\n用户：继续做"), "摘要在前、对话在后");
+  assert.ok(prompt.includes("\n\n目标：改压缩提示词\n下一步：跑测试\n\n我：继续做"), "摘要在前、对话在后");
   assert.ok(!prompt.includes("用户的话："), "不再加「用户的话：」标记");
   // 没对话文本时不拼空段
   assert.equal(buildHandoverPrompt("摘要", "   "), "接着上面这段继续做。\n\n摘要");
@@ -213,11 +213,11 @@ test("handover: 对话文本只取 user/assistant 文本 + 工具调用命令，
     { role: "user", content: "现在做下一件事" },
   ];
   const transcript = handoverTranscript(messages);
-  assert.ok(transcript.includes("用户：先看下目录"), "用户的话在");
-  assert.ok(transcript.includes("助手：我看一眼。"), "助手的话在");
+  assert.ok(transcript.includes("我：先看下目录"), "用户的话在");
+  assert.ok(transcript.includes("AI：我看一眼。"), "助手的话在");
   assert.ok(transcript.includes("```bash\nls -la\n```"), "工具调用命令本身还原成代码块（纯 bash，不是 JSON）");
-  assert.ok(transcript.includes("助手：目录看完了。"), "后面的助手话在");
-  assert.ok(transcript.includes("用户：现在做下一件事"), "最后一句用户话在");
+  assert.ok(transcript.includes("AI：目录看完了。"), "后面的助手话在");
+  assert.ok(transcript.includes("我：现在做下一件事"), "最后一句用户话在");
   assert.ok(!transcript.includes("总用量 12"), "工具结果不要");
   assert.ok(!transcript.includes("pi 自己的系统提示词"), "system 不要");
   assert.ok(!transcript.includes("旧摘要"), "摘要标记那条不进对话文本（摘要另外拼最前面）");

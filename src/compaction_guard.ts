@@ -215,11 +215,12 @@ export interface TranscriptMessage {
 }
 
 /**
- * 压缩后开场的对话文本：user/assistant 的话 + 助手发起的工具调用命令本身。
+ * 压缩后开场的对话文本：我（user）/ AI（assistant）的话 + 工具调用命令本身。
+ * 标签用「我：」「AI：」——用户定的叫法，不用「用户/助手」。
  * 不要工具结果（role=tool）——实测占最大头（57k 字里 35k，62%），多数是源码
  * dump 和测试输出；要重读模型可以自己再调 bash。system 和摘要标记那条也不要。
  *
- * 对话从摘要那条之后开始取（前面已经被摘要概括）；最后一条「用户：」就是当前请求。
+ * 对话从摘要那条之后开始取（前面已经被摘要概括）；最后一条「我：」就是当前请求。
  */
 export function handoverTranscript(messages: ReadonlyArray<TranscriptMessage>): string {
   let start = 0;
@@ -237,7 +238,7 @@ export function handoverTranscript(messages: ReadonlyArray<TranscriptMessage>): 
     if (message.role === "user") {
       const text = textOf(message.content).trim();
       if (text === "" || isInjected(text)) continue;
-      blocks.push(`用户：${text}`);
+      blocks.push(`我：${text}`);
       continue;
     }
     if (message.role !== "assistant") continue;
@@ -253,9 +254,9 @@ export function handoverTranscript(messages: ReadonlyArray<TranscriptMessage>): 
       fences.push(fenceForCall(name, plainCommandOf(args)));
     }
     if (text !== "") {
-      blocks.push(fences.length > 0 ? `助手：${text}\n\n${fences.join("\n\n")}` : `助手：${text}`);
+      blocks.push(fences.length > 0 ? `AI：${text}\n\n${fences.join("\n\n")}` : `AI：${text}`);
     } else if (fences.length > 0) {
-      blocks.push(`助手：\n${fences.join("\n\n")}`);
+      blocks.push(`AI：\n${fences.join("\n\n")}`);
     }
   }
   return blocks.join("\n\n");
