@@ -21,6 +21,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { ToolError } from "./errors.ts";
+import { looksLikeInventedCall } from "./protocol_guard.ts";
 
 export interface ParsedToolCall {
   name: string;
@@ -227,39 +228,14 @@ function tryParseJson(text: string): unknown {
  * 3. 最后一个代码块之后没有正文（块后面还接着说话，就是在讲解）。
  * 误判的代价是执行错命令，漏判只是这一轮不调——所以宁可漏。
  */
-function bareCommandArguments(body: string, tool: ToolDefinition, allowBare: boolean): Record<string, unknown> | null {
-  if (!allowBare) return null;
+function bareCommandArguments(body: string, tool: ToolDefinition): Record<string, unknown> | null {
   if (!tool.function.parameters?.properties?.command) return null;
   const command = body.trim();
   if (command === "") return null;
   if (command.startsWith("{") || command.startsWith("[")) return null;
+  // 自造协议词（`工具 Bash` + `command=...`）不是命令，别拿去执行
+  if (looksLikeInventedCall(command)) return null;
   return { command: straightQuotes(command) };
-}
-
-/**
- * 最后一个代码块之后还有没有正文。
- *
- * 裸命令成为唯一教法之后，正常回答就是「我先看看。+ 代码块」——正文在块前面，照样是调用。
- * 但解释一个命令时，块后面通常还有话（「跑完再看结果」），那就是在讲解，不能当调用去执行。
- */
-function hasProseAfterLastFence(lines: string[]): boolean {
-  let lastClose = -1;
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i]!.replace(/\r$/, "");
-    if (!OPEN_FENCE_RE.test(line)) {
-      i += 1;
-      continue;
-    }
-    const openLen = fenceLen(line);
-    let close = i + 1;
-    // 收尾围栏不能短于开启围栏（markdown 的规矩）：代码正文里的 ``` 不该把 ```` 提前关掉
-    while (close < lines.length && fenceLen(lines[close]!) < openLen) close += 1;
-    lastClose = close;
-    i = close + 1;
-  }
-  if (lastClose < 0) return true;
-  return lines.slice(lastClose + 1).some((line) => line.trim() !== "");
 }
 
 function parseArguments(body: string, tool: ToolDefinition): Record<string, unknown> | null {
@@ -310,7 +286,10 @@ const ENVELOPE_LANGS = new Set(["json", "jsonc", "json5"]);
 export function parseToolBlocks(text: string, tools?: ToolDefinition[]): { text: string; calls: ParsedToolCall[] } {
   if (!text) return { text: "", calls: [] };
   const lines = text.split("\n");
-  const allowBare = !hasProseAfterLastFence(lines);
+  // 裸命令一律收：曾经按「块后面还有正文就当讲解」拦过，真机结果是一半的轮次
+  // 工具调用=0——模型习惯在命令后面补一句「请把这些输出发给我」「这样对吗？对的话我先跑」。
+  // 漏判的代价是白丢一整轮（模型只能再喊一次），误判的代价是多跑一条命令。
+  // 用户定的口径：里面有什么就执行什么。
   const calls: ParsedToolCall[] = [];
   const content: string[] = [];
   let i = 0;
@@ -341,7 +320,7 @@ export function parseToolBlocks(text: string, tools?: ToolDefinition[]): { text:
         i = close + 1;
         continue;
       }
-      const bare = bareCommandArguments(body, tool, allowBare);
+      const bare = bareCommandArguments(body, tool);
       if (bare) {
         calls.push({ name: tool.function.name, arguments: bare });
         i = close + 1;

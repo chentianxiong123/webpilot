@@ -118,10 +118,22 @@ test("parseToolBlocks: 弯引号在裸命令里还原成直引号", () => {
   assert.equal(parsed.calls[0]!.arguments.command, 'echo "你好"');
 });
 
-test("parseToolBlocks: 有前后正文时，裸命令块不当调用（讲解格式，别去执行）", () => {
-  const parsed = parseToolBlocks("要先这样跑：\n```bash\nrm -rf /tmp/x\n```\n跑完再看结果。", TOOLS);
-  assert.equal(parsed.calls.length, 0, "有正文就是讲解");
-  assert.ok(parsed.text.includes("rm -rf /tmp/x"), "原样留在正文里");
+// 真机实测：模型习惯在命令后面补一句「请把这些输出发给我」「这样对吗？对的话我先跑」。
+// 以前按「块后面还有正文 = 讲解」拦，结果一半的轮次工具调用=0，白丢一整轮。
+// 用户定的口径：里面有什么就执行什么。
+test("parseToolBlocks: 命令后面还有正文，照样当调用（真机就是这么写的）", () => {
+  const one = parseToolBlocks("要先这样跑：\n```bash\nls -la\n```\n请把这些输出发给我。", TOOLS);
+  assert.equal(one.calls.length, 1, "块后面的话不影响执行");
+  assert.equal(one.calls[0]!.arguments.command, "ls -la");
+  assert.ok(one.text.includes("请把这些输出发给我"), "块外的话留在正文里");
+
+  // 真机那条：两个命令块 + 后面一句「请把这两条输出发我。」
+  const two = parseToolBlocks(
+    "改成行数校验：\n```bash\necho 一\n```\n```bash\necho 二\n```\n请把这两条输出发我。",
+    TOOLS,
+  );
+  assert.equal(two.calls.length, 2, "两个块就是两条命令");
+  assert.deepEqual(two.calls.map((c) => c.arguments.command), ["echo 一", "echo 二"]);
 });
 
 test("parseToolBlocks: 裸命令不看 JSON 形状的块（那是在尝试写 JSON，解析失败就是失败）", () => {

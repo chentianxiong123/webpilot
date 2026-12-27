@@ -1239,3 +1239,46 @@ test("server: 真流式下 content 只有正文，代码块走 tool_calls（不�
     await server.close();
   }
 });
+
+test("客户端中途断开（pi 暂停/中断）：后端那轮还会跑完，服务端不许崩", async () => {
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const asked: string[] = [];
+  let deltas = 0;
+  const server = new OpenAiServer({
+    allowOnlyPi: false,
+    backend: {
+      models: () => ["mock"],
+      setupState: async () => ({ identity: true, tools: true, turns: 5 }),
+      ask: async (_platform, _text, _stage, _sessionId, askOpts) => {
+        asked.push("ask");
+        await sleep(150);
+        askOpts?.onDelta?.("", "半截");
+        deltas += 1;
+        await sleep(150);
+        askOpts?.onDelta?.("", "半截半截");
+        deltas += 1;
+        await sleep(150);
+        return { answer: "完整回答", cid: "c1", url: "http://mock/chat/c1" };
+      },
+    },
+    port: 0,
+  });
+  const base = await server.listen();
+  try {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "mock", stream: true, messages: [{ role: "user", content: "你好" }] }),
+    });
+    const reader = res.body!.getReader();
+    await reader.read();       // 先读到第一个 chunk（流已经开始）
+    await reader.cancel();     // 客户端中断（= pi 里按 Esc 暂停）
+    await sleep(700);          // 后端那轮跑完的时间
+    assert.equal(asked.length, 1, "站点已经收到消息了，那一轮停不下来，照样跑完");
+    assert.ok(deltas >= 1, "断连之后后端还在往一个已经关掉的流里写");
+    const again = await fetch(`${base}/v1/models`);
+    assert.equal(again.status, 200, "服务端不许被断连搞崩");
+  } finally {
+    await server.close();
+  }
+});

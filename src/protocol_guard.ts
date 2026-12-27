@@ -27,3 +27,21 @@ export function findForeignToolCall(text: string): string | null {
   }
   return null;
 }
+
+/**
+ * 代码块里写的是「自造协议词」而不是命令：`工具 Bash` 一行 + `command=...` 一行。
+ *
+ * 这是我们早就否决过的写法（用户明确禁止自造协议词）。裸命令判定必须放过这种块——
+ * 否则 `工具 Bash\ncommand=rm -rf /` 会被当成一条真命令去执行。
+ *
+ * 判据取窄：**每一行**都是这种键值/工具名形状才算。真命令里偶然出现一行 `command: x`
+ * （比如用 heredoc 写文档）不会命中。
+ */
+const INVENTED_LINE = /^\s*(工具|工具调用|tool|tool_call|command|args|arguments|参数|命令)\s*[:：=]\s*\S/i;
+const INVENTED_TOOL_LINE = /^\s*(工具|tool)\s+[A-Za-z_][\w.-]*\s*$/i;
+
+export function looksLikeInventedCall(body: string): boolean {
+  const lines = body.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+  if (lines.length === 0 || lines.length > 4) return false;
+  return lines.every((line) => INVENTED_LINE.test(line) || INVENTED_TOOL_LINE.test(line));
+}
