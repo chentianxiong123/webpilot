@@ -196,7 +196,7 @@ suite("browser: newConversation 弹窗已经开着也能清（不重复点按钮
   assert.equal(left, 0);
 });
 
-suite("browser: 没配 clear_confirm_selector → 明确报错，不瞎点", async () => {
+suite("browser: 没配 clear_confirm_selector → 只点清空、不等弹窗（商汤那种没有确认弹窗的站）", async () => {
   const cfg = platform();
   delete (cfg as { clear_confirm_selector?: string }).clear_confirm_selector;
   const chat = new PlaywrightChatPage(page, cfg);
@@ -204,7 +204,12 @@ suite("browser: 没配 clear_confirm_selector → 明确报错，不瞎点", asy
   site.defaultReply = "没配置也要能发";
   await chat.send("没配置的时候");
   await chat.waitAnswer("没配置的时候");
-  await assert.rejects(() => chat.newConversation(), SelectorError);
+  // mock 站点的清空按钮会弹确认框；我们不点确认 → 气泡不会归零 → 明确报错（不静默成功）
+  await assert.rejects(() => chat.newConversation(), (error: unknown) => {
+    assert.ok(error instanceof BrowserError, `应该是 BrowserError，实际 ${String(error)}`);
+    assert.match((error as Error).message, /清空会话失败/);
+    return true;
+  });
 });
 
 suite("browser: URL 续接恢复历史并继续同一会话", async () => {

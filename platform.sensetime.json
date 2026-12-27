@@ -69,5 +69,9 @@
     "mixed_allowed": false
   },
   "sidebar_item_selector": "[class*=\"chat-history-item\"]",
-  "sidebar_active_selector": "[class*=\"chat-history-item\"][class*=\"selected\"]"
+  "sidebar_active_selector": "[class*=\"chat-history-item\"][class*=\"selected\"]",
+  "clear_button_selector": [
+    "button.sider-add-btn",
+    "text=发起新对话"
+  ]
 }
