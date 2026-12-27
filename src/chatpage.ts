@@ -437,6 +437,12 @@ export class PlaywrightChatPage {
     if (!text) throw new WebPilotError("INPUT", "发送内容不能为空");
     await this.assertNoCaptcha();
     await this.assertPageIdle();
+    if (await this.page.evaluate(() => document.visibilityState === "hidden").catch(() => false)) {
+      const state = await this.windowState();
+      if (state === "minimized") {
+        log(`  ⚠ 平台 ${this.config.key} 的窗口被最小化：Chrome 会降频，DOM 不会更新，这一轮多半等不到回答`);
+      }
+    }
     await this.captureBaseline(text);
     const usersBefore = this.baseline?.users ?? 0;
     // 钉住「发送前最后一个用户气泡」：发完它要么被新节点顶掉，要么自己的文字变了。
@@ -559,6 +565,40 @@ export class PlaywrightChatPage {
       `平台 ${this.config.key} 页面上还有一条回答没收尾（回答 ${counts.assistants} 条 / 完成标记 ${counts.dones} 个），` +
         "可能有人手动发过。这一轮没发。",
     );
+  }
+
+  /**
+   * 页面可见性（诊断用）。窗口最小化/被别的窗口完全挡住时，Chrome 会把页面判成
+   * 「被遮挡」：渲染和定时器一起降频，DOM 根本不更新——等待状态机只能干等到超时。
+   * 真机踩过：窗口被最小化 → 180s 超时，报「见过生成=否 尾巴=""」。
+   * 启动参数里的三个 --disable-*-throttling 能挡一部分，但窗口 minimized 时挡不全。
+   */
+  private async visibilityHint(): Promise<string> {
+    const visible = await this.page.evaluate(() => document.visibilityState).catch(() => "取不到");
+    if (visible !== "hidden") return `页面可见性=${visible}`;
+    const state = await this.windowState();
+    const why = state === "minimized"
+      ? " ← 窗口最小化：Chrome 把页面判成被遮挡，渲染和定时器降频，DOM 不会更新"
+      : "（页面在后台 tab：正常情况不影响，DOM 照常更新）";
+    return `页面不可见，窗口状态=${state}${why}`;
+  }
+
+  /** 窗口状态（CDP）。只有页面不可见时才问一次，正常路径不付这个往返。 */
+  private async windowState(): Promise<string> {
+    try {
+      const cdp = await this.page.context().newCDPSession(this.page);
+      try {
+        const { windowId } = (await cdp.send("Browser.getWindowForTarget")) as { windowId: number };
+        const { bounds } = (await cdp.send("Browser.getWindowBounds", { windowId })) as {
+          bounds?: { windowState?: string };
+        };
+        return bounds?.windowState ?? "unknown";
+      } finally {
+        await cdp.detach().catch(() => undefined);
+      }
+    } catch {
+      return "取不到";
+    }
   }
 
   private async confirmSent(usersBefore: number, text: string): Promise<void> {
@@ -1371,7 +1411,8 @@ export class PlaywrightChatPage {
       throw new WebPilotError(
         "TIMEOUT",
         `等待回答超时（${detail}，${where}）：发出=${result.sawPrompt ? "是" : "否"}`
-        + ` 见过生成=${result.sawGenerating ? "是" : "否"} 尾巴=${JSON.stringify((result.answer || "").slice(-80))}`,
+        + ` 见过生成=${result.sawGenerating ? "是" : "否"} 尾巴=${JSON.stringify((result.answer || "").slice(-80))}`
+        + ` ${await this.visibilityHint()}`,
       );
     }
     // 完成后重新读一次最终文本（页面状态机里的是稳定判定时的快照）。
@@ -1431,7 +1472,8 @@ export class PlaywrightChatPage {
       throw new WebPilotError(
         "TIMEOUT",
         `等待回答超时（${detail}，${where}）：发出=${result.sawPrompt ? "是" : "否"}`
-        + ` 见过生成=${result.sawGenerating ? "是" : "否"} 尾巴=${JSON.stringify((result.text || "").slice(-80))}`,
+        + ` 见过生成=${result.sawGenerating ? "是" : "否"} 尾巴=${JSON.stringify((result.text || "").slice(-80))}`
+        + ` ${await this.visibilityHint()}`,
       );
     }
     const snapshot = await this.assistantScan(true);
