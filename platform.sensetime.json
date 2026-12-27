@@ -1,0 +1,73 @@
+{
+  "key": "sensetime/SenseNova-V6.5-Pro",
+  "name": "商汤商量",
+  "notes": "2026-12-10 CDP 实测：输入 textarea、新对话=发起新对话、回答区 MarkdownTextV2_markdownTextV2（CSS Modules 前缀匹配）。generating_selector=[class*=Stop_container]（事件驱动，生成中 visible / 生成完 hidden）。user=PopUser_question-text / assistant=content_msg-container。",
+  "url": "https://chat.sensetime.com/",
+  "page_url_contains": "chat.sensetime.com",
+  "ready_selector": "textarea",
+  "input_selector": "textarea",
+  "message_selector": "[class*=\"content_msg-container\"]",
+  "assistant_selector": "[class*=\"MarkdownTextV2_markdownTextV2\"]",
+  "user_selector": "[class*=\"PopUser_question-text\"]",
+  "generating_selector": "[class*=\"Stop_container\"],[class*=\"Stop_mask\"],[class*=\"stop-container\" i],[class*=\"Stop_right\"]",
+  "conversation_mode": "title",
+  "logged_out_selector": "text=点击登录",
+  "anchor_normalize": true,
+  "answer_max_len": 0,
+  "fallback_stable_rounds": 4,
+  "options": {
+    "深度思考": {
+      "type": "toggle",
+      "list": [
+        "开",
+        "关"
+      ],
+      "default": "开",
+      "maintained": [
+        "开",
+        "关"
+      ],
+      "selector": "[class*='chatTypeSelector' i]:has-text('深度思考')"
+    },
+    "联网": {
+      "type": "toggle",
+      "list": [
+        "开",
+        "关"
+      ],
+      "default": "关",
+      "maintained": [
+        "开",
+        "关"
+      ],
+      "selector": "[class*='chatTypeSelector' i]:has-text('联网')"
+    }
+  },
+  "websearch_bar_selector": "[class*=\"websearch\" i]",
+  "websearch_content_selector": "[class*=\"chatContentWebSearch\" i]",
+  "websearch_ref_selector": "[class*=\"reference-popover\"]",
+  "upload": {
+    "box_selector": "[class*='QuestionInput_v2_uploadBox' i]",
+    "doc_accept": [
+      ".pdf",
+      ".doc",
+      ".docx",
+      ".ppt",
+      ".pptx",
+      ".txt",
+      ".md",
+      ".epub",
+      ".mobi"
+    ],
+    "image_accept": [
+      ".png",
+      ".jpg",
+      ".jpeg",
+      ".webp"
+    ],
+    "image_box_index": 1,
+    "mixed_allowed": false
+  },
+  "sidebar_item_selector": "[class*=\"chat-history-item\"]",
+  "sidebar_active_selector": "[class*=\"chat-history-item\"][class*=\"selected\"]"
+}

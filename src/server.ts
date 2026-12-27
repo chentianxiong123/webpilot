@@ -60,6 +60,10 @@ export interface ChatBackend {
       onDelta?: (thinking: string, answer: string) => void;
       /** 本轮要上传的图片（文档上传走同一套，见 src/upload.ts）。 */
       images?: UploadPayload[];
+      /** 本轮要上传的文档（交接文本走附件时用）。 */
+      files?: UploadPayload[];
+      /** 附件上传失败时，改用这段文本重发（兜底：优先文件，失败回退粘贴）。 */
+      fallbackText?: string;
     },
   ): Promise<{
     answer: string;
@@ -150,6 +154,9 @@ async function captureRequest(dir: string | undefined, req: IncomingMessage, raw
     log(`⚠ 抓包失败：${error instanceof Error ? error.message : String(error)}`);
   }
 }
+
+/** 交接文本走附件时，输入框里只发这一句。 */
+export const HANDOVER_FILE_PROMPT = "接着上面这段继续做。\n\n历史在附件 handover.md 里，先读它。";
 
 function fenceOutput(content: string): string {
   const fence = content.includes("```") ? "````" : "```";
@@ -410,6 +417,10 @@ export class OpenAiServer {
       // 这一轮换会话时要记的摘要指纹：**等发完再记**。
       // 发送失败时不能记，否则页面是空的、账本却说开场发过了，下一轮就不会再拼。
       let handoverToMark: string | null = null;
+      /** 交接文本走附件时的文件（空 = 走文本粘贴）。 */
+      let handoverFile: UploadPayload[] = [];
+      /** 附件上传失败时回退用的整段文本。 */
+      let handoverFallback = "";
       const handover = compaction ? null : compactionSummary(messages);
       // 带 pi 压缩摘要标记的请求：换新会话，摘要 + 对话当开场。
       // 但 pi 的摘要消息会一直留在历史里，所以只能拿**摘要指纹**判断是不是新的一次压缩：
@@ -425,9 +436,25 @@ export class OpenAiServer {
         if (already !== hash) {
           await this.opts.backend.rotate?.(platform, sessionId);
           const transcript = handoverTranscript(messages);
-          pageText = buildHandoverPrompt(handover, transcript);
+          const fullText = buildHandoverPrompt(handover, transcript);
+          // 优先发文件：平台文档口收 .md/.txt 就把交接文本当附件发，输入框只发一句话。
+          // 兜底再粘贴整段（平台不收附件 / 上传失败时回退，见 targets.chat）。
+          const limits = this.opts.backend.uploadLimits?.(platform);
+          const canFile = Boolean(limits && limits.docAccept.includes(".md"));
+          if (canFile) {
+            handoverFile = [{
+              name: "handover.md",
+              buffer: Buffer.from(`${handover}\n\n${transcript}`, "utf8"),
+              mimeType: "text/markdown",
+            }];
+            handoverFallback = fullText;
+            pageText = HANDOVER_FILE_PROMPT;
+            log(`  压缩后第一轮：换会话，交接文本走附件 handover.md（${handover.length + transcript.length} 字），输入框只发一句话`);
+          } else {
+            pageText = fullText;
+            log(`  压缩后第一轮：换会话，摘要 + 对话当开场（摘要 ${handover.length} 字，对话 ${transcript.length} 字）`);
+          }
           handoverToMark = hash;
-          log(`  压缩后第一轮：换会话，摘要 + 对话当开场（摘要 ${handover.length} 字，对话 ${transcript.length} 字）`);
         } else {
           log(`  摘要（${hash}）已经当过这页的开场，这一轮按增量发`);
         }
@@ -457,8 +484,12 @@ export class OpenAiServer {
         compacting = false,
         onDelta?: (thinking: string, answer: string) => void,
         attach: UploadPayload[] = [],
+        files: UploadPayload[] = [],
+        fallbackText = "",
       ): Promise<Awaited<ReturnType<typeof this.opts.backend.ask>>> => {
         sent.push(text);
+        // 附件里的字也是我们发出去的字（红线：只算自己发/收的字），一并进账。
+        for (const file of files) sent.push(file.buffer.toString("utf8"));
         try {
           const result = await this.opts.backend.ask(
             platform,
@@ -469,6 +500,8 @@ export class OpenAiServer {
               ...(compacting ? { ...askOpts, compaction: true } : askOpts),
               ...(onDelta ? { onDelta } : {}),
               ...(attach.length > 0 ? { images: attach } : {}),
+              ...(files.length > 0 ? { files } : {}),
+              ...(fallbackText !== "" ? { fallbackText } : {}),
             },
           );
           if (cachedBase === null) cachedBase = result.cachedTokens ?? 0;
@@ -523,7 +556,7 @@ export class OpenAiServer {
         // 摘要已经回给 pi 了：下一次正常请求（带 `<summary>`）时清页面换会话。
         await this.opts.backend.markRotation?.(platform, sessionId);
       } else if (toolMessages.length > 0) {
-        result = await askWeb(pageText, undefined, false, streamOnDelta, images);
+        result = await askWeb(pageText, undefined, false, streamOnDelta, images, handoverFile, handoverFallback);
       } else if (body.tool_choice !== "none" && tools && tools.length > 0 && setup.turns === 0 && !setup.identity) {
         // 第一轮：身份 + 工具说明合并发，一轮搞定。
         const firstPrompt = buildFirstRoundPrompt(pageText, tools);
@@ -538,7 +571,7 @@ export class OpenAiServer {
         log(`  轮1：只补工具说明`);
         result = await askWeb(toolsMessage, "tools", false, streamOnDelta);
       } else {
-        result = await askWeb(pageText, undefined, false, streamOnDelta, images);
+        result = await askWeb(pageText, undefined, false, streamOnDelta, images, handoverFile, handoverFallback);
       }
       let parsed = compaction ? { calls: [], text: result.answer } : parseToolBlocks(result.answer, tools);
       // 开场真的发出去了，才记下用的是哪份摘要（下一轮据此不再重建）。

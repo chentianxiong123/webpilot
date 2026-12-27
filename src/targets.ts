@@ -57,6 +57,36 @@ export interface TargetStatus {
 const HEALABLE_ROUND = new Set(["TIMEOUT", "SEND_FAILED", "NO_ANSWER_STARTED"]);
 
 /**
+ * 附件优先、失败回退文本：返回**真正要发的文本**。
+ *
+ * 用户定的口径：能发文件就发文件，传不上去再退回复制整段文本。
+ * 回退只发生在「上传这一步失败」（平台不收附件 / 口没配 / 上传卡住），
+ * 上传成功就发原文本（通常是一句「历史在附件里」）。
+ * 没有 `fallbackText` 就把上传错误原样抛出——不许静默丢附件。
+ */
+export async function sendWithFileFallback(
+  upload: () => Promise<void>,
+  cleanup: () => Promise<void>,
+  text: string,
+  fallbackText: string | undefined,
+  label: string,
+): Promise<string> {
+  try {
+    await upload();
+    return text;
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    if (!fallbackText || fallbackText === "") {
+      log(`  ⚠ ${label} 附件上传失败（${why}），且没有回退文本，直接报错`);
+      throw error;
+    }
+    log(`  ⚠ ${label} 附件上传失败（${why}），回退成文本粘贴`);
+    await cleanup();
+    return fallbackText;
+  }
+}
+
+/**
  * 整轮自愈：只对 `HEALABLE_ROUND` 里的错误码重试 **1 次**，不循环。
  * 老项目 `core/async_ask.py` 的做法是 mark_unhealthy + 新 page 整轮重走；
  * 我们不许新开 tab、不许 reload，等价物是同一页重发一遍。
@@ -381,6 +411,10 @@ export class TargetSupervisor {
       onDelta?: (thinking: string, answer: string) => void;
       /** 本轮要上传的图片（走平台图片口，见 src/upload.ts）。 */
       images?: UploadPayload[];
+      /** 本轮要上传的文档（交接文本走附件时用）。 */
+      files?: UploadPayload[];
+      /** 附件上传失败时改用这段文本重发（优先文件，失败回退粘贴）。 */
+      fallbackText?: string;
     } = {},
   ): Promise<ChatResult> {
     const target = [...this.targets.values()].find((item) => item.platform === platformKey);
@@ -449,7 +483,20 @@ export class TargetSupervisor {
             await target.chat.uploadImages(opts.images);
             log(`  ${target.platform} 已上传 ${opts.images.length} 张图：${opts.images.map((img) => img.name).join(", ")}`);
           }
-          await target.chat.send(text);
+          // 交接文档优先走附件；传不上去就回退成整段文本粘贴（用户定的兜底口径）。
+          const textToSend = opts.files && opts.files.length > 0
+            ? await sendWithFileFallback(
+              async () => {
+                await target.chat.uploadPayloads(opts.files!, "doc");
+                log(`  ${target.platform} 已上传 ${opts.files!.length} 个附件：${opts.files!.map((f) => f.name).join(", ")}`);
+              },
+              () => target.chat.clearPendingUploads().catch(() => undefined),
+              text,
+              opts.fallbackText,
+              target.platform,
+            )
+            : text;
+          await target.chat.send(textToSend);
           log(`  ${target.platform} 已发送 ${Date.now() - t0}ms（缓存前缀 ${cachedTokens} token）`);
           // 发出去了就把设定标记记上（页面里已经有了，后面别再重复发）。
           if (stage) {

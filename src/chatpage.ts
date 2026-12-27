@@ -1239,7 +1239,7 @@ export class PlaywrightChatPage {
     }, chipSelector);
   }
 
-  private async clearPendingUploads(): Promise<void> {
+  async clearPendingUploads(): Promise<void> {
     const cfg = this.cfg();
     const clicked = await this.page.evaluate(({ chipSel, closeSel }) => {
       const boxes = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]'))

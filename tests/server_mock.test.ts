@@ -1282,3 +1282,55 @@ test("客户端中途断开（pi 暂停/中断）：后端那轮还会跑完，�
     await server.close();
   }
 });
+
+test("server: 压缩后交接文本优先走附件 handover.md，输入框只发一句话（平台收 .md 时）", async () => {
+  const { base, server, calls, backend } = await start({ answer: "好", setupTurns: 3, rotation: true, handover: true });
+  // 假后端声明：文档口收 .md
+  backend.uploadLimits = () => ({ docAccept: [".md", ".txt"], imageAccept: [], mixedAllowed: false });
+  try {
+    const marker = "The conversation history before this point was compacted into the following summary:";
+    const summary = { role: "user", content: [{ type: "text", text: `${marker}\n\n<summary>\n旧摘要</summary>` }] };
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "mock",
+        messages: [summary, { role: "user", content: "先看下项目" }],
+      }),
+    });
+    assert.equal(res.status, 200);
+    const last = calls.at(-1)!;
+    const files = (last.opts as { files?: Array<{ name: string; buffer: Buffer }> } | undefined)?.files;
+    assert.ok(files && files.length === 1, "交接文本走附件");
+    assert.equal(files![0]!.name, "handover.md");
+    assert.ok(files![0]!.buffer.toString("utf8").includes("旧摘要"), "附件里带摘要");
+    assert.ok(files![0]!.buffer.toString("utf8").includes("先看下项目"), "附件里带对话文本");
+    assert.match(last.text, /历史在附件 handover\.md 里/, "输入框只发一句话");
+    const fallback = (last.opts as { fallbackText?: string } | undefined)?.fallbackText ?? "";
+    assert.ok(fallback.includes("接着上面这段继续做"), "回退文本备着");
+    assert.ok(fallback.includes("旧摘要"), "回退文本就是原来那整段");
+  } finally {
+    await server.close();
+  }
+});
+
+test("server: 平台不收 .md → 交接文本还是整段粘贴（不走附件）", async () => {
+  const { base, server, calls, backend } = await start({ answer: "好", setupTurns: 3, rotation: true, handover: true });
+  backend.uploadLimits = () => ({ docAccept: [".pdf"], imageAccept: [], mixedAllowed: false });
+  try {
+    const marker = "The conversation history before this point was compacted into the following summary:";
+    const summary = { role: "user", content: [{ type: "text", text: `${marker}\n\n<summary>\n旧摘要</summary>` }] };
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "mock", messages: [summary, { role: "user", content: "先看下项目" }] }),
+    });
+    assert.equal(res.status, 200);
+    const last = calls.at(-1)!;
+    assert.equal((last.opts as { files?: unknown } | undefined)?.files, undefined, "不该带附件");
+    assert.ok(last.text.includes("接着上面这段继续做"), "整段文本粘贴");
+    assert.ok(last.text.includes("旧摘要"));
+  } finally {
+    await server.close();
+  }
+});
