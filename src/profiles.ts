@@ -143,6 +143,11 @@ export function buildChromeLaunchArgs(profilePath: string, port: number, options
     // 缓存物理隔离：没有这两行，profile 会被 Cache/Code Cache 吃到几百兆
     `--disk-cache-dir=${cacheDir}`,
     `--disk-cache-size=${DEFAULT_CACHE_SIZE_KB}`,
+    // 窗口被挪出屏幕 / 最小化时 Chrome 会把页面判成「被遮挡」：定时器和渲染一起降频，
+    // DOM 更新卡住，等待状态机的 MutationObserver 就永远等不到东西。
+    "--disable-backgrounding-occluded-windows",
+    "--disable-renderer-backgrounding",
+    "--disable-background-timer-throttling",
   ];
   if (options.headless) args.push("--headless=new");
   args.push(...(options.extraArgs ?? []));

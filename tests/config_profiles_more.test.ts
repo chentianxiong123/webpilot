@@ -111,3 +111,14 @@ test("config: rate_limit 解析与校验（CLI/supervisor 能拿到）", async (
   assert.throws(() => parseAppConfig({ platforms: [basePlatform], rate_limit: { max_rounds_per_day: -1 } }), /非负数字/);
   assert.throws(() => parseAppConfig({ platforms: [basePlatform], rate_limit: { platform_cooldown_s: "5" } }), /非负数字/);
 });
+
+test("profiles: 启动参数带三个防降频开关（窗口挪出屏幕/最小化时 DOM 更新不许卡）", () => {
+  const args = buildChromeLaunchArgs("/tmp/p", 9333);
+  for (const flag of [
+    "--disable-backgrounding-occluded-windows",
+    "--disable-renderer-backgrounding",
+    "--disable-background-timer-throttling",
+  ]) {
+    assert.ok(args.includes(flag), `缺少 ${flag}`);
+  }
+});
