@@ -389,8 +389,9 @@ export class PlaywrightChatPage {
       await session.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: tx, y: ty });
       log(`  鼠标：${steps} 步缓动轨迹 → (${Math.round(tx)}, ${Math.round(ty)})`);
       await sleep(randInt(40, 120));
+      // 按住多久松手：老项目 30~80ms
       await session.send("Input.dispatchMouseEvent", { type: "mousePressed", x: tx, y: ty, button: "left", clickCount: 1 });
-      await sleep(randInt(40, 110));
+      await sleep(randInt(30, 80));
       await session.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: tx, y: ty, button: "left", clickCount: 1 });
     } catch (error) {
       throw new BrowserError(`点击失败: ${(error as Error).message}`);

@@ -112,6 +112,18 @@ test("config: rate_limit 解析与校验（CLI/supervisor 能拿到）", async (
   assert.throws(() => parseAppConfig({ platforms: [basePlatform], rate_limit: { platform_cooldown_s: "5" } }), /非负数字/);
 });
 
+test("profiles: 反自动化启动参数对齐老项目（AutomationControlled + 1280x720）", () => {
+  const args = buildChromeLaunchArgs("/tmp/p", 9333);
+  assert.ok(args.includes("--disable-blink-features=AutomationControlled"), "缺 AutomationControlled");
+  assert.ok(args.includes("--no-first-run") && args.includes("--no-default-browser-check"));
+  const off = buildChromeLaunchArgs("/tmp/p", 9333, { offscreen: true });
+  assert.ok(off.includes("--window-size=1280,720"), "offscreen 窗口尺寸照老项目");
+  assert.ok(off.includes("--window-position=-2400,-2400"));
+  // headless 不给坐标（没有窗口）
+  const hl = buildChromeLaunchArgs("/tmp/p", 9333, { offscreen: true, headless: true });
+  assert.ok(!hl.some((a) => a.startsWith("--window-position")), "headless 不该带窗口坐标");
+});
+
 test("profiles: 启动参数带三个防降频开关（窗口挪出屏幕/最小化时 DOM 更新不许卡）", () => {
   const args = buildChromeLaunchArgs("/tmp/p", 9333);
   for (const flag of [

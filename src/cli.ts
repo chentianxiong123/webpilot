@@ -18,8 +18,10 @@ function usage(): void {
   node src/cli.ts parse <file>
   node src/cli.ts serve --platform <platform.json> --cdp <url> [--state-dir state] [--port 8787] [--token KEY]
       [--max-rounds-per-day N] [--platform-cooldown-s N]
+      [--ask-interval-min-ms N] [--ask-interval-max-ms N]
   node src/cli.ts serve --config <config.json> [--cdp <url>] [--state-dir state] [--port 8787] [--token KEY]
       [--max-rounds-per-day N] [--platform-cooldown-s N]
+      [--ask-interval-min-ms N] [--ask-interval-max-ms N]
   node src/cli.ts profiles list --root <dir>
   node src/cli.ts profiles create --root <dir> <name>
   node src/cli.ts profiles inspect --root <dir> <name>
@@ -195,6 +197,18 @@ async function main(): Promise<void> {
       const n = Number(cooldownRaw);
       if (!Number.isFinite(n) || n < 0) throw new Error("--platform-cooldown-s 必须是非负数字");
       rateLimit.platform_cooldown_s = n;
+    }
+    // 提问前随机间隔（老项目 min_interval/max_interval，设置里 2~9 秒）
+    const intervalMinRaw = optionValue(rest, "--ask-interval-min-ms");
+    const intervalMaxRaw = optionValue(rest, "--ask-interval-max-ms");
+    for (const [flag, raw, field] of [
+      ["--ask-interval-min-ms", intervalMinRaw, "ask_interval_min_ms"],
+      ["--ask-interval-max-ms", intervalMaxRaw, "ask_interval_max_ms"],
+    ] as const) {
+      if (raw === undefined) continue;
+      const n = Number(raw);
+      if (!Number.isFinite(n) || n < 0) throw new Error(`${flag} 必须是非负数字`);
+      rateLimit[field] = n;
     }
     const supervisor = new TargetSupervisor({
       cdpUrl,

@@ -145,6 +145,8 @@ export function buildChromeLaunchArgs(profilePath: string, port: number, options
     `--user-data-dir=${profilePath}`,
     "--no-first-run",
     "--no-default-browser-check",
+    // 老项目 BROWSER_ARGS 同款：让 Chrome 不给自己打自动化标记
+    "--disable-blink-features=AutomationControlled",
     // 缓存物理隔离：没有这两行，profile 会被 Cache/Code Cache 吃到几百兆
     `--disk-cache-dir=${cacheDir}`,
     `--disk-cache-size=${DEFAULT_CACHE_SIZE_KB}`,
@@ -157,7 +159,8 @@ export function buildChromeLaunchArgs(profilePath: string, port: number, options
   if (options.headless) args.push("--headless=new");
   if (options.offscreen && !options.headless) {
     // 屏幕外：坐标给负值，窗口管理器不会夹回来（运行期 setWindowBounds 会）
-    args.push("--window-position=-2400,-2400", "--window-size=1280,900");
+    // 尺寸照老项目（1280x720，跟本机屏幕对齐），位置给负值挪出屏幕
+    args.push("--window-position=-2400,-2400", "--window-size=1280,720");
   }
   args.push(...(options.extraArgs ?? []));
   return args;
