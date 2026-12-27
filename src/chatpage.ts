@@ -1035,14 +1035,44 @@ export class PlaywrightChatPage {
             const code = ((el as HTMLElement).innerText || el.textContent || "").trim();
             return code.includes("`") ? code : "`" + code + "`";
           }
+          // 列表：必须自己还原（CSS ::marker 取不到）
+          if (tag === "UL" || tag === "OL") return listToMd(el, tag === "OL");
+          // 标题：h2 → "## "
+          if (/^H[1-6]$/.test(tag)) {
+            const text = Array.from(el.childNodes).map(walk).join("").trim().replace(/\s+/g, " ");
+            return text === "" ? "" : "#".repeat(Number(tag[1])) + " " + text + "\n\n";
+          }
           let out = "";
           for (const child of Array.from(el.childNodes)) out += walk(child);
+          // 段落之间要空行：markdown 里只有一个换行还是同一段
+          if (tag === "P") {
+            out = out.replace(/[ \t]+\n/g, "\n").trim();
+            return out === "" ? "" : out + "\n\n";
+          }
           if (blockTags.has(tag)) {
             out = out.replace(/[ \t]+\n/g, "\n");
             if (out && !out.endsWith("\n")) out += "\n";
           }
           return out;
         };
+      /**
+       * 列表还原成 markdown。站点的圆点/序号是 CSS `::marker` 画的，`innerText` 取不到——
+       * 真机踩过：模型写的分点全丢，客户端当一段普通文字渲染，看着就是“一大堆不分点”。
+       * 嵌套列表靠缩进两格表示。
+       */
+      const listToMd = (el: Element, ordered: boolean): string => {
+        let index = 1;
+        const lines: string[] = [];
+        for (const child of Array.from(el.children)) {
+          if (child.tagName !== "LI") continue;
+          const marker = ordered ? `${index++}. ` : "- ";
+          const body = walk(child).trim().replace(/\n{2,}/g, "\n");
+          const parts = body.split("\n");
+          lines.push(marker + (parts[0] ?? ""));
+          for (const rest of parts.slice(1)) if (rest.trim() !== "") lines.push("  " + rest);
+        }
+        return lines.length > 0 ? lines.join("\n") + "\n\n" : "";
+      };
         return walk(root).replace(/\n{3,}/g, "\n\n").trim();
       };
       const w = window as unknown as { __wpBaselineNode?: Element | null };

@@ -1134,3 +1134,33 @@ suite("browser: 页面上有没收尾的回答就不发（共用电脑时有人�
   await okChat.send("配了标记就能发");
   await okChat.waitAnswer("配了标记就能发");
 });
+
+suite("browser: 列表/标题还原成 markdown（站点圆点是 CSS ::marker，innerText 取不到）", async () => {
+  const chat = new PlaywrightChatPage(page, platform());
+  await chat.waitReady();
+  await page.evaluate(() => {
+    const div = document.createElement("div");
+    div.className = "ai-msg";
+    div.id = "markdown-probe";
+    div.innerHTML =
+      '<p class="my-3">前言一句</p>' +
+      '<h2 class="mt-6">真正没意义的</h2>' +
+      '<ol class="list-decimal"><li><p>第一个</p><ul class="list-disc"><li><p>子项甲</p></li><li><p>子项乙</p></li></ul></li><li><p>第二个</p></li></ol>';
+    document.body.appendChild(div);
+  });
+  try {
+    const scanned = await (chat as unknown as {
+      assistantScan(lastOnly: boolean): Promise<{ texts: string[] }>;
+    }).assistantScan(true);
+    const text = scanned.texts.at(-1) ?? "";
+    assert.match(text, /^前言一句$/m, `段落：${JSON.stringify(text)}`);
+    assert.match(text, /^## 真正没意义的$/m, `标题：${JSON.stringify(text)}`);
+    assert.match(text, /^1\. 第一个$/m, `有序列表：${JSON.stringify(text)}`);
+    assert.match(text, /^ {2}- 子项甲$/m, `嵌套无序列表：${JSON.stringify(text)}`);
+    assert.match(text, /^2\. 第二个$/m);
+    // 段落之间要空行，否则客户端渲染成一整段
+    assert.match(text, /前言一句\n\n## 真正没意义的/);
+  } finally {
+    await page.evaluate(() => document.querySelector("#markdown-probe")?.remove());
+  }
+});
