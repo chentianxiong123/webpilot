@@ -378,6 +378,8 @@ export class PlaywrightChatPage {
         await sleep(randInt(8, 20));
       }
       await session.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: tx, y: ty });
+      // 窗口在屏幕外看不见，日志里留个证据：轨迹真的发了
+      log(`  鼠标：${steps} 步缓动轨迹 → (${Math.round(tx)}, ${Math.round(ty)})`);
     } catch {
       // 轨迹失败不阻塞；下面仍会尝试点击
     }
@@ -456,8 +458,10 @@ export class PlaywrightChatPage {
       await this.dismissOverlays(box);
       await this.humanClick(box);
       if (text.length > cfg.paste_threshold || text.includes("\n")) {
+        log(`  输入：直接粘贴（${text.length} 字，超过 paste_threshold 或带换行）`);
         await box.fill(text);
       } else {
+        log(`  输入：逐字敲（${text.length} 字，每字 ${cfg.typing_min_ms}~${cfg.typing_max_ms}ms）`);
         await this.humanType(box, text, cfg);
       }
       const sendSelectors = selectorCandidates(this.config.send_selector);
@@ -766,19 +770,78 @@ export class PlaywrightChatPage {
    * 半截内容保险：markdown 围栏不成对 = 抓到的回答是截断的（站点虚拟化/折叠/超长裁剪）。
    * 宁可明确报错，也不把半截代码块当答案返回——那会让工具调用凭空消失。
    */
+  /**
+   * 站点把 bash 块里的内层围栏当成了块边界：模型用 heredoc 写 markdown 文档时，
+   * 文档里的 ```css / ```go 会把一个大 bash 块切成几段，命令就残了。
+   *
+   * 这里只在**确定**的情况下接回去：bash 块里有未闭合的 heredoc 分隔符，
+   * 说明命令还没写完，后面的内容本来就属于它。其他情况一个字不动。
+   */
+  static mergeUnterminatedHeredoc(answer: string): string {
+    const lines = answer.split("\n");
+    const fenceAt: Array<{ index: number; len: number; lang: string }> = [];
+    lines.forEach((line, index) => {
+      const match = /^[ \t]*(`{3,})[ \t]*([A-Za-z0-9_+.#-]*)[ \t]*$/.exec(line);
+      if (match) fenceAt.push({ index, len: match[1]!.length, lang: (match[2] ?? "").toLowerCase() });
+    });
+    for (let i = 0; i < fenceAt.length; i += 1) {
+      const open = fenceAt[i]!;
+      if (open.lang !== "bash") continue;
+      let close = -1;
+      for (let j = i + 1; j < fenceAt.length; j += 1) {
+        const candidate = fenceAt[j]!;
+        // 真正的收尾围栏不带语言标记（markdown 的规矩）；```css 这种是正文里的内层围栏
+        if (candidate.lang === "" && candidate.len >= open.len) { close = j; break; }
+      }
+      if (close < 0) return answer;
+      const body = lines.slice(open.index + 1, fenceAt[close]!.index).join("\n");
+      // heredoc 按出现顺序配对：一条命令里可能连着写好几个文件（<<'EOF' … EOF ×N）。
+      // 站点的 markdown 会把弯引号替换掉，所以 ‘EOF’ 这种也要认。
+      const pending: string[] = [];
+      for (const line of body.split("\n")) {
+        if (pending.length > 0) {
+          if (line.trim() === pending[pending.length - 1]) pending.pop();
+          continue;
+        }
+        const match = /<<-?\s*['"‘’]?([A-Za-z_][A-Za-z0-9_]*)['"‘’]?/.exec(line);
+        if (match) pending.push(match[1]!);
+      }
+      if (pending.length === 0) return answer;
+      // 没闭合：后面的内容全部属于这条命令
+      const rest = lines.slice(fenceAt[close]!.index + 1).join("\n").trim();
+      if (rest === "") return answer;
+      // 站点把没有正文的尾巴也渲染成空代码块（```plaintext + ```），
+      // 那是渲染残留，接回命令里会变成一条不存在的命令。从尾部一路去掉空行和围栏。
+      const tail: string[] = (body + "\n" + rest).split("\n");
+      while (tail.length > 0 && (tail[tail.length - 1]!.trim() === "" || /^[ \t]*`{3,}[ \t]*[A-Za-z0-9_+.#-]*[ \t]*$/.test(tail[tail.length - 1]!))) {
+        tail.pop();
+      }
+      const fence = "`".repeat(Math.max(open.len, 4));
+      const merged = [...lines.slice(0, open.index + 1), ...tail, fence];
+      return merged.join("\n");
+    }
+    return answer;
+  }
+
   static assertAnswerComplete(answer: string, platform: string): void {
-    let open = false;
+    // 按围栏长度配对：闭合围栏不能短于开启围栏（markdown 的规矩）。
+    // 只数「有几行以 ``` 开头」会被代码正文里的围栏带偏——模型用 heredoc 写 markdown
+    // 文档时，正文里本来就有成对的 ```css / ```go。
+    let openLen = 0;
     let openAt = 0;
     const lines = answer.split("\n");
     for (let i = 0; i < lines.length; i += 1) {
-      if (!/^\s*```/.test(lines[i] ?? "")) continue;
-      if (open) open = false;
-      else {
-        open = true;
+      const match = /^[ \t]*(`{3,})[ \t]*[A-Za-z0-9_+.#-]*[ \t]*$/.exec(lines[i] ?? "");
+      if (!match) continue;
+      const len = match[1]!.length;
+      if (openLen === 0) {
+        openLen = len;
         openAt = i + 1;
+      } else if (len >= openLen) {
+        openLen = 0;
       }
     }
-    if (!open) return;
+    if (openLen === 0) return;
     const tail = answer.slice(-160).replace(/\n/g, "⏎");
     throw new WebPilotError(
       "ANSWER_TRUNCATED",
@@ -913,7 +976,12 @@ export class PlaywrightChatPage {
           // 复制按钮全部丢掉，否则抓回来的“代码”是带行号的假代码。
           if (tag !== "CODE") {
             const block = codeBlockOf(el);
-            if (block) return "```" + block.lang + "\n" + block.text + "\n```\n";
+            if (block) {
+              // 正文自带围栏（模型用 heredoc 写 markdown 文档时很常见）就把外层围栏加长，
+              // 否则重建出来的 markdown 结构是坏的，围栏计数也会错。
+              const fence = block.text.includes("```") ? "````" : "```";
+              return fence + block.lang + "\n" + block.text + "\n" + fence + "\n";
+            }
           }
           if (tag === "CODE") {
             const code = ((el as HTMLElement).innerText || el.textContent || "").trim();
@@ -1231,7 +1299,9 @@ export class PlaywrightChatPage {
     // 完成后重新读一次最终文本（页面状态机里的是稳定判定时的快照）。
     const thinking = await this.thinkingText().catch(() => result.thinking);
     const snapshot = await this.assistantScan(true);
-    const answer = this.normalizeAnswer(snapshot.texts.at(-1) ?? result.answer, cfg.anchor_normalize);
+    const answer = PlaywrightChatPage.mergeUnterminatedHeredoc(
+      this.normalizeAnswer(snapshot.texts.at(-1) ?? result.answer, cfg.anchor_normalize),
+    );
     if (!answer) throw new WebPilotError("TIMEOUT", `等待回答超时（${where} 回答区为空）`);
     log(`[wait] ${where} 答完 ${Math.round(result.elapsedMs / 1000)}s（${answer.length} 字${thinking ? ` + 思考区 ${thinking.length} 字` : ""}）`);
     if (cfg.answer_max_len > 0 && answer.length > cfg.answer_max_len) {
@@ -1287,7 +1357,9 @@ export class PlaywrightChatPage {
       );
     }
     const snapshot = await this.assistantScan(true);
-    const answer = this.normalizeAnswer(snapshot.texts.at(-1) ?? "", cfg.anchor_normalize);
+    const answer = PlaywrightChatPage.mergeUnterminatedHeredoc(
+      this.normalizeAnswer(snapshot.texts.at(-1) ?? "", cfg.anchor_normalize),
+    );
     if (!answer) throw new WebPilotError("TIMEOUT", `等待回答超时（${where} 回答区为空）`);
     log(`[wait] ${where} 答完 ${Math.round(result.elapsedMs / 1000)}s（${answer.length} 字）`);
     // 截断必须报错：answer_max_len 配了而回答超长，说明模型没按约定写完，

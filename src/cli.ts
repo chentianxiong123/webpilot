@@ -91,11 +91,12 @@ async function main(): Promise<void> {
     else if (sub === "launch") {
       const port = Number(optionValue(pargs, "--port", "9222"));
       const headless = pargs.includes("--headless");
-      const launched = await manager.launch(name, port, { headless });
-      await waitForCdp(launched.cdp_url);
-      // 默认把窗口挪出屏幕：之后 bringToFront 只切 tab，不抢用户焦点。--visible 可关。
+      // 默认把窗口放到屏幕外：之后 bringToFront 只切 tab，不抢用户焦点。--visible 可关。
+      // 位置写在启动参数里（运行期 setWindowBounds 会被窗口管理器夹回来）。
       const visible = pargs.includes("--visible");
-      if (!visible && !headless) await moveWindowOffscreen(launched.cdp_url);
+      const offscreen = !visible && !headless;
+      const launched = await manager.launch(name, port, { headless, offscreen });
+      await waitForCdp(launched.cdp_url);
       console.log(JSON.stringify({
         cdp_url: launched.cdp_url,
         pid: launched.pid,

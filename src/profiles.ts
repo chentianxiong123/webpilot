@@ -123,6 +123,11 @@ export interface ChromeLaunchOptions {
   cacheDir?: string;
   /** profiles 根目录（缓存回退目录要它）；不传取 profile 路径的上一级。 */
   profileRoot?: string;
+  /**
+   * 把窗口放到屏幕外（默认开）：之后 bringToFront 只切 tab，不抢用户焦点。
+   * 必须在启动参数里给，运行期 setWindowBounds 会被窗口管理器夹回来（实测会变成最大化）。
+   */
+  offscreen?: boolean;
 }
 
 export interface ChromeLaunchResult {
@@ -150,6 +155,10 @@ export function buildChromeLaunchArgs(profilePath: string, port: number, options
     "--disable-background-timer-throttling",
   ];
   if (options.headless) args.push("--headless=new");
+  if (options.offscreen && !options.headless) {
+    // 屏幕外：坐标给负值，窗口管理器不会夹回来（运行期 setWindowBounds 会）
+    args.push("--window-position=-2400,-2400", "--window-size=1280,900");
+  }
   args.push(...(options.extraArgs ?? []));
   return args;
 }

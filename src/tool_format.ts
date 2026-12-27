@@ -57,8 +57,14 @@ export interface ToolDefinition {
   function: { name: string; description?: string; parameters?: ToolParameters };
 }
 
-const OPEN_FENCE_RE = /^[ \t]*```+[ \t]*([A-Za-z0-9_+.#-]*)[ \t]*$/;
-const CLOSE_FENCE_RE = /^[ \t]*```+[ \t]*$/;
+const OPEN_FENCE_RE = /^[ \t]*(`{3,})[ \t]*([A-Za-z0-9_+.#-]*)[ \t]*$/;
+const CLOSE_FENCE_RE = /^[ \t]*`{3,}[ \t]*$/;
+
+/** 这一行是不是围栏（含开/收），是就返回反引号个数，不是返回 0。 */
+function fenceLen(line: string): number {
+  const match = /^[ \t]*(`{3,})[ \t]*[A-Za-z0-9_+.#-]*[ \t]*$/.exec(line.replace(/\r$/, ""));
+  return match ? match[1]!.length : 0;
+}
 
 /** 网页 markdown 排版会把直引号替换成弯引号（U+201C/201D），解析 JSON 前必须还原。 */
 export function straightQuotes(value: string): string {
@@ -245,8 +251,10 @@ function hasProseAfterLastFence(lines: string[]): boolean {
       i += 1;
       continue;
     }
+    const openLen = fenceLen(line);
     let close = i + 1;
-    while (close < lines.length && !CLOSE_FENCE_RE.test(lines[close]!.replace(/\r$/, ""))) close += 1;
+    // 收尾围栏不能短于开启围栏（markdown 的规矩）：代码正文里的 ``` 不该把 ```` 提前关掉
+    while (close < lines.length && fenceLen(lines[close]!) < openLen) close += 1;
     lastClose = close;
     i = close + 1;
   }
@@ -313,14 +321,17 @@ export function parseToolBlocks(text: string, tools?: ToolDefinition[]): { text:
       i += 1;
       continue;
     }
+    const openLen = open[1]!.length;
     let close = i + 1;
-    while (close < lines.length && !CLOSE_FENCE_RE.test(lines[close]!.replace(/\r$/, ""))) close += 1;
+    // 收尾围栏不能短于开启围栏：模型用 heredoc 写 markdown 文档时，
+    // 正文里本来就有成对的 ```css / ```go，那些不是这一块的收尾。
+    while (close < lines.length && fenceLen(lines[close]!) < openLen) close += 1;
     if (close >= lines.length) {
       // 没有闭合围栏：整段当正文，不当工具调用
       content.push(...lines.slice(i));
       break;
     }
-    const info = (open[1] ?? "").toLowerCase();
+    const info = (open[2] ?? "").toLowerCase();
     const tool = findTool(info, tools);
     const body = lines.slice(i + 1, close).map((line) => line.replace(/\r$/, "")).join("\n");
     if (tool) {
