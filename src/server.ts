@@ -37,6 +37,7 @@ import {
   probesOf,
 } from "./compaction_guard.ts";
 import { PROTOCOL_CORRECTION } from "./tool_prompt.ts";
+import { assertUploads, imagePayloads, imageUrlToPayload, type UploadLimits, type UploadPayload } from "./upload.ts";
 
 /** 这一轮发的是哪一种设定：identity=自我介绍、tools=工具说明。 */
 export type SetupStage = "identity" | "tools";
@@ -53,7 +54,13 @@ export interface ChatBackend {
     text: string,
     stage?: SetupStageList,
     sessionId?: string,
-    opts?: { probes?: string[]; compaction?: boolean; onDelta?: (thinking: string, answer: string) => void },
+    opts?: {
+      probes?: string[];
+      compaction?: boolean;
+      onDelta?: (thinking: string, answer: string) => void;
+      /** 本轮要上传的图片（文档上传走同一套，见 src/upload.ts）。 */
+      images?: UploadPayload[];
+    },
   ): Promise<{
     answer: string;
     cid?: string;
@@ -66,6 +73,8 @@ export interface ChatBackend {
    */
   setupState?(platform: string, sessionId?: string): Promise<{ identity: boolean; tools: boolean; turns: number }>;
   rankSessions?(blob: string): Promise<Array<{ sessionId: string; hits: number }>>;
+  /** 平台的上传能力（文档口/图片口白名单）。给了就在开浏览器之前先校验。 */
+  uploadLimits?(platform: string): UploadLimits;
   /** 压缩完打标记：记下压缩时绑定的 session id（会话身份只有它一个来源）。 */
   markRotation?(platform: string, sessionId?: string): Promise<void>;
   hasRotation?(platform: string, sessionId?: string): Promise<boolean>;
@@ -152,6 +161,29 @@ function fenceOutput(content: string): string {
  * 说清「哪个工具、结果是什么」，结果放代码块里防止被站点 markdown 改写，不加任何反复提示语。
  * 首轮带 tools 时由调用方走渐进式暴露，tool_choice=none 不注入。
  */
+/**
+ * 从消息里取图片（OpenAI `image_url` part；pi 也发 `image_url`）。
+ * 只认**最后一条带图的 user 消息**——历史里的图早就在网页会话里了，不重复传。
+ */
+export function imagesFromMessages(messages: ChatMessage[]): UploadPayload[] {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i]!;
+    if (message.role !== "user" || typeof message.content === "string" || !Array.isArray(message.content)) continue;
+    const urls: string[] = [];
+    for (const part of message.content as Array<Record<string, unknown>>) {
+      if (part?.type === "image_url") {
+        const value = part.image_url;
+        const url = typeof value === "string" ? value : (value as { url?: string } | undefined)?.url;
+        if (typeof url === "string" && url !== "") urls.push(url);
+      } else if (part?.type === "input_image" && typeof part.url === "string") {
+        urls.push(part.url);
+      }
+    }
+    if (urls.length > 0) return imagePayloads(urls.map((url, index) => imageUrlToPayload(url, index)));
+  }
+  return [];
+}
+
 export function buildPagePrompt(
   messages: ChatMessage[],
   tools?: ToolDefinition[],
@@ -277,11 +309,22 @@ export class OpenAiServer {
       const tools = selectTools(body);
       const toolMessages = lastToolMessages(messages);
       const pagePrompt = buildPagePrompt(messages, tools, body.tool_choice);
+      // 图片（OpenAI image_url part）→ 上传 payload。校验在浏览器之前做（唯一拦截口）。
+      const images = imagesFromMessages(messages);
+      if (images.length > 0) {
+        const limits = this.opts.backend.uploadLimits?.(platform);
+        if (limits) assertUploads(platform, limits, { images });
+        log(`  ${platform} 本轮带 ${images.length} 张图：${images.map((img) => img.name).join(", ")}`);
+      }
       if (toolMessages.length > 0 && !pagePrompt) {
         return json(res, 400, makeOpenAiError("tool 消息内容为空"));
       }
-      if (toolMessages.length === 0 && !pagePrompt) {
+      if (toolMessages.length === 0 && !pagePrompt && images.length === 0) {
         return json(res, 400, makeOpenAiError("缺少 user 消息"));
+      }
+      if (toolMessages.length === 0 && !pagePrompt && images.length > 0) {
+        // 只有图没有字：我们不替客户端编提示词
+        return json(res, 400, makeOpenAiError("只发了图片没写文字：user 消息里要带上文字说明"));
       }
 
       // 会话粘性只认 x-session-id（照 agentline：pi 的 openrouter 亲和格式发这个头）。
@@ -413,6 +456,7 @@ export class OpenAiServer {
         stage?: SetupStageList,
         compacting = false,
         onDelta?: (thinking: string, answer: string) => void,
+        attach: UploadPayload[] = [],
       ): Promise<Awaited<ReturnType<typeof this.opts.backend.ask>>> => {
         sent.push(text);
         try {
@@ -421,7 +465,11 @@ export class OpenAiServer {
             text,
             stage,
             sessionId,
-            { ...(compacting ? { ...askOpts, compaction: true } : askOpts), ...(onDelta ? { onDelta } : {}) },
+            {
+              ...(compacting ? { ...askOpts, compaction: true } : askOpts),
+              ...(onDelta ? { onDelta } : {}),
+              ...(attach.length > 0 ? { images: attach } : {}),
+            },
           );
           if (cachedBase === null) cachedBase = result.cachedTokens ?? 0;
           const usage = estimateUsage(text, result.answer, cachedBase + carried);
@@ -475,7 +523,7 @@ export class OpenAiServer {
         // 摘要已经回给 pi 了：下一次正常请求（带 `<summary>`）时清页面换会话。
         await this.opts.backend.markRotation?.(platform, sessionId);
       } else if (toolMessages.length > 0) {
-        result = await askWeb(pageText, undefined, false, streamOnDelta);
+        result = await askWeb(pageText, undefined, false, streamOnDelta, images);
       } else if (body.tool_choice !== "none" && tools && tools.length > 0 && setup.turns === 0 && !setup.identity) {
         // 第一轮：身份 + 工具说明合并发，一轮搞定。
         const firstPrompt = buildFirstRoundPrompt(pageText, tools);
@@ -490,7 +538,7 @@ export class OpenAiServer {
         log(`  轮1：只补工具说明`);
         result = await askWeb(toolsMessage, "tools", false, streamOnDelta);
       } else {
-        result = await askWeb(pageText, undefined, false, streamOnDelta);
+        result = await askWeb(pageText, undefined, false, streamOnDelta, images);
       }
       let parsed = compaction ? { calls: [], text: result.answer } : parseToolBlocks(result.answer, tools);
       // 开场真的发出去了，才记下用的是哪份摘要（下一轮据此不再重建）。

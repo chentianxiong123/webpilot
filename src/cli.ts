@@ -55,6 +55,15 @@ export function supervisorBackend(
   return {
     models: () => platforms.map((p) => p.key),
     ask: (model, text, stage, sessionId, opts) => supervisor.chat(model, text, stage, sessionId, opts),
+    uploadLimits: (model) => {
+      const platform = platforms.find((p) => p.key === model);
+      const upload = platform?.upload;
+      return {
+        docAccept: upload?.doc_accept ?? platform?.upload_accept ?? [],
+        imageAccept: upload?.image_accept ?? [],
+        mixedAllowed: upload?.mixed_allowed === true,
+      };
+    },
     setupState: (model, sessionId) => supervisor.setupState(model, sessionId),
     rankSessions: (blob) => supervisor.rankSessions(blob),
     markRotation: (model, sessionId) => supervisor.markRotation(model, sessionId),

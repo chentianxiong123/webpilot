@@ -1,6 +1,7 @@
 /** 按平台发现现有 tab，attach/detach 并串行化同平台任务。绝不新开 tab。 */
 import type { BrowserContext, Page } from "playwright";
 import { CdpSession, activeOtherPage, checkFingerprint } from "./browser.ts";
+import type { UploadPayload } from "./upload.ts";
 import { PlaywrightChatPage } from "./chatpage.ts";
 import type { ChatPlatformConfig } from "./config.ts";
 import { SessionPool, sessionKey, type SessionEntry, type SessionSetup } from "./sessions.ts";
@@ -374,7 +375,13 @@ export class TargetSupervisor {
     text: string,
     stage?: SetupStage | SetupStage[],
     sessionId?: string,
-    opts: { probes?: string[]; compaction?: boolean; onDelta?: (thinking: string, answer: string) => void } = {},
+    opts: {
+      probes?: string[];
+      compaction?: boolean;
+      onDelta?: (thinking: string, answer: string) => void;
+      /** 本轮要上传的图片（走平台图片口，见 src/upload.ts）。 */
+      images?: UploadPayload[];
+    } = {},
   ): Promise<ChatResult> {
     const target = [...this.targets.values()].find((item) => item.platform === platformKey);
     if (!target) throw new BrowserError(`平台 ${platformKey} 没有打开的 tab`);
@@ -437,6 +444,11 @@ export class TargetSupervisor {
           : undefined;
         /** 一轮 = 发 + 等。重试时整轮重来。 */
         const askOnce = async (): Promise<{ answer: string; thinking: string }> => {
+          // 图片先上传（平台图片口），再发文本：站点是「先附件后发送」的时序。
+          if (opts.images && opts.images.length > 0) {
+            await target.chat.uploadImages(opts.images);
+            log(`  ${target.platform} 已上传 ${opts.images.length} 张图：${opts.images.map((img) => img.name).join(", ")}`);
+          }
           await target.chat.send(text);
           log(`  ${target.platform} 已发送 ${Date.now() - t0}ms（缓存前缀 ${cachedTokens} token）`);
           // 发出去了就把设定标记记上（页面里已经有了，后面别再重复发）。

@@ -72,6 +72,12 @@ function platform(overrides: Partial<ChatPlatformConfig> = {}): ChatPlatformConf
     sidebar_active_selector: ".session-item.active",
     clear_button_selector: "#clear-btn",
     clear_confirm_selector: '[role="alertdialog"]',
+    // 上传能力（老项目 upload: {} 那套）：mock 站点收 .txt 文档 + 图片
+    upload: {
+      doc_accept: [".txt", ".md"],
+      image_accept: [".png", ".jpg", ".jpeg", ".webp"],
+      mixed_allowed: true,
+    },
     clear_confirm_text: "清空",
     stable_rounds: 2,
     poll_ms: 20,
@@ -537,6 +543,14 @@ suite("browser: selector 候选/输入兜底/登录态/拖拽上传/完成文本
   assert.deepEqual(await page.evaluate(() => (window as unknown as { __uploaded: string[] }).__uploaded), ["a.txt"]);
   await chat.uploadPayload("b.txt", Buffer.from("bbb"));
   assert.deepEqual(await page.evaluate(() => (window as unknown as { __uploaded: string[] }).__uploaded), ["b.txt"]);
+  // 图片走图片口（原名直传，不改名）
+  await chat.uploadImages([{ name: "shot.png", buffer: Buffer.from("png-bytes"), mimeType: "image/png" }]);
+  assert.deepEqual(await page.evaluate(() => (window as unknown as { __uploaded: string[] }).__uploaded), ["shot.png"]);
+  // 图片口白名单不收的后缀 → 明确报错（不静默跳过）
+  await assert.rejects(
+    () => chat.uploadImages([{ name: "x.gif", buffer: Buffer.from("gif"), mimeType: "image/gif" }]),
+    (error: unknown) => error instanceof WebPilotError && error.code === "UPLOAD_FAILED",
+  );
 
   // 掉登录：明确判定 false / LoginExpiredError
   site.loggedIn = false;

@@ -18,6 +18,7 @@ import {
   type SelectorValue,
 } from "./config.ts";
 import { ReentrantInputLock } from "./locks.ts";
+import { assertUploads, type UploadLimits, type UploadPayload } from "./upload.ts";
 import { log } from "./log.ts";
 import { estimateTokens } from "./usage.ts";
 import { awaitAnswer, awaitAnswerStream, installStreamWait, installWait, type PageStreamConfig } from "./page_wait.ts";
@@ -34,11 +35,9 @@ interface AnswerBaseline {
   pinned: boolean;
 }
 
-export interface UploadPayload {
-  name: string;
-  buffer: Buffer;
-  mimeType?: string;
-}
+/** 上传口：文档口 / 图片口（老项目 `_choose_upload_target(kind)` 那个 kind）。 */
+export type UploadKind = "doc" | "image";
+export type { UploadPayload };
 
 const inputGuard = new ReentrantInputLock();
 
@@ -1274,19 +1273,52 @@ export class PlaywrightChatPage {
     }
   }
 
-  private async dropFiles(files: UploadPayload[]): Promise<void> {
+  /**
+   * 选上传落点：配了 `upload.box_selector` 就按它选（图片口用 `image_box_index` 下标，
+   * 双入口平台靠这个分口）；没配就按输入框往上找容器（老项目同款）。
+   * 菜单两段式入口（点触发器 → 点对应项）在这里先点开。
+   */
+  private async ensureUploadEntry(kind: UploadKind): Promise<void> {
+    const upload = this.cfg().upload;
+    const trigger = upload?.menu_selector;
+    const item = kind === "image" ? upload?.menu_image : upload?.menu_doc;
+    if (!trigger || !item) return;
+    const triggerLoc = this.page.locator(selectorCandidates(trigger).join(", ")).first();
+    if ((await triggerLoc.count()) === 0) return;
+    await this.humanClick(triggerLoc);
+    await sleep(400);
+    const itemLoc = this.page.locator(selectorCandidates(item).join(", ")).first();
+    if ((await itemLoc.count()) === 0) {
+      throw new SelectorError(`平台 ${this.config.key} 上传菜单里没有 ${kind === "image" ? "图片" : "文档"} 那一项: ${JSON.stringify(item)}`);
+    }
+    await this.humanClick(itemLoc);
+    await sleep(400);
+  }
+
+  private async dropFiles(files: UploadPayload[], kind: UploadKind = "doc"): Promise<void> {
+    const upload = this.cfg().upload;
+    const boxSelector = upload?.box_selector ? selectorCandidates(upload.box_selector).join(", ") : "";
+    const boxIndex = kind === "image" ? (upload?.image_box_index ?? 0) : 0;
     const payload = files.map((file) => ({
       name: file.name,
       mime: file.mimeType ?? "application/octet-stream",
       b64: file.buffer.toString("base64"),
     }));
-    const result = await this.page.evaluate(async (items) => {
+    const result = await this.page.evaluate(async ({ items, boxSel, index }: { items: typeof payload; boxSel: string; index: number }) => {
+      const visible = (el: Element): boolean => (el as HTMLElement).offsetParent !== null;
+      let box: Element | null = null;
+      if (boxSel) {
+        const nodes = Array.from(document.querySelectorAll(boxSel)).filter(visible);
+        if (nodes.length > 0) box = nodes[Math.min(index, nodes.length - 1)]!;
+      }
       const ce = document.querySelector('textarea, [contenteditable="true"], [role="textbox"]');
-      if (!ce) return "no-input";
-      const box = ce.closest("form")
-        || document.getElementById("composer")
-        || ce.closest('div[class*="rounded"]')
-        || (ce.parentElement && ce.parentElement.parentElement && ce.parentElement.parentElement.parentElement);
+      if (!box && !ce) return "no-input";
+      if (!box) {
+        box = ce!.closest("form")
+          || document.getElementById("composer")
+          || ce!.closest('div[class*="rounded"]')
+          || (ce!.parentElement && ce!.parentElement.parentElement && ce!.parentElement.parentElement.parentElement);
+      }
       if (!box) return "no-dropzone";
       const dt = new DataTransfer();
       for (const item of items) {
@@ -1300,7 +1332,7 @@ export class PlaywrightChatPage {
       box.dispatchEvent(new DragEvent("dragover", opts));
       box.dispatchEvent(new DragEvent("drop", opts));
       return "dropped:" + items.map((item) => item.name).join(",");
-    }, payload);
+    }, { items: payload, boxSel: boxSelector, index: boxIndex });
     if (!String(result).startsWith("dropped:")) {
       throw new UploadError(`平台 ${this.config.key} 拖拽未落地: ${JSON.stringify(result)}（无输入容器/无落点）`);
     }
@@ -1327,15 +1359,84 @@ export class PlaywrightChatPage {
     );
   }
 
-  async uploadPayloads(payloads: UploadPayload[]): Promise<void> {
-    if (payloads.length === 0) throw new UploadError("上传文件列表为空");
+  /**
+   * 上传（文档口 / 图片口）。校验先走 `src/upload.ts`（唯一拦截口），
+   * 再清旧附件 → 快照 → 拖拽 → 等完成态。失败明确抛 `UploadError`，不静默回退弹窗。
+   */
+  /**
+   * 选上传路径（老项目 `_choose_upload_target`）：静态 file input 优先（`setInputFiles` 最稳），
+   * 没有才走拖拽落点。双 input 并存时按 `accept` 选口（文档口 / 图片口）。
+   */
+  private async chooseUploadTarget(kind: UploadKind): Promise<{ mode: "static"; locator: Locator } | { mode: "drop" }> {
+    const staticInputs = this.page.locator('input[type="file"]');
+    const count = await staticInputs.count();
+    if (count > 0) return { mode: "static", locator: await this.pickStaticInput(staticInputs, count, kind) };
+    // 菜单两段式（千问式）：点触发器 → 点对应项 → input 挂载后再按 accept 选口
+    const upload = this.cfg().upload;
+    if (upload?.menu_selector) {
+      await this.ensureUploadEntry(kind);
+      const fresh = this.page.locator('input[type="file"]');
+      const freshCount = await fresh.count();
+      if (freshCount > 0) return { mode: "static", locator: await this.pickStaticInput(fresh, freshCount, kind) };
+    }
+    return { mode: "drop" };
+  }
+
+  /**
+   * 在静态 file inputs 里按 kind 的 accept 后缀归属选口（双口并存时）。
+   * doc 优先含 .txt/.pdf/.docx 者，image 优先纯图片后缀者；判不出取第一个。
+   * 只看 accept 字符串，不点不猜。
+   */
+  private async pickStaticInput(inputs: Locator, count: number, kind: UploadKind): Promise<Locator> {
+    if (count <= 1) return inputs.first();
+    const accepts: string[] = [];
+    for (let i = 0; i < count; i += 1) {
+      accepts.push((await inputs.nth(i).getAttribute("accept").catch(() => "")) ?? "");
+    }
+    const imgOnly = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"];
+    const docMark = [".pdf", ".docx", ".txt", ".md"];
+    for (let i = 0; i < count; i += 1) {
+      const accept = (accepts[i] ?? "").toLowerCase();
+      if (kind === "image" && imgOnly.some((s) => accept.includes(s)) && !docMark.some((s) => accept.includes(s))) {
+        return inputs.nth(i);
+      }
+      if (kind === "doc" && docMark.some((s) => accept.includes(s))) return inputs.nth(i);
+    }
+    return inputs.first();
+  }
+
+  async uploadPayloads(payloads: UploadPayload[], kind: UploadKind = "doc"): Promise<void> {
+    if (payloads.length === 0) throw new UploadError(`平台 ${this.config.key} 上传列表为空`);
     if (payloads.some((file) => !file.name)) throw new UploadError("上传文件名不能为空");
+    // 平台性质校验：错的口、错的后缀、混发，在浏览器之前就拒
+    assertUploads(
+      this.config.key,
+      this.uploadLimits(),
+      kind === "image" ? { images: payloads } : { files: payloads },
+    );
     await this.assertNoCaptcha();
     const cfg = this.cfg();
     await this.clearPendingUploads();
     const preExisting = new Set(await this.inputAreaChipTexts(cfg.upload_chip_selector));
-    await this.dropFiles(payloads);
+    const target = await this.chooseUploadTarget(kind);
+    if (target.mode === "static") {
+      // 静态 input 直接灌文件：不碰鼠标、不用拖拽，最稳
+      await target.locator.setInputFiles(
+        payloads.map((file) => ({
+          name: file.name,
+          mimeType: file.mimeType ?? "application/octet-stream",
+          buffer: file.buffer,
+        })),
+      );
+    } else {
+      await this.dropFiles(payloads, kind);
+    }
     await this.waitUploadReady(payloads.map((file) => file.name), preExisting);
+  }
+
+  /** 图片直传（原名、不改名）：走平台图片口。 */
+  async uploadImages(payloads: UploadPayload[]): Promise<void> {
+    await this.uploadPayloads(payloads, "image");
   }
 
   async uploadPayload(name: string, buffer: Buffer, mimeType = "text/plain"): Promise<void> {
@@ -1345,6 +1446,16 @@ export class PlaywrightChatPage {
   async uploadFile(path: string): Promise<void> {
     const buffer = await readFile(path);
     await this.uploadPayloads([{ name: basename(path), buffer, mimeType: "application/octet-stream" }]);
+  }
+
+  /** 平台的上传能力（老项目 `Provider.upload` 那套字段）。 */
+  private uploadLimits(): UploadLimits {
+    const upload = this.cfg().upload;
+    return {
+      docAccept: upload?.doc_accept ?? this.cfg().upload_accept ?? [],
+      imageAccept: upload?.image_accept ?? [],
+      mixedAllowed: upload?.mixed_allowed === true,
+    };
   }
 
   /**

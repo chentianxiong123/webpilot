@@ -37,6 +37,27 @@ export interface PlatformOptionConfig {
   item_selector?: string;
 }
 
+/**
+ * 附件上传能力（老项目 `Provider.upload`）：平台性质结构化进配置，
+ * 由 `src/upload.ts::validateUploads` 统一校验——错的上传组合不进浏览器。
+ */
+export interface UploadConfig {
+  /** 拖拽落点 / 上传框选择器。不配就按输入框往上找容器（老项目同款兜底）。 */
+  box_selector?: SelectorValue;
+  /** 文档口收的后缀（小写，带点）。空 = 没有文档口。 */
+  doc_accept?: string[];
+  /** 图片口收的后缀（小写，带点）。空 = 图片上传禁用。 */
+  image_accept?: string[];
+  /** 图片口在 `box_selector` 命中集里的下标（双入口平台，0=文档 1=图片）。 */
+  image_box_index?: number;
+  /** 文档与图片能不能同轮混发。缺省 false（商汤实测串味）。 */
+  mixed_allowed?: boolean;
+  /** 菜单两段式入口：点触发器 → 点对应项 → input 挂载后按 accept 选口。 */
+  menu_selector?: SelectorValue;
+  menu_doc?: SelectorValue;
+  menu_image?: SelectorValue;
+}
+
 export interface ChatPlatformConfig {
   key: string;
   /** 站点名（从老项目 platforms_data.json 带来的，只是给人看）。 */
@@ -111,6 +132,11 @@ export interface ChatPlatformConfig {
   captcha_css?: string[];
   /** 站点允许上传的扩展名（老项目 upload.doc_accept）。 */
   upload_accept?: string[];
+  /**
+   * 附件上传（照老项目 `upload: {}` 那套抽象）：
+   * 文档口 / 图片口分开声明，校验在 `src/upload.ts`（唯一拦截口，开浏览器前就拒）。
+   */
+  upload?: UploadConfig;
   /** 站点选型维度（深度思考/联网/搜索范围…）。 */
   options?: Record<string, PlatformOptionConfig>;
   /** 联网搜索提示条（点开才有来源面板）。 */
