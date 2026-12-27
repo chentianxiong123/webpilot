@@ -1,6 +1,54 @@
 /** 真浏览器 CDP 连接层：只连接现有 Chrome，复用已有 tab，绝不新开/关闭 tab。 */
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { BrowserError } from "./errors.ts";
+import { log } from "./log.ts";
+
+const fingerprintChecked = new WeakSet<Page>();
+
+/**
+ * 指纹自检（只记日志，不拦）：软渲染是最明显的「不是真人浏览器」特征。
+ *
+ * 无头 / 容器 / Xvfb 里 WebGL 会退成 SwiftShader 或 llvmpipe，站点一眼能看出来。
+ * 老项目 `docs/browser-stealth.md` 里 Xvfb 方案被否就是这个原因（虚拟屏没有真 GPU）。
+ * 有真 GPU 时这里什么都不说。
+ */
+export async function checkFingerprint(page: Page): Promise<void> {
+  if (fingerprintChecked.has(page)) return;
+  fingerprintChecked.add(page);
+  let fp: { gpu: string; webdriver: boolean; plugins: number };
+  try {
+    fp = await page.evaluate(() => {
+      const gl = document.createElement("canvas").getContext("webgl");
+      const ext = gl?.getExtension("WEBGL_debug_renderer_info");
+      return {
+        gpu: gl && ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : "",
+        webdriver: Boolean((navigator as unknown as { webdriver?: unknown }).webdriver),
+        plugins: navigator.plugins.length,
+      };
+    });
+  } catch {
+    return; // 页面还没起来，下一轮再查（WeakSet 没记，这里其实已经记了，取不到就放弃）
+  }
+  const software = /swiftshader|llvmpipe|software|mesa offscreen|angle \(google, vulkan 1\.\d+ \(swiftshader/i.test(fp.gpu);
+  if (software || fp.webdriver || fp.plugins === 0) {
+    log(`⚠ 指纹像自动化环境：GPU=${fp.gpu || "取不到"} webdriver=${fp.webdriver} 插件=${fp.plugins}`);
+    log("  无头/容器/Xvfb 下 WebGL 会退成软件渲染，站点很容易认出来。要真指纹就上真机 + 真 GPU。");
+  }
+}
+
+/** 用户当前正在看的那个 tab（我们自己操作的 tab 除外）：切回来用。 */
+export async function activeOtherPage(pages: Page[], mine: Page): Promise<Page | null> {
+  for (const page of pages) {
+    if (page === mine || page.isClosed()) continue;
+    try {
+      const visible = await page.evaluate(() => document.visibilityState === "visible");
+      if (visible) return page;
+    } catch {
+      // 页面可能正在导航，跳过
+    }
+  }
+  return null;
+}
 
 export class CdpSession {
   private browser: Browser | null = null;

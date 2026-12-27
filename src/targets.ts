@@ -1,6 +1,6 @@
 /** 按平台发现现有 tab，attach/detach 并串行化同平台任务。绝不新开 tab。 */
 import type { BrowserContext, Page } from "playwright";
-import { CdpSession } from "./browser.ts";
+import { CdpSession, activeOtherPage, checkFingerprint } from "./browser.ts";
 import { PlaywrightChatPage } from "./chatpage.ts";
 import type { ChatPlatformConfig } from "./config.ts";
 import { SessionPool, sessionKey, type SessionEntry, type SessionSetup } from "./sessions.ts";
@@ -152,6 +152,7 @@ export class TargetSupervisor {
         next.set(id, existing);
         continue;
       }
+      await checkFingerprint(page);
       const chat = new PlaywrightChatPage(page, platform);
       const record = await this.sessions.get(platform.key);
       // 页面自己已经在某个会话里，就以页面为准（用户在手动浏览，不要拽回来）
@@ -355,6 +356,8 @@ export class TargetSupervisor {
       if (waited > 0) log(`  ${platformKey} 提问前随机间隔 ${waited}ms（老项目那套）`);
       target.busy = true;
       target.last_error = "";
+      // 共用一台电脑时：bringToFront 会把用户正在看的 tab 切走。先记下来，答完切回去。
+      const userTab = await activeOtherPage(this.cdp?.pages() ?? [], target.page).catch(() => null);
       try {
         const t0 = Date.now();
         await target.chat.waitReady();
@@ -457,6 +460,8 @@ export class TargetSupervisor {
         throw error;
       } finally {
         target.busy = false;
+        // 答完把用户自己的 tab 还给他（我们只在他背后问了一句）
+        if (userTab) await userTab.bringToFront().catch(() => undefined);
       }
     });
   }

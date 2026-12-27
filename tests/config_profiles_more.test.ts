@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { loadAppConfigFile, loadPlatformConfigFile, parseAppConfig, selectorCandidates } from "../src/config.ts";
-import { buildChromeLaunchArgs, ProfileManager } from "../src/profiles.ts";
+import { assertProfileFree, buildChromeLaunchArgs, markProfileUsed, ProfileManager } from "../src/profiles.ts";
 import { BrowserError } from "../src/errors.ts";
 
 const base = {
@@ -116,9 +116,15 @@ test("profiles: 反自动化启动参数对齐老项目（AutomationControlled +
   const args = buildChromeLaunchArgs("/tmp/p", 9333);
   assert.ok(args.includes("--disable-blink-features=AutomationControlled"), "缺 AutomationControlled");
   assert.ok(args.includes("--no-first-run") && args.includes("--no-default-browser-check"));
-  const off = buildChromeLaunchArgs("/tmp/p", 9333, { offscreen: true });
+  const off = buildChromeLaunchArgs("/tmp/p", 9333, { offscreen: true, screenSize: { width: 1920, height: 1080 } });
   assert.ok(off.includes("--window-size=1280,720"), "offscreen 窗口尺寸照老项目");
-  assert.ok(off.includes("--window-position=-2400,-2400"));
+  assert.ok(off.includes("--window-position=-2320,-1280"), `坐标按屏幕算：${off.join(" ")}`);
+  // 4K 屏：坐标跟着变大，窗口不会露在屏幕里
+  const wide = buildChromeLaunchArgs("/tmp/p", 9333, { offscreen: true, screenSize: { width: 3840, height: 2160 } });
+  const pos = wide.find((a) => a.startsWith("--window-position="))!;
+  const [px, py] = pos.replace("--window-position=", "").split(",").map(Number);
+  assert.ok(px! + 1280 <= 0, `整窗要在屏幕外：x=${px}`);
+  assert.ok(py! + 720 <= 0, `整窗要在屏幕外：y=${py}`);
   // headless 不给坐标（没有窗口）
   const hl = buildChromeLaunchArgs("/tmp/p", 9333, { offscreen: true, headless: true });
   assert.ok(!hl.some((a) => a.startsWith("--window-position")), "headless 不该带窗口坐标");
@@ -132,5 +138,20 @@ test("profiles: 启动参数带三个防降频开关（窗口挪出屏幕/最小
     "--disable-background-timer-throttling",
   ]) {
     assert.ok(args.includes(flag), `缺少 ${flag}`);
+  }
+});
+
+test("profile 锁：同一个 profile 不许两个进程同时开（pid 死了当没锁）", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "webpilot-lock-"));
+  const profile = join(dir, "profile");
+  try {
+    await mkdir(profile, { recursive: true });
+    await assertProfileFree(profile); // 没有锁文件
+    await markProfileUsed(profile, process.pid); // 当前进程活着
+    await assert.rejects(() => assertProfileFree(profile), /正在被 pid/);
+    await markProfileUsed(profile, 999_999); // 死 pid
+    await assertProfileFree(profile); // 当没有锁，可以接管
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });
