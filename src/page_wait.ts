@@ -46,10 +46,15 @@ export interface PageWaitConfig {
   needStable: number;
   /** 文本安静够多久才算完成（毫秒）。按帧数数会把中间态当答案。 */
   settleMs: number;
+  /**
+   * 消息进会话后多久还一个字都没有就算「没开始生成」（0 = 关）。
+   * 站点可能只开了个空回答气泡（真机踩过），没有这个只能等满 answer_timeout。
+   */
+  firstAnswerMs?: number;
 }
 
 export interface PageWaitResult {
-  state: "done" | "captcha" | "timeout";
+  state: "done" | "captcha" | "timeout" | "no_start";
   /** 稳定判定时看到的最后文本（诊断用；最终答案由 Node 侧重新读一次）。 */
   text: string;
   /** 是否看到过生成信号。 */
@@ -204,18 +209,28 @@ export const WAIT_PROMISE_JS = String.raw`([idleTimeoutMs, tickSrc]) => new Prom
   let finished = false;
   let idleTimer = null;
   let settleTimer = null;
+  let firstTimer = null;
   const finish = (v) => {
     if (finished) return;
     finished = true;
     if (idleTimer) clearTimeout(idleTimer);
     if (settleTimer) clearTimeout(settleTimer);
     clearTimeout(hardTimer);
+    if (firstTimer) clearTimeout(firstTimer);
     obs.disconnect();
     resolve({ state: v, text: st.last || '', sawGenerating: !!st.sawGen,
               sawPrompt: !!st.sawPrompt, elapsedMs: Date.now() - start });
   };
   // 绝对上限：页面要是有一直在变的元素（相对时间之类），空闲计时器永远不触发。
   const hardTimer = setTimeout(() => finish('timeout'), idleTimeoutMs);
+  // 消息进会话了，但站点一个字都没写（只开了个空气泡）→ 早报，别等满 answer_timeout。
+  const firstMs = Math.max(0, cfg.firstAnswerMs || 0);
+  firstTimer = firstMs > 0 ? setTimeout(() => {
+    if (finished) return;
+    if (!st.sawPrompt) return;              // 消息都没锚到，交给超时那条路
+    const started = !!st.sawGen || !!((st.last || '').trim());
+    if (!started) finish('no_start');
+  }, firstMs) : null;
   const armIdle = () => {
     if (idleTimer) clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {
@@ -269,7 +284,7 @@ export interface PageStreamConfig extends PageWaitConfig {
 }
 
 export interface PageStreamResult {
-  state: "done" | "captcha" | "timeout";
+  state: "done" | "captcha" | "timeout" | "no_start";
   /** 稳定判定时看到的思考区全文。 */
   thinking: string;
   /** 稳定判定时看到的回答区全文。 */
@@ -434,6 +449,7 @@ export const WAIT_STREAM_PROMISE_JS = String.raw`([idleTimeoutMs, tickSrc]) => n
   let finished = false;
   let idleTimer = null;
   let settleTimer = null;
+  let firstTimer = null;
   const emit = (thinking, answer) => {
     if (typeof window.__wpStreamEmit === 'function') {
       try { window.__wpStreamEmit({ thinking, answer }); } catch {}
@@ -444,6 +460,7 @@ export const WAIT_STREAM_PROMISE_JS = String.raw`([idleTimeoutMs, tickSrc]) => n
     finished = true;
     if (idleTimer) clearTimeout(idleTimer);
     if (settleTimer) clearTimeout(settleTimer);
+    if (firstTimer) clearTimeout(firstTimer);
     obs.disconnect();
     resolve({ state: v, thinking: st.lastThinking || '', answer: st.lastAnswer || '',
               sawGenerating: !!st.sawGen, sawPrompt: !!st.sawPrompt, elapsedMs: Date.now() - start });
@@ -479,6 +496,14 @@ export const WAIT_STREAM_PROMISE_JS = String.raw`([idleTimeoutMs, tickSrc]) => n
     frame();
   });
   obs.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true });
+  // 消息进会话了，但站点一个字都没写（只开了个空气泡）→ 早报，别等满 answer_timeout。
+  const firstMs = Math.max(0, cfg.firstAnswerMs || 0);
+  firstTimer = firstMs > 0 ? setTimeout(() => {
+    if (finished) return;
+    if (!st.sawPrompt) return;
+    const started = !!st.sawGen || !!((st.lastAnswer || '').trim()) || !!((st.lastThinking || '').trim());
+    if (!started) finish('no_start');
+  }, firstMs) : null;
   armIdle();
   frame();
 })`;

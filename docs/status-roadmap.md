@@ -88,7 +88,13 @@
 - 缓存前缀 = 我们自己逐轮累加的 `context_tokens`（不量 DOM：站点虚拟化、折叠、不渲染思考区，DOM 只能是下限）
 - 失败一律显式：`BrowserError` / `SelectorError` / `SessionLostError` / `LoginExpiredError` /
   `CaptchaError` / `UploadError` / `RateLimitError` / `ANSWER_TRUNCATED` / `PROTOCOL_VIOLATION` /
-  `COMPACTION_UNBOUND` / `BAD_SESSION_ID` / `TOOL_CHOICE_REQUIRED`
+  `COMPACTION_UNBOUND` / `BAD_SESSION_ID` / `TOOL_CHOICE_REQUIRED` / `NO_ANSWER_STARTED`
+- 自愈分级（照老项目 `core/async_ask.py` `_HEALABLE` + `docs/platform-contract.md` B6）：
+  `TIMEOUT` / `SEND_FAILED` / `NO_ANSWER_STARTED` → **整轮重试 1 次**（同一页重发，不循环）；
+  配置错、验证码、掉登录、会话失效、协议违规一律不重试。
+  老项目靠 `mark_unhealthy` + 新 page 真刷新；我们不许新开 tab、不许 reload，等价物是重发一遍。
+- 站点只开了空的回答气泡（真机踩过）→ `first_answer_timeout_ms`（默认 20s）就报
+  `NO_ANSWER_STARTED`，不用等满 `answer_timeout_ms`
 
 ## 6. CLI 命令面
 

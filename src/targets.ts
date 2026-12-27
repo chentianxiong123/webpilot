@@ -8,7 +8,7 @@ import { log } from "./log.ts";
 
 /** 这一轮发的是哪一种设定：identity=自我介绍、tools=工具说明。 */
 export type SetupStage = keyof SessionSetup;
-import { BrowserError } from "./errors.ts";
+import { BrowserError, WebPilotError } from "./errors.ts";
 import { KeyedMutex } from "./locks.ts";
 import { PlatformRateLimiter } from "./rate_limits.ts";
 
@@ -46,6 +46,35 @@ export interface TargetStatus {
   busy: boolean;
   error: string;
   warn: string;
+}
+
+/**
+ * 能整轮重试的错误码：页面僵死 / 站点没开始生成。
+ * 不在这里的一律不重试：SelectorError（配置错）、CaptchaError、LoginExpiredError、
+ * SessionLostError、PROTOCOL_VIOLATION、ANSWER_TRUNCATED——重试也只会再来一遍。
+ */
+const HEALABLE_ROUND = new Set(["TIMEOUT", "SEND_FAILED", "NO_ANSWER_STARTED"]);
+
+/**
+ * 整轮自愈：只对 `HEALABLE_ROUND` 里的错误码重试 **1 次**，不循环。
+ * 老项目 `core/async_ask.py` 的做法是 mark_unhealthy + 新 page 整轮重走；
+ * 我们不许新开 tab、不许 reload，等价物是同一页重发一遍。
+ * 重试仍失败就照常抛错——不藏、不兜底。
+ */
+export async function runWithHeal<T>(
+  label: string,
+  once: () => Promise<T>,
+  /** 还允许重试吗。已经开始往客户端吐流了就不许重来（会吐出重复内容）。 */
+  canRetry: () => boolean = () => true,
+): Promise<T> {
+  try {
+    return await once();
+  } catch (error) {
+    const code = error instanceof WebPilotError ? error.code : "";
+    if (!HEALABLE_ROUND.has(code) || !canRetry()) throw error;
+    log(`  ⚠ ${label} ${code}：整轮重试 1 次（同一页重发，站点上会多一条同样的用户消息）`);
+    return await once();
+  }
 }
 
 export interface TargetSupervisorOptions {
@@ -398,28 +427,41 @@ export class TargetSupervisor {
           }
         }
         const cachedTokens = (await this.sessions.get(key))?.context_tokens ?? 0;
-        await target.chat.send(text);
-        log(`  ${target.platform} 已发送 ${Date.now() - t0}ms（缓存前缀 ${cachedTokens} token）`);
-        // 发出去了就把设定标记记上（页面里已经有了，后面别再重复发）。
-        if (stage) {
-          const patch: Partial<SessionSetup> = {};
-          for (const s of Array.isArray(stage) ? stage : [stage]) patch[s] = true;
-          await this.sessions.markSetup(key, patch);
-        }
+        // 已经往客户端吐过流了就不许整轮重来（客户端会看到重复内容）。
+        let streamedAny = false;
+        const onDelta = opts.onDelta
+          ? (thinking: string, answer: string): void => {
+            if (thinking !== "" || answer !== "") streamedAny = true;
+            opts.onDelta!(thinking, answer);
+          }
+          : undefined;
+        /** 一轮 = 发 + 等。重试时整轮重来。 */
+        const askOnce = async (): Promise<{ answer: string; thinking: string }> => {
+          await target.chat.send(text);
+          log(`  ${target.platform} 已发送 ${Date.now() - t0}ms（缓存前缀 ${cachedTokens} token）`);
+          // 发出去了就把设定标记记上（页面里已经有了，后面别再重复发）。
+          if (stage) {
+            const patch: Partial<SessionSetup> = {};
+            for (const s of Array.isArray(stage) ? stage : [stage]) patch[s] = true;
+            await this.sessions.markSetup(key, patch);
+          }
+          if (onDelta) {
+            const streamed = await target.chat.waitAnswerStream(text, onDelta);
+            return { answer: streamed.answer, thinking: streamed.thinking };
+          }
+          const answer = await target.chat.waitAnswer(text);
+          const thinking = await target.chat.thinkingText().catch((error: unknown) => {
+            log(`  ${target.platform} 思考区没读出来：${error instanceof Error ? error.message : String(error)}`);
+            return "";
+          });
+          return { answer, thinking };
+        };
         let answer: string;
         let thinking: string;
         try {
-          if (opts.onDelta) {
-            const streamed = await target.chat.waitAnswerStream(text, opts.onDelta);
-            answer = streamed.answer;
-            thinking = streamed.thinking;
-          } else {
-            answer = await target.chat.waitAnswer(text);
-            thinking = await target.chat.thinkingText().catch((error: unknown) => {
-              log(`  ${target.platform} 思考区没读出来：${error instanceof Error ? error.message : String(error)}`);
-              return "";
-            });
-          }
+          // 自愈分级照老项目 docs/platform-contract.md B6：页面僵死/站点没开始 → 重试 1 次；
+          // 配置错、登录失效、验证码、协议违规一律不重试。
+          ({ answer, thinking } = await runWithHeal(target.platform, askOnce, () => !streamedAny));
         } catch (error) {
           // 发进去了就得记账：那些字确实进了网页，模型之后每一轮都要重读。
           // 回答没拿到就按 0 算（宁少不多，不造账），然后把错原样抛出去。

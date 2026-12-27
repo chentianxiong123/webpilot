@@ -92,6 +92,11 @@ export interface ChatPlatformConfig {
    * 视为回答结束。用于「生成中没有稳定态」的站点（如 New API 游乐场的「响应时间」）。
    */
   done_selector?: SelectorValue;
+  /**
+   * 消息发出去后，多少毫秒内站点一个字都没写就算「没开始生成」（0 = 关）。
+   * 真机踩过：站点建了个空的回答气泡，我们干等 180s。上游没回/被限流时这个能早 3 分钟报。
+   */
+  first_answer_timeout_ms?: number;
   /** 无 generating_selector 时的文本稳定轮数 */
   fallback_stable_rounds?: number;
   /** 回答最大长度，超过截断（老项目 answer_max_len） */
@@ -150,7 +155,7 @@ export const DEFAULT_UPLOAD_BUSY_MARKERS = [
 ];
 
 export const DEFAULT_PLATFORM: Required<Pick<ChatPlatformConfig,
-  "conversation_mode" | "stable_rounds" | "poll_ms" | "answer_timeout_ms" |
+  "conversation_mode" | "stable_rounds" | "poll_ms" | "answer_timeout_ms" | "first_answer_timeout_ms" |
   "typing_min_ms" | "typing_max_ms" | "paste_threshold" | "captcha_texts" | "captcha_css" | "exclude_selectors" |
   "thinking_selectors" | "captcha_wait_s" | "fast_mode" |
   "pick_largest_input" | "login_free" | "done_text" | "fallback_stable_rounds" | "answer_max_len" |
@@ -165,6 +170,7 @@ export const DEFAULT_PLATFORM: Required<Pick<ChatPlatformConfig,
   typing_min_ms: 45,
   typing_max_ms: 180,
   paste_threshold: 15,
+  first_answer_timeout_ms: 20_000,
   pick_largest_input: false,
   login_free: false,
   done_text: "",
