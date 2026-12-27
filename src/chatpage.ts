@@ -1412,7 +1412,10 @@ export class PlaywrightChatPage {
         "TIMEOUT",
         `等待回答超时（${detail}，${where}）：发出=${result.sawPrompt ? "是" : "否"}`
         + ` 见过生成=${result.sawGenerating ? "是" : "否"} 尾巴=${JSON.stringify((result.answer || "").slice(-80))}`
-        + ` ${await this.visibilityHint()}`,
+        + ` ${await this.visibilityHint()}`
+        + (result.sawPrompt && !result.sawGenerating
+          ? " ← 消息发出去了，但站点一直没开始生成：上游没回，或被限流"
+          : ""),
       );
     }
     // 完成后重新读一次最终文本（页面状态机里的是稳定判定时的快照）。
@@ -1473,7 +1476,10 @@ export class PlaywrightChatPage {
         "TIMEOUT",
         `等待回答超时（${detail}，${where}）：发出=${result.sawPrompt ? "是" : "否"}`
         + ` 见过生成=${result.sawGenerating ? "是" : "否"} 尾巴=${JSON.stringify((result.text || "").slice(-80))}`
-        + ` ${await this.visibilityHint()}`,
+        + ` ${await this.visibilityHint()}`
+        + (result.sawPrompt && !result.sawGenerating
+          ? " ← 消息发出去了，但站点一直没开始生成：上游没回，或被限流"
+          : ""),
       );
     }
     const snapshot = await this.assistantScan(true);
