@@ -41,6 +41,12 @@ export type { UploadPayload };
 
 const inputGuard = new ReentrantInputLock();
 
+/**
+ * 侧边栏展开按钮的坐标候选（老项目 `core/sensetime_sidebar.py::EXPAND_POINTS`）。
+ * 左上角小箭头，没有稳定选择器；按顺序点，以「可见历史标题出现」为准。
+ */
+const SIDEBAR_EXPAND_POINTS: Array<[number, number]> = [[33, 89], [25, 74], [20, 74], [30, 68]];
+
 function norm(text: string): string {
   return (text ?? "").replace(/\s+/g, " ").trim();
 }
@@ -633,6 +639,38 @@ export class PlaywrightChatPage {
    * 清空当前对话（压缩完换会话用）：点清空按钮 → 弹窗里点确认 → 等气泡归零。
    * **绝不 reload**：会重走 refresh token 轮换，旧 token 被复用 → 会话被撤 → 跳登录页。
    */
+  /**
+   * 确保侧边栏展开（老项目 `core/sensetime_sidebar.py::ensure_side_open`）。
+   *
+   * 商汤侧边栏折叠时整个侧栏不渲染：历史列表、「发起新对话」按钮全都不在 DOM 里。
+   * 展开按钮是左上角那个小箭头，没有稳定选择器——老项目用固定坐标候选点：
+   * 点一下 → 等「可见历史标题出现」→ 不行换下一个坐标，最多 3 轮。
+   */
+  private async ensureSidebarOpen(): Promise<void> {
+    const hasVisibleTitle = async (): Promise<boolean> => {
+      for (const sel of selectorCandidates(this.config.sidebar_item_selector)) {
+        const items = this.page.locator(sel);
+        const count = await items.count().catch(() => 0);
+        for (let i = 0; i < Math.min(count, 20); i += 1) {
+          const el = items.nth(i);
+          if (!(await el.isVisible().catch(() => false))) continue;
+          if (((await el.innerText().catch(() => "")) ?? "").trim() !== "") return true;
+        }
+      }
+      return false;
+    };
+    for (let round = 0; round < 3; round += 1) {
+      if (await hasVisibleTitle()) return;
+      for (const [cx, cy] of SIDEBAR_EXPAND_POINTS) {
+        await this.page.mouse.click(cx, cy).catch(() => undefined);
+        for (let i = 0; i < 12; i += 1) {
+          if (await hasVisibleTitle()) return;
+          await sleep(200);
+        }
+      }
+    }
+  }
+
   async newConversation(): Promise<void> {
     const cfg = this.cfg();
     const bubbles = async (): Promise<number> =>
@@ -647,7 +685,12 @@ export class PlaywrightChatPage {
     const dialogSelector = cfg.clear_confirm_selector;
     const dialog = dialogSelector ? this.page.locator(dialogSelector) : null;
     if (!dialog || !(await dialog.first().isVisible().catch(() => false))) {
-      const clear = await this.firstVisible(cfg.clear_button_selector, 5_000);
+      let clear = await this.firstVisible(cfg.clear_button_selector, 2_000);
+      if (!clear) {
+        // 侧边栏折叠时按钮不在 DOM 里（商汤）→ 照老项目 ensure_side_open 先展开侧栏
+        await this.ensureSidebarOpen();
+        clear = await this.firstVisible(cfg.clear_button_selector, 5_000);
+      }
       if (!clear) {
         throw new SelectorError(`平台 ${this.config.key} 找不到清空对话的按钮: ${JSON.stringify(cfg.clear_button_selector)}`);
       }
