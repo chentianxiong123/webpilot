@@ -823,7 +823,14 @@ export class PlaywrightChatPage {
     return answer;
   }
 
-  static assertAnswerComplete(answer: string, platform: string): void {
+  /**
+   * 围栏不成对只是「可能不完整」的信号，**不当错误**。
+   * 站点的 markdown 渲染器会按自己的规矩切块（模型写嵌套围栏时尤其明显），
+   * 我们拿到的就是切碎的样子。这时候该做的是把拿到的内容交出去，
+   * 模型看到执行结果自己会纠正——自愈在模型那边，不在网关里拦。
+   * 返回一句警告文本（没问题返回 null），调用方记日志即可。
+   */
+  static incompleteFenceWarning(answer: string, platform: string): string | null {
     // 按围栏长度配对：闭合围栏不能短于开启围栏（markdown 的规矩）。
     // 只数「有几行以 ``` 开头」会被代码正文里的围栏带偏——模型用 heredoc 写 markdown
     // 文档时，正文里本来就有成对的 ```css / ```go。
@@ -841,12 +848,9 @@ export class PlaywrightChatPage {
         openLen = 0;
       }
     }
-    if (openLen === 0) return;
+    if (openLen === 0) return null;
     const tail = answer.slice(-160).replace(/\n/g, "⏎");
-    throw new WebPilotError(
-      "ANSWER_TRUNCATED",
-      `平台 ${platform} 的回答围栏不成对（第 ${openAt} 行开的代码块没有收尾），抓到的是半截内容，不当答案返回。尾巴：${tail}`,
-    );
+    return `平台 ${platform} 的回答围栏不成对（第 ${openAt} 行开的代码块没有收尾），照常返回，可能是半截。尾巴：${tail}`;
   }
 
   private normalizeAnswer(text: string, anchorNormalize: boolean): string {
@@ -1305,13 +1309,13 @@ export class PlaywrightChatPage {
     if (!answer) throw new WebPilotError("TIMEOUT", `等待回答超时（${where} 回答区为空）`);
     log(`[wait] ${where} 答完 ${Math.round(result.elapsedMs / 1000)}s（${answer.length} 字${thinking ? ` + 思考区 ${thinking.length} 字` : ""}）`);
     if (cfg.answer_max_len > 0 && answer.length > cfg.answer_max_len) {
-      PlaywrightChatPage.assertAnswerComplete(answer, this.config.key);
       throw new WebPilotError(
         "ANSWER_TRUNCATED",
         `平台 ${this.config.key} 回答超长（${answer.length} 字 > answer_max_len ${cfg.answer_max_len}），抓到的是半截内容，不当答案返回。尾巴：${JSON.stringify(answer.slice(-80))}`,
       );
     }
-    PlaywrightChatPage.assertAnswerComplete(answer, this.config.key);
+    const fenceWarning = PlaywrightChatPage.incompleteFenceWarning(answer, this.config.key);
+    if (fenceWarning) log(`⚠ ${fenceWarning}`);
     return { thinking, answer };
   }
 
@@ -1365,13 +1369,13 @@ export class PlaywrightChatPage {
     // 截断必须报错：answer_max_len 配了而回答超长，说明模型没按约定写完，
     // 返回半截就是静默降级。明确抛 ANSWER_TRUNCATED，由客户端决定怎么办。
     if (cfg.answer_max_len > 0 && answer.length > cfg.answer_max_len) {
-      PlaywrightChatPage.assertAnswerComplete(answer, this.config.key);
       throw new WebPilotError(
         "ANSWER_TRUNCATED",
         `平台 ${this.config.key} 回答超长（${answer.length} 字 > answer_max_len ${cfg.answer_max_len}），抓到的是半截内容，不当答案返回。尾巴：${JSON.stringify(answer.slice(-80))}`,
       );
     }
-    PlaywrightChatPage.assertAnswerComplete(answer, this.config.key);
+    const fenceWarning = PlaywrightChatPage.incompleteFenceWarning(answer, this.config.key);
+    if (fenceWarning) log(`⚠ ${fenceWarning}`);
     return answer;
   }
 

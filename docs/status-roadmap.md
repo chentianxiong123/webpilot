@@ -74,7 +74,7 @@
 - 回答等待：**整段状态机在页面里**（`src/page_wait.ts`，纯事件驱动：MutationObserver + 单次判稳定时器，无固定心跳）。
   DOM 锚定本轮 prompt、只认可见节点、代码块外壳未渲染不算完成、占位文本不算、完成文本只认本轮卡片、
   验证码优先返回；稳定按**时间**算。详见 [`浏览器运行.md`](浏览器运行.md)
-- 截断检测：markdown 围栏不成对 → `ANSWER_TRUNCATED`；`answer_max_len` 配了而回答超长 → `ANSWER_TRUNCATED`（先验围栏再报错，绝不静默截断）
+- 截断检测：markdown 围栏不成对 → **只记日志警告**，照常返回（里面有什么就执行什么，模型看到结果自己修）；`answer_max_len` 配了而回答超长 → `ANSWER_TRUNCATED`（人配的硬上限）
 - 代码块正文从 `cmTile.view.state.doc` 取（站点虚拟化只渲染视口附近的行）
 - 清空会话：点「清空聊天历史」→ alertdialog 里点「清空」→ 等气泡归零；**绝不 reload**
   （reload 会走 refresh token 轮换 → 会话被撤 → 跳登录）

@@ -4,7 +4,9 @@ import { PlaywrightChatPage } from "../src/chatpage.ts";
 import { WebPilotError } from "../src/errors.ts";
 
 const FENCE = String.fromCharCode(96).repeat(3);
-const check = (text: string) => PlaywrightChatPage.assertAnswerComplete(text, "mock");
+// 围栏不成对不再当错误：只给一句警告，内容照常交出去（自愈在模型那边）
+const warn = (text: string) => PlaywrightChatPage.incompleteFenceWarning(text, "mock");
+const check = (text: string) => { assert.equal(warn(text), null, `不该有警告：${warn(text)}`); };
 const isTruncated = (error: unknown): boolean => error instanceof WebPilotError && error.code === "ANSWER_TRUNCATED";
 
 test("围栏成对：正常回答放行", () => {
@@ -20,24 +22,18 @@ test("没有代码块的回答放行", () => {
   assert.doesNotThrow(() => check("用 `ls` 列目录"));
 });
 
-test("围栏不成对：明确报 ANSWER_TRUNCATED", () => {
-  // 尾部被吃掉（真机那个坑：工具调用代码块被虚拟化截断）
-  assert.throws(
-    () => check("结果：\n" + FENCE + "bash\n{\"command\": \"ls\"}"),
-    (error: unknown) => {
-      assert.ok(error instanceof WebPilotError);
-      assert.equal(error.code, "ANSWER_TRUNCATED");
-      assert.match(error.message, /围栏不成对/);
-      assert.match(error.message, /第 2 行/);
-      return true;
-    },
-  );
+test("围栏不成对：只警告，不拦（内容照常交出去，模型自己修）", () => {
+  // 尾部被吃掉
+  const tailCut = warn("结果：\n" + FENCE + "bash\n{\"command\": \"ls\"}");
+  assert.ok(tailCut, "要有一句警告");
+  assert.match(tailCut!, /围栏不成对/);
+  assert.match(tailCut!, /第 2 行/);
   // 头部被吃掉（第一行就是收尾围栏）
-  assert.throws(() => check("ls\n" + FENCE + "\n完"), isTruncated);
+  assert.ok(warn("ls\n" + FENCE + "\n完"), "也要警告");
 });
 
 test("围栏前后带空格也算围栏", () => {
-  assert.throws(() => check("  " + FENCE + "bash\nls"), isTruncated);
+  assert.ok(warn("  " + FENCE + "bash\nls"), "缩进的围栏同样按围栏算");
 });
 
 test("代码正文里出现围栏：按 markdown 规则算作收尾（成对即放行）", () => {
