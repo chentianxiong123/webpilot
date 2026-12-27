@@ -116,6 +116,12 @@ export interface TargetSupervisorOptions {
   pollIntervalMs?: number;
   /** 发现 tab 停在平台首页而状态里有 cid 时，自动回到那个会话（默认 true）。 */
   autoResume?: boolean;
+  /**
+   * 平台没有打开的 tab 时自动开一个（默认 true）。
+   * 老项目 `hub._ensure_page_locked` 就是这么做的：没有页面就 `context.new_page()`。
+   * 每个平台每个进程只开一次（开了又被用户关掉就照常报「没有打开的 tab」，不跟他抢）。
+   */
+  autoOpenTabs?: boolean;
 }
 
 export class TargetSupervisor {
@@ -127,6 +133,8 @@ export class TargetSupervisor {
   private limiter: PlatformRateLimiter;
   private timer: NodeJS.Timeout | null = null;
   private missing = new Set<string>();
+  /** 已经自动开过 tab 的平台（每平台只开一次）。 */
+  private openedTabs = new Set<string>();
   private context: BrowserContext | null = null;
   private pendingReconcile: NodeJS.Timeout | null = null;
   private pageListeners = new WeakSet<Page>();
@@ -195,10 +203,27 @@ export class TargetSupervisor {
     const pendingResumes: Array<[TargetRuntime, string]> = [];
 
     for (const platform of this.opts.platforms) {
-      const matching = pages.filter((page) => page.url().includes(platform.page_url_contains));
+      let matching = pages.filter((page) => page.url().includes(platform.page_url_contains));
       if (matching.length === 0) {
-        this.missing.add(platform.key);
-        continue;
+        // 老项目那套：平台没有页面就自己开一个（每平台每个进程只开一次，开了被关掉不重开）
+        if (this.opts.autoOpenTabs !== false && !this.openedTabs.has(platform.key)) {
+          this.openedTabs.add(platform.key);
+          try {
+            const context = this.context;
+            if (!context) throw new BrowserError("CDP 浏览器没有可用 context");
+            const fresh = await context.newPage();
+            await fresh.goto(platform.url, { waitUntil: "domcontentloaded", timeout: 45_000 });
+            log(`  ${platform.key} 没有打开的 tab，已自动开一个：${platform.url}`);
+            pages.push(fresh);
+            matching = [fresh];
+          } catch (error) {
+            log(`  ⚠ ${platform.key} 自动开 tab 失败：${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+        if (matching.length === 0) {
+          this.missing.add(platform.key);
+          continue;
+        }
       }
       this.missing.delete(platform.key);
       const page = matching[matching.length - 1]!;

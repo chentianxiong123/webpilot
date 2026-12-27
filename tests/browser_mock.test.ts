@@ -342,6 +342,7 @@ suite("browser: TargetSupervisor 缺 tab 明确记录，不新开", async () => 
     platforms: [missing],
     stateDir: dir,
     pollIntervalMs: 60_000,
+    autoOpenTabs: false, // 本用例只验「不新开」；自动开另有专门用例
   });
   try {
     const before = cdp!.pages().length;
@@ -406,6 +407,7 @@ suite("browser: 事件驱动 reconcile：开/关 tab 自动发现与丢弃，无
     platforms: [platform({ page_url_contains: "?slot=reconcile" })],
     stateDir: dir,
     autoResume: false, // 本用例只测 tab 事件；续接另有专门用例
+    autoOpenTabs: false, // 同上：本用例手工开 tab
   });
   const waitFor = async (predicate: () => boolean, ms = 2_000): Promise<boolean> => {
     const deadline = Date.now() + ms;
@@ -1205,5 +1207,26 @@ suite("browser: 站点只开了个空的回答气泡 → 20s 内早报 NO_ANSWER
     assert.ok(cost < 10_000, `要在 10s 内报出来（实际 ${cost}ms），不许等满 30s`);
   } finally {
     site.emptyAnswer = false;
+  }
+});
+
+suite("browser: 平台没有 tab 时自动开一个（老项目 hub._ensure_page_locked 那套）", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "webpilot-sup-open-"));
+  const absent = platform({ key: "autopen", url: `${base}/?slot=autopen`, page_url_contains: "?slot=autopen" });
+  const supervisor = new TargetSupervisor({ cdpUrl, platforms: [absent], stateDir: dir, pollIntervalMs: 60_000 });
+  try {
+    const before = cdp!.pages().length;
+    await supervisor.start();
+    assert.equal(supervisor.status().length, 1, "缺 tab 时应该自己开一个");
+    assert.deepEqual(supervisor.missingTargets(), []);
+    assert.equal(cdp!.pages().length, before + 1);
+    assert.ok(supervisor.status()[0]!.url.includes("?slot=autopen"));
+  } finally {
+    await supervisor.stop();
+    // 别把自动开的 tab 留给后面的用例
+    for (const page of cdp!.pages()) {
+      if (page.url().includes("?slot=autopen")) await page.close().catch(() => undefined);
+    }
+    await rm(dir, { recursive: true, force: true });
   }
 });

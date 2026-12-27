@@ -59,7 +59,9 @@
 
 ## 4. 浏览器层（`src/chatpage.ts` / `src/browser.ts` / `src/targets.ts`）
 
-- `connectOverCDP` 接管现有 Chrome；按 `page_url_contains` 找 tab，找不到报 `BrowserError`，**绝不新开**
+- `connectOverCDP` 接管现有 Chrome；按 `page_url_contains` 找 tab。**没有 tab 时自动开一个**
+  （`autoOpenTabs`，默认开，照老项目 `hub._ensure_page_locked`；每平台每个进程只开一次，
+  开了又被关掉就照常报 `BrowserError`「没有打开的 tab」）
 - **不抢焦点**：`profiles launch` 起的浏览器一次性把窗口挪到屏幕外（CDP `Browser.setWindowBounds`
   left=99999，`windowState` 仍 normal），之后 `bringToFront` 只切 tab、不拉回用户眼前；
   接管用户的 Chrome 时一行窗口操作都不做
