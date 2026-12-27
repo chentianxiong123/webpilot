@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { loadAppConfigFile, type ChatPlatformConfig } from "./config.ts";
+import { loadAppConfigFile, type ChatPlatformConfig, type RateLimitConfig } from "./config.ts";
 import { buildOpenAiToolCall, parseToolBlocks } from "./tool_format.ts";
 import { OpenAiServer, type ServerOptions } from "./server.ts";
 import { setLogger } from "./log.ts";
@@ -161,7 +161,7 @@ async function main(): Promise<void> {
     const platforms: ChatPlatformConfig[] = [];
     let configCdp: string | undefined;
     let configState: string | undefined;
-    let configRateLimit: { max_rounds_per_day?: number; platform_cooldown_s?: number } = {};
+    let configRateLimit: RateLimitConfig = {};
     for (const file of files) {
       const loaded = await loadAppConfigFile(file);
       platforms.push(...loaded.platforms);
@@ -170,6 +170,8 @@ async function main(): Promise<void> {
       if (loaded.rate_limit) {
         if (loaded.rate_limit.max_rounds_per_day !== undefined) configRateLimit.max_rounds_per_day = loaded.rate_limit.max_rounds_per_day;
         if (loaded.rate_limit.platform_cooldown_s !== undefined) configRateLimit.platform_cooldown_s = loaded.rate_limit.platform_cooldown_s;
+        if (loaded.rate_limit.ask_interval_min_ms !== undefined) configRateLimit.ask_interval_min_ms = loaded.rate_limit.ask_interval_min_ms;
+        if (loaded.rate_limit.ask_interval_max_ms !== undefined) configRateLimit.ask_interval_max_ms = loaded.rate_limit.ask_interval_max_ms;
       }
     }
     const keys = new Set(platforms.map((p) => p.key));
@@ -183,7 +185,7 @@ async function main(): Promise<void> {
     const token = optionValue(rest, "--token");
     const maxRoundsRaw = optionValue(rest, "--max-rounds-per-day");
     const cooldownRaw = optionValue(rest, "--platform-cooldown-s");
-    const rateLimit: { max_rounds_per_day?: number; platform_cooldown_s?: number } = { ...configRateLimit };
+    const rateLimit: RateLimitConfig = { ...configRateLimit };
     if (maxRoundsRaw !== undefined) {
       const n = Number(maxRoundsRaw);
       if (!Number.isFinite(n) || n < 0) throw new Error("--max-rounds-per-day 必须是非负数字");
@@ -217,6 +219,7 @@ async function main(): Promise<void> {
     console.log(
       `限速：每日 ${rateLimit.max_rounds_per_day ?? RATE_LIMIT_DEFAULTS.max_rounds_per_day} 轮 / `
       + `失败冷却 ${rateLimit.platform_cooldown_s ?? RATE_LIMIT_DEFAULTS.platform_cooldown_s}s，`
+      + `提问间隔 ${rateLimit.ask_interval_min_ms ?? 0}~${rateLimit.ask_interval_max_ms ?? 0}ms，`
       + `计数文件 ${stateDir}/limits.json`,
     );
     return;

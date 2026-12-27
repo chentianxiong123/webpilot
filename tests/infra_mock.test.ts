@@ -77,6 +77,25 @@ test("RateLimiter: 冷却 0 表示关闭，失败不写冷却", async () => {
   }
 });
 
+test("提问前随机间隔：0 = 不等；设了就在两次提问之间等一段", async () => {
+  const dir = await tmp();
+  try {
+    const limiter = new PlatformRateLimiter(dir);
+    assert.equal(await limiter.waitAskInterval("p"), 0, "默认不等");
+    assert.equal(await limiter.waitAskInterval("p", { ask_interval_min_ms: 0, ask_interval_max_ms: 0 }), 0);
+    assert.equal(await limiter.waitAskInterval("p", { ask_interval_min_ms: 80, ask_interval_max_ms: 80 }), 0, "第一次没有上一次");
+    const t0 = Date.now();
+    const second = await limiter.waitAskInterval("p", { ask_interval_min_ms: 80, ask_interval_max_ms: 80 });
+    assert.ok(Date.now() - t0 >= 60, `要等够：${second}`);
+    // 不同平台各自算
+    const t1 = Date.now();
+    assert.equal(await limiter.waitAskInterval("q", { ask_interval_min_ms: 80, ask_interval_max_ms: 80 }), 0);
+    assert.ok(Date.now() - t1 < 60, "别的平台不该被拖");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("ProfileManager: 创建/列出/检查/大小；拒绝删除", async () => {
   const dir = await tmp();
   try {

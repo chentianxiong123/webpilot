@@ -18,6 +18,9 @@ function today(now: () => number): string {
 export interface RateLimitSettings {
   max_rounds_per_day: number;
   platform_cooldown_s: number;
+  /** 提问前随机间隔（老项目 min_interval / max_interval，秒）：默认 0 = 不等 */
+  ask_interval_min_ms?: number;
+  ask_interval_max_ms?: number;
 }
 
 // 默认按「一天 1000 轮」兜底：这是防跑飞的护栏，不是业务限额（40 轮一天连自测都不够）。
@@ -33,6 +36,24 @@ export class PlatformRateLimiter {
     this.file = join(stateDir, "limits.json");
     this.fileLock = new FileMutex(`${this.file}.lock`);
     this.now = now;
+  }
+
+  private readonly lastAsk = new Map<string, number>();
+
+  /**
+   * 提问前的随机间隔，照老项目 `_rate_limit_async`：同平台两次提问之间随机等一段。
+   * 由调用方在平台锁里调，所以天然串行；默认 0 = 不等。
+   */
+  async waitAskInterval(platform: string, settings: Partial<RateLimitSettings> = {}): Promise<number> {
+    const lo = Math.max(0, Math.min(settings.ask_interval_min_ms ?? 0, settings.ask_interval_max_ms ?? 0));
+    const hi = Math.max(0, Math.max(settings.ask_interval_min_ms ?? 0, settings.ask_interval_max_ms ?? 0));
+    if (hi === 0) return 0;
+    const target = lo + Math.random() * (hi - lo);
+    const since = this.now() - (this.lastAsk.get(platform) ?? 0);
+    const wait = Math.max(0, target - since);
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    this.lastAsk.set(platform, this.now());
+    return Math.round(wait);
   }
 
   private async withFile<T>(fn: () => Promise<T>): Promise<T> {

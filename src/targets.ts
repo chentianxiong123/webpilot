@@ -351,6 +351,8 @@ export class TargetSupervisor {
     const key = sessionKey(platformKey, sessionId);
     return await this.locks.run(platformKey, async () => {
       await this.limiter.assertAvailable(platformKey, this.opts.rateLimit);
+      const waited = await this.limiter.waitAskInterval(platformKey, this.opts.rateLimit);
+      if (waited > 0) log(`  ${platformKey} 提问前随机间隔 ${waited}ms（老项目那套）`);
       target.busy = true;
       target.last_error = "";
       try {

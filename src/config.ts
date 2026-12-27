@@ -161,9 +161,10 @@ export const DEFAULT_PLATFORM: Required<Pick<ChatPlatformConfig,
   stable_rounds: 3,
   poll_ms: 80,
   answer_timeout_ms: 90_000,
-  typing_min_ms: 10,
-  typing_max_ms: 30,
-  paste_threshold: 120,
+  // 照抄老项目 data/settings.json：typing_max_len 15 / delay 45~180ms
+  typing_min_ms: 45,
+  typing_max_ms: 180,
+  paste_threshold: 15,
   pick_largest_input: false,
   login_free: false,
   done_text: "",
@@ -199,6 +200,8 @@ export function validatePlatformConfig(cfg: ChatPlatformConfig): ChatPlatformCon
 export interface RateLimitConfig {
   max_rounds_per_day?: number;
   platform_cooldown_s?: number;
+  ask_interval_min_ms?: number;
+  ask_interval_max_ms?: number;
 }
 
 export interface AppRuntimeConfig {
@@ -224,6 +227,14 @@ function parseRateLimit(raw: unknown): RateLimitConfig {
       throw new Error("rate_limit.platform_cooldown_s 必须是非负数字");
     }
     out.platform_cooldown_s = obj.platform_cooldown_s;
+  }
+  for (const field of ["ask_interval_min_ms", "ask_interval_max_ms"] as const) {
+    const value = obj[field];
+    if (value === undefined) continue;
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+      throw new Error(`rate_limit.${field} 必须是非负数字`);
+    }
+    out[field] = value;
   }
   return out;
 }
