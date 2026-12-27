@@ -274,7 +274,7 @@ suite("e2e: SSE 流式 tool_calls + 外部 Bash 执行 + SSE 最终回答", asyn
     await waitForCdp(cdpUrl, base);
 
     site.replies.push(
-      '```Bash\n{"command":"echo e2e-ok > proof.txt && cat proof.txt"}\n```',
+      "```Bash\necho e2e-ok > proof.txt && cat proof.txt\n```",
       "最终回答：SSE 验证 e2e-ok",
     );
     supervisor = new TargetSupervisor({ cdpUrl, platforms: [testPlatform(base)], stateDir });

@@ -48,7 +48,7 @@ const tools: ToolDefinition[] = [
 ];
 
 test("tool_format: 只认 markdown 代码块工具调用，旧协议不再识别", () => {
-  const a = parseToolBlocks('```Bash\n{"command": "echo hello"}\n```', tools);
+  const a = parseToolBlocks("```Bash\necho hello\n```", tools);
   assert.deepEqual(a.calls, [{ name: "Bash", arguments: { command: "echo hello" } }]);
   assert.equal(a.text, "");
   const old = parseToolBlocks("工具 Bash\ncommand=echo hello");
@@ -64,7 +64,7 @@ test("tool_format: 正文与多工具块", () => {
     "```",
     "",
     "```bash",
-    '{"command": "echo 2"}',
+    "echo 2",
     "```",
     "结束后正文",
   ].join("\n");
@@ -77,9 +77,11 @@ test("tool_format: 正文与多工具块", () => {
   assert.match(parsed.text, /结束后正文/);
 });
 
-test("tool_format: 按 schema 补正 integer/boolean", () => {
-  const parsed = parseToolBlocks('```Bash\n{"timeout": "30", "dry": "true", "command": "echo hi"}\n```', tools);
-  assert.deepEqual(parsed.calls[0]!.arguments, { timeout: 30, dry: true, command: "echo hi" });
+test("tool_format: 按 schema 补正 integer/boolean（bash 块里的 JSON 现在不收，用 Read 验）", () => {
+  const parsed = parseToolBlocks('```Read\n{"path": "a.txt", "offset": "30", "limit": "5"}\n```', tools);
+  assert.deepEqual(parsed.calls[0]!.arguments, { path: "a.txt", offset: 30, limit: 5 });
+  // bash 块里写 JSON 参数 → 不收
+  assert.equal(parseToolBlocks('```Bash\n{"command": "echo hi"}\n```', tools).calls.length, 0);
 });
 
 test("tool_format: 大小写不敏感匹配 schema，数组参数按 schema 还原", () => {
@@ -93,7 +95,10 @@ test("tool_format: 大小写不敏感匹配 schema，数组参数按 schema 还�
 
 test("tool_format: 非工具围栏、破损围栏和正文里的旧关键词都不误判", () => {
   assert.equal(parseToolBlocks('```python\n{"path": "x"}\n```', tools).calls.length, 0);
-  assert.equal(parseToolBlocks('```bash\n{"command": "ls"}\n```', tools).calls[0]!.arguments.command, "ls");
+  // bash 块里写 JSON 参数 → 不收（用户口径：拒绝 json，块里就该是命令本身）
+  const jsonInBash = parseToolBlocks('```bash\n{"command": "ls"}\n```', tools);
+  assert.equal(jsonInBash.calls.length, 0);
+  assert.match(jsonInBash.text, /```bash/);
   const broken = parseToolBlocks('```bash\n{"command": "ls"}', tools);
   assert.equal(broken.calls.length, 0);
   assert.match(broken.text, /```bash/);

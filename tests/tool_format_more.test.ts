@@ -11,14 +11,14 @@ const TOOLS = [
 for (let i = 0; i < 60; i += 1) {
   test(`parseToolBlocks 代码块工具调用 ${i}`, () => {
     const name = i % 2 === 0 ? "bash" : "BASH";
-    const parsed = parseToolBlocks("```" + name + "\n" + JSON.stringify({ command: `echo ${i}` }) + "\n```", TOOLS);
+    const parsed = parseToolBlocks("```" + name + "\necho " + i + "\n```", TOOLS);
     assert.deepEqual(parsed.calls, [{ name: "bash", arguments: { command: `echo ${i}` } }]);
   });
 }
 
 for (let i = 0; i < 20; i += 1) {
   test(`parseToolBlocks 多个工具块 ${i}`, () => {
-    const text = "```bash\n" + JSON.stringify({ command: `echo ${i}` }) + "\n```\n\n```read\n" + JSON.stringify({ path: `src/${i}.ts` }) + "\n```";
+    const text = "```bash\necho " + i + "\n```\n\n```read\n" + JSON.stringify({ path: `src/${i}.ts` }) + "\n```";
     const parsed = parseToolBlocks(text, TOOLS);
     assert.equal(parsed.calls.length, 2);
     assert.equal(parsed.calls[0]!.arguments.command, `echo ${i}`);
@@ -28,7 +28,8 @@ for (let i = 0; i < 20; i += 1) {
 
 for (let i = 0; i < 20; i += 1) {
   test(`parseToolBlocks 正文混排 ${i}`, () => {
-    const text = `开头 ${i}\n\n\`\`\`bash\n` + JSON.stringify({ command: `echo ${i}` }) + "\n```\n\n结尾 " + i;
+    // bash 块里就是命令本身（JSON 参数一律不收）
+    const text = `开头 ${i}\n\n\`\`\`bash\necho ${i}\n\`\`\`\n\n结尾 ` + i;
     const parsed = parseToolBlocks(text, TOOLS);
     assert.match(parsed.text, new RegExp(`开头 ${i}`));
     assert.match(parsed.text, new RegExp(`结尾 ${i}`));
@@ -47,7 +48,9 @@ const names = ["read", "READ", "bash", "write"];
 for (const [i, name] of names.entries()) {
   for (let j = 0; j < 4; j += 1) {
     test(`parseToolBlocks 大小写不敏感 ${name} ${i}-${j}`, () => {
-      const parsed = parseToolBlocks("```" + name + "\n" + JSON.stringify({ command: "x" }) + "\n```", TOOLS);
+      // bash 块写裸命令，别的工具写 JSON 参数（bash 块里的 JSON 一律不收）
+      const body = name.toLowerCase() === "bash" ? "echo x" : JSON.stringify({ command: "x" });
+      const parsed = parseToolBlocks("```" + name + "\n" + body + "\n```", TOOLS);
       assert.equal(parsed.calls[0]?.name, name.toLowerCase());
     });
   }

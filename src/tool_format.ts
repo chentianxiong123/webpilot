@@ -1,23 +1,23 @@
 /**
  * 工具块解析。
  *
- * 协议只有一种标记：markdown 代码块。网页模型把工具名写进代码块的语言标记，
- * 代码块正文是 JSON 参数对象，除此之外不加任何标记词：
- *
- * ```read
- * {"path": "/tmp/a.txt", "limit": 20}
- * ```
- *
- * 判定严格：语言标记必须命中客户端声明的工具名（大小写不敏感），正文是 JSON 参数对象；
- * 带 `command` 参数的工具（现在只有 bash）另收一种写法——代码块里直接是命令本身：
+ * 协议只有一种标记：markdown 代码块，语言标记写工具名。现在只暴露 bash，
+ * 所以能被执行的只有 ```bash 块，块里就是命令本身：
  *
  * ```bash
  * npm test 2>&1 | tail -80
  * ```
  *
- * 为什么收第二种：换会话开场的历史里，工具调用是纯 bash（人写的那个样子），
- * 网页模型会跟着学。两种写法是同一种协议，不是新协议。
- * 除这两种以外就当成普通代码块，留在正文里，不会被误当成工具调用。
+ * 判定严格：语言标记必须命中客户端声明的工具名（大小写不敏感）。
+ * 带 `command` 参数的工具（现在只有 bash）**只收裸命令**，代码块里就是命令本身：
+ *
+ * ```bash
+ * npm test 2>&1 | tail -80
+ * ```
+ *
+ * JSON 参数对象（`{"command": "ls"}`）不收：那是被否掉的自造协议词，
+ * 模型写成 JSON 就是跑偏，这一块原样留在正文里，不执行。
+ * 其余语言标记也当普通代码块，留在正文里，不会被误当成工具调用。
  * ` ```json ` 里的老式外壳（`{"tool":"bash","arguments":{…}}`）**不收**：那是自造协议词。
  */
 import { randomUUID } from "node:crypto";
@@ -281,11 +281,16 @@ export function parseToolBlocks(text: string, tools?: ToolDefinition[]): { text:
     const tool = findTool(info, tools);
     const body = lines.slice(i + 1, close).map((line) => line.replace(/\r$/, "")).join("\n");
     if (tool) {
-      const args = parseArguments(body, tool);
-      if (args) {
-        calls.push({ name: tool.function.name, arguments: args });
-        i = close + 1;
-        continue;
+      // 带 command 的工具（bash）只认裸命令。JSON 参数对象**一律不收**——
+      // 那是被否掉的「自造协议词」，模型写 JSON 就是跑偏，这一块原样留在正文里。
+      const commandTool = Boolean(tool.function.parameters?.properties?.command);
+      if (!commandTool) {
+        const args = parseArguments(body, tool);
+        if (args) {
+          calls.push({ name: tool.function.name, arguments: args });
+          i = close + 1;
+          continue;
+        }
       }
       const bare = bareCommandArguments(body, tool);
       if (bare) {

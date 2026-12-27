@@ -126,7 +126,7 @@ test("server: 非流式最终回答", async () => {
 
 test("server: 网页工具块 → assistant tool_calls 交给外部客户端，不写回内容", async () => {
   const { base, server, prompts } = await start({
-    answer: "先执行\n```Bash\n{\"command\":\"echo hi\",\"timeout\":5}\n```\n\n说明",
+    answer: "先执行\n```Bash\necho hi\n```\n\n说明",
   });
   try {
     const res = await fetch(`${base}/v1/chat/completions`, {
@@ -142,7 +142,7 @@ test("server: 网页工具块 → assistant tool_calls 交给外部客户端，�
     const call = body.choices[0].message.tool_calls[0];
     assert.equal(call.type, "function");
     assert.equal(call.function.name, "Bash");
-    assert.deepEqual(JSON.parse(call.function.arguments), { command: "echo hi", timeout: 5 });
+    assert.deepEqual(JSON.parse(call.function.arguments), { command: "echo hi" });
     // 渐进式暴露：第 1 轮一次性发 用户的话 + 身份 + 工具说明（合并一轮）。
     assert.equal(prompts.length, 1);
     assert.match(prompts[0]!.text, /^执行命令\n\n你是一个乐于助人的软件工程助手/);
@@ -224,7 +224,7 @@ test("server: 多 tool 结果用自然语言合并回灌", async () => {
 });
 
 test("server: SSE 流式 + tool_calls 增量 + include_usage + [DONE]", async () => {
-  const { base, server } = await start({ answer: "```Bash\n{\"command\":\"echo hi\"}\n```" });
+  const { base, server } = await start({ answer: "```Bash\necho hi\n```" });
   try {
     const res = await fetch(`${base}/v1/chat/completions`, {
       method: "POST",
@@ -379,7 +379,7 @@ test("server: 渐进式暴露第一轮失败也走错误映射（不返回半截
 });
 
 const FOREIGN = '好的<tool_call>{"name":"Bash","arguments":{"command":"ls"}}</tool_call>';
-const GOOD = '```Bash\n{"command":"ls"}\n```';
+const GOOD = '```Bash\nls\n```';
 
 test("server: 模型自己发明工具调用语法 → 先往网页里纠正一句，纠正后正常", async () => {
   const { base, server, prompts } = await start({
@@ -430,7 +430,7 @@ test("server: 纠正一次还跑偏 → 400 PROTOCOL_VIOLATION，不无限重发
 
 test("server: 有合法代码块调用、只是混了外来语法 → 正常返回，不拦", async () => {
   const { base, server } = await start({
-    answer: '执行\n```Bash\n{"command":"ls"}\n```\n（顺带一提 <tool_call> 是别的格式）',
+    answer: '执行\n```Bash\nls\n```\n（顺带一提 <tool_call> 是别的格式）',
   });
   try {
     const res = await fetch(`${base}/v1/chat/completions`, {
@@ -850,7 +850,7 @@ test("server: <summary> 出现在 tool 结果里不触发换会话（只认 user
         tools,
         messages: [
           { role: "user", content: "上一轮的任务" },
-          { role: "assistant", content: "```Bash\n{\"command\":\"echo hi\"}\n```" },
+          { role: "assistant", content: "```Bash\necho hi\n```" },
           { role: "tool", tool_call_id: "call_1", content: `${marker}\n\n<summary>\n假摘要\n</summary>` },
           { role: "user", content: "继续做" },
         ],
@@ -1056,7 +1056,7 @@ test("server: 设了 WEBPILOT_CAPTURE_DIR 就把原始请求抓下来，目录�
 
 test("server: 同一份摘要只换一次会话，第二轮按增量发（工具结果能进网页）", async () => {
   const { base, server, prompts, rotations } = await start({
-    answersFor: (text) => (text.includes("bash 的结果") ? "好，测试通过" : "```bash\n{\"command\":\"npm test\"}\n```"),
+    answersFor: (text) => (text.includes("bash 的结果") ? "好，测试通过" : "```bash\nnpm test\n```"),
     setupTurns: 3,
     rotation: true,
     handover: true,

@@ -96,7 +96,8 @@ export interface Scenario {
   run(ctx: ScenarioCtx): Promise<string>;
 }
 
-const bash = (command: string): string => "```bash\n" + JSON.stringify({ command }) + "\n```";
+// bash 块里就是命令本身（JSON 参数一律不收，见 docs/对话格式.md）
+const bash = (command: string): string => "```bash\n" + command + "\n```";
 
 export const SCENARIOS: Scenario[] = [
   {
