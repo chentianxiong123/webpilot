@@ -352,20 +352,29 @@ export class PlaywrightChatPage {
     });
   }
 
-  /** 拟人点击：CDP 缓动轨迹 + 普通点击；Playwright click 卡住时用同坐标 CDP 按下/抬起。 */
+  /**
+   * 拟人点击：CDP 缓动轨迹 + 同坐标按下/抬起，全程不碰 Playwright 的 click。
+   *
+   * 为什么不用 `box.click()`：它动手前要等「元素两帧坐标不变」（stability 检查）。
+   * 长文本刚贴进编辑器时布局一直在抖，这个检查等不到就崩——真机踩过：
+   * 贴 10596 字 → 点发送等 8s 超时 → 再 scrollIntoView 等 3s 超时 → 整轮 500。
+   * 崩的位置还跟真正的问题无关（按钮其实是好的）。
+   *
+   * 位置我们自己算（先瞬时滚进视口，不等待），点没点上由 confirmSent 验证：
+   * 点了没反应会明确报 SEND_FAILED，比「点击超时」有用。
+   */
   private async humanClickLocked(box: Locator): Promise<void> {
     await this.page.bringToFront().catch(() => undefined);
-    let cdp: Awaited<ReturnType<typeof this.page.context extends () => infer C ? never : never>> | null = null;
+    // 瞬时滚进视口：scrollIntoView 是同步的，不等动画也不等布局稳定
+    await box
+      .evaluate((el) => (el as HTMLElement).scrollIntoView({ block: "center", inline: "nearest" }))
+      .catch(() => undefined);
+    const bb = await box.boundingBox();
+    if (!bb) throw new BrowserError(`点击失败: 元素没有位置（不在视口里或已移除）`);
+    const tx = bb.x + bb.width / 2;
+    const ty = bb.y + bb.height / 2;
+    const session = await this.page.context().newCDPSession(this.page);
     try {
-      const bb = await box.boundingBox();
-      if (!bb) {
-        await box.click({ timeout: 8_000 });
-        return;
-      }
-      const tx = bb.x + bb.width / 2;
-      const ty = bb.y + bb.height / 2;
-      const session = await this.page.context().newCDPSession(this.page);
-      cdp = session as any;
       let x = tx + randInt(-120, 120);
       let y = ty + randInt(-80, 80);
       const steps = randInt(12, 22);
@@ -378,33 +387,15 @@ export class PlaywrightChatPage {
         await sleep(randInt(8, 20));
       }
       await session.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: tx, y: ty });
-      // 窗口在屏幕外看不见，日志里留个证据：轨迹真的发了
       log(`  鼠标：${steps} 步缓动轨迹 → (${Math.round(tx)}, ${Math.round(ty)})`);
-    } catch {
-      // 轨迹失败不阻塞；下面仍会尝试点击
-    }
-    try {
-      await box.click({ timeout: 8_000 });
-    } catch {
-      try {
-        await box.scrollIntoViewIfNeeded({ timeout: 3_000 });
-        const bb = await box.boundingBox();
-        if (bb) {
-          const tx = bb.x + bb.width / 2;
-          const ty = bb.y + bb.height / 2;
-          const session = await this.page.context().newCDPSession(this.page);
-          await session.send("Input.dispatchMouseEvent", { type: "mousePressed", x: tx, y: ty, button: "left", clickCount: 1 });
-          await sleep(randInt(30, 80));
-          await session.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: tx, y: ty, button: "left", clickCount: 1 });
-        }
-      } catch (error) {
-        throw new BrowserError(`点击失败: ${(error as Error).message}`);
-      }
+      await sleep(randInt(40, 120));
+      await session.send("Input.dispatchMouseEvent", { type: "mousePressed", x: tx, y: ty, button: "left", clickCount: 1 });
+      await sleep(randInt(40, 110));
+      await session.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: tx, y: ty, button: "left", clickCount: 1 });
+    } catch (error) {
+      throw new BrowserError(`点击失败: ${(error as Error).message}`);
     } finally {
-      const session = cdp as any;
-      if (session && typeof session.detach === "function") {
-        await session.detach().catch(() => undefined);
-      }
+      await session.detach().catch(() => undefined);
     }
   }
 
@@ -459,7 +450,9 @@ export class PlaywrightChatPage {
       await this.humanClick(box);
       if (text.length > cfg.paste_threshold || text.includes("\n")) {
         log(`  输入：直接粘贴（${text.length} 字，超过 paste_threshold 或带换行）`);
+        const fillAt = Date.now();
         await box.fill(text);
+        log(`  粘贴完成 ${Date.now() - fillAt}ms`);
       } else {
         log(`  输入：逐字敲（${text.length} 字，每字 ${cfg.typing_min_ms}~${cfg.typing_max_ms}ms）`);
         await this.humanType(box, text, cfg);
