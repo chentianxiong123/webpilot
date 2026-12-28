@@ -200,7 +200,7 @@ export const DEFAULT_PLATFORM: Required<Pick<ChatPlatformConfig,
   // 照抄老项目 data/settings.json：typing_max_len 15 / delay 45~180ms
   typing_min_ms: 45,
   typing_max_ms: 180,
-  paste_threshold: 15,
+  paste_threshold: 100,
   first_answer_timeout_ms: 20_000,
   pick_largest_input: false,
   login_free: false,

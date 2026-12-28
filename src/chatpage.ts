@@ -419,9 +419,14 @@ export class PlaywrightChatPage {
     }
   }
 
-  /** 拟人打字：逐字随机间隔 + 约 8% 长停顿 + 标点后多停。 */
+  /** 拟人打字：逐字随机间隔 + 约 8% 长停顿 + 标点后多停；换行用 Shift+Enter（Enter 是发送）。 */
   private async humanType(box: Locator, text: string, cfg: ChatPlatformConfig & typeof DEFAULT_PLATFORM): Promise<void> {
     for (const ch of text) {
+      if (ch === "\n") {
+        await this.page.keyboard.press("Shift+Enter");
+        await sleep(randInt(cfg.typing_min_ms, cfg.typing_max_ms));
+        continue;
+      }
       await box.pressSequentially(ch, { delay: randInt(cfg.typing_min_ms, cfg.typing_max_ms) });
       const r = Math.random();
       if (r < 0.08) await sleep(250 + Math.random() * 450);
@@ -475,8 +480,8 @@ export class PlaywrightChatPage {
       }
       await this.dismissOverlays(box);
       await this.humanClick(box);
-      if (text.length > cfg.paste_threshold || text.includes("\n")) {
-        log(`  输入：直接粘贴（${text.length} 字，超过 paste_threshold 或带换行）`);
+      if (text.length > cfg.paste_threshold) {
+        log(`  输入：直接粘贴（${text.length} 字，超过 paste_threshold ${cfg.paste_threshold}）`);
         const fillAt = Date.now();
         await box.fill(text);
         log(`  粘贴完成 ${Date.now() - fillAt}ms`);
@@ -1222,6 +1227,9 @@ export class PlaywrightChatPage {
     const ins = selectorCandidates(this.config.logged_in_selector);
     const outs = selectorCandidates(this.config.logged_out_selector);
     if (ins.length === 0 && outs.length === 0) return;
+    // 没配 logged_in_selector 就不等（例如只配了 logged_out_selector）：没有东西可等，
+    // 否则每轮都白等满 10 秒（文心只有 logged_out_selector，实测每轮卡 10s）。
+    if (ins.length === 0) return;
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       if (await this.firstVisible(this.config.logged_in_selector)) return;
