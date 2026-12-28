@@ -381,9 +381,9 @@ export class PlaywrightChatPage {
    */
   private async humanClickLocked(box: Locator): Promise<void> {
     await this.page.bringToFront().catch(() => undefined);
-    // 瞬时滚进视口：scrollIntoView 是同步的，不等动画也不等布局稳定
+    // 瞬时滚进视口（block:nearest：已经可见就不动，避免每轮把视口挪到中间）
     await box
-      .evaluate((el) => (el as HTMLElement).scrollIntoView({ block: "center", inline: "nearest" }))
+      .evaluate((el) => (el as HTMLElement).scrollIntoView({ block: "nearest", inline: "nearest" }))
       .catch(() => undefined);
     const bb = await box.boundingBox();
     if (!bb) throw new BrowserError(`点击失败: 元素没有位置（不在视口里或已移除）`);
@@ -507,21 +507,27 @@ export class PlaywrightChatPage {
    * 不校验的话，后面只能靠等待状态机干等到超时（真机踩过：静默失败 → 180s 后才报超时）。
    */
   /**
-   * 把对话区滚到底。长对话时站点懒渲染/虚拟化，不滚到底新消息可能不挂 DOM，
-   * 而且发送按钮和输入框也可能被旧内容顶出可视区。每轮发之前都做一次。
+   * 只把**消息区自己的可滚动容器**滚到底（不滚 window）。
+   * 以前把所有可滚动元素和 window 一起滚到底 → 每轮视口都往下跳（真机：输入框跑中间、底下大片空白）。
    */
   async scrollToBottom(): Promise<void> {
-    await this.page.evaluate(() => {
-      const scrollers: Element[] = [];
-      for (const el of Array.from(document.querySelectorAll("*"))) {
-        const node = el as HTMLElement;
-        if (node.scrollHeight > node.clientHeight + 40 && /auto|scroll/.test(getComputedStyle(node).overflowY)) {
-          scrollers.push(node);
+    const selectors = selectorCandidates(this.config.message_selector);
+    await this.page.evaluate((sels) => {
+      for (const sel of sels) {
+        const msg = document.querySelector(sel);
+        if (!msg) continue;
+        let el: Element | null = msg;
+        for (let i = 0; i < 12 && el; i += 1) {
+          const node = el as HTMLElement;
+          const cs = getComputedStyle(node);
+          if (node.scrollHeight > node.clientHeight + 40 && /auto|scroll/.test(cs.overflowY)) {
+            node.scrollTop = node.scrollHeight;
+            return;
+          }
+          el = el.parentElement;
         }
       }
-      for (const el of scrollers) (el as HTMLElement).scrollTop = (el as HTMLElement).scrollHeight;
-      window.scrollTo(0, document.body.scrollHeight);
-    }).catch(() => undefined);
+    }, selectors).catch(() => undefined);
   }
 
   /**
