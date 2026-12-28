@@ -42,16 +42,6 @@ export class CaptchaError extends WebPilotError {
   }
 }
 
-export class RateLimitError extends WebPilotError {
-  /** 剩余秒数（当前只有每日轮次护栏会用到）。 */
-  readonly retryAfterS?: number | undefined;
-  constructor(message: string, retryAfterS?: number) {
-    super("RATE_LIMIT", message);
-    this.name = "RateLimitError";
-    this.retryAfterS = retryAfterS;
-  }
-}
-
 export class SelectorError extends WebPilotError {
   constructor(message: string) {
     super("SELECTOR_MISS", message);

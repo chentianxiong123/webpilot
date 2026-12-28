@@ -1,12 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { loadAppConfigFile, type ChatPlatformConfig, type RateLimitConfig } from "./config.ts";
+import { loadAppConfigFile, type ChatPlatformConfig } from "./config.ts";
 import { buildOpenAiToolCall, parseToolBlocks } from "./tool_format.ts";
 import { OpenAiServer, type ServerOptions } from "./server.ts";
 import { setLogger } from "./log.ts";
 import { UsageLedger } from "./usage.ts";
 import { TargetSupervisor } from "./targets.ts";
-import { RATE_LIMIT_DEFAULTS } from "./rate_limits.ts";
 import { ProfileManager } from "./profiles.ts";
 import { SessionPool, sessionKey } from "./sessions.ts";
 import { moveWindowOffscreen, waitForCdp } from "./browser.ts";
@@ -17,11 +16,7 @@ function usage(): void {
 用法:
   node src/cli.ts parse <file>
   node src/cli.ts serve --platform <platform.json> --cdp <url> [--state-dir state] [--port 8787] [--token KEY]
-      [--max-rounds-per-day N]
-      [--ask-interval-min-ms N] [--ask-interval-max-ms N]
   node src/cli.ts serve --config <config.json> [--cdp <url>] [--state-dir state] [--port 8787] [--token KEY]
-      [--max-rounds-per-day N]
-      [--ask-interval-min-ms N] [--ask-interval-max-ms N]
   node src/cli.ts profiles list --root <dir>
   node src/cli.ts profiles create --root <dir> <name>
   node src/cli.ts profiles inspect --root <dir> <name>
@@ -167,17 +162,11 @@ async function main(): Promise<void> {
     const platforms: ChatPlatformConfig[] = [];
     let configCdp: string | undefined;
     let configState: string | undefined;
-    let configRateLimit: RateLimitConfig = {};
     for (const file of files) {
       const loaded = await loadAppConfigFile(file);
       platforms.push(...loaded.platforms);
       configCdp = loaded.cdp_url ?? configCdp;
       configState = loaded.state_dir ?? configState;
-      if (loaded.rate_limit) {
-        if (loaded.rate_limit.max_rounds_per_day !== undefined) configRateLimit.max_rounds_per_day = loaded.rate_limit.max_rounds_per_day;
-        if (loaded.rate_limit.ask_interval_min_ms !== undefined) configRateLimit.ask_interval_min_ms = loaded.rate_limit.ask_interval_min_ms;
-        if (loaded.rate_limit.ask_interval_max_ms !== undefined) configRateLimit.ask_interval_max_ms = loaded.rate_limit.ask_interval_max_ms;
-      }
     }
     const keys = new Set(platforms.map((p) => p.key));
     if (keys.size !== platforms.length) throw new Error("多个配置中存在重复平台 key");
@@ -188,30 +177,10 @@ async function main(): Promise<void> {
     const host = optionValue(rest, "--host");
     const usageInResponse = !rest.includes("--no-usage");
     const token = optionValue(rest, "--token");
-    const maxRoundsRaw = optionValue(rest, "--max-rounds-per-day");
-    const rateLimit: RateLimitConfig = { ...configRateLimit };
-    if (maxRoundsRaw !== undefined) {
-      const n = Number(maxRoundsRaw);
-      if (!Number.isFinite(n) || n < 0) throw new Error("--max-rounds-per-day 必须是非负数字");
-      rateLimit.max_rounds_per_day = n;
-    }
-    // 提问前随机间隔（老项目 min_interval/max_interval，设置里 2~9 秒）
-    const intervalMinRaw = optionValue(rest, "--ask-interval-min-ms");
-    const intervalMaxRaw = optionValue(rest, "--ask-interval-max-ms");
-    for (const [flag, raw, field] of [
-      ["--ask-interval-min-ms", intervalMinRaw, "ask_interval_min_ms"],
-      ["--ask-interval-max-ms", intervalMaxRaw, "ask_interval_max_ms"],
-    ] as const) {
-      if (raw === undefined) continue;
-      const n = Number(raw);
-      if (!Number.isFinite(n) || n < 0) throw new Error(`${flag} 必须是非负数字`);
-      rateLimit[field] = n;
-    }
     const supervisor = new TargetSupervisor({
       cdpUrl,
       platforms,
       stateDir,
-      ...(Object.keys(rateLimit).length > 0 ? { rateLimit } : {}),
     });
     await supervisor.start();
     const server = new OpenAiServer({
@@ -226,12 +195,6 @@ async function main(): Promise<void> {
     setLogger((line) => console.error(`${new Date().toISOString().slice(11, 19)} ${line}`));
     const base = await server.listen();
     console.log(`webpilot OpenAI API: ${base}/v1`);
-    // 把护栏参数打在日志里：撞上限时一眼能看出是多少、在哪。
-    console.log(
-      `限速：每日 ${rateLimit.max_rounds_per_day ?? RATE_LIMIT_DEFAULTS.max_rounds_per_day} 轮 / `
-      + `提问间隔 ${rateLimit.ask_interval_min_ms ?? 0}~${rateLimit.ask_interval_max_ms ?? 0}ms，`
-      + `计数文件 ${stateDir}/limits.json`,
-    );
     return;
   }
   if (command !== "parse") {

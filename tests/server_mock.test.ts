@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { OpenAiServer, buildPagePrompt } from "../src/server.ts";
-import { BrowserError, CaptchaError, LoginExpiredError, RateLimitError, SessionLostError, WebPilotError } from "../src/errors.ts";
+import { BrowserError, CaptchaError, LoginExpiredError, SessionLostError, WebPilotError } from "../src/errors.ts";
 
 async function start(
   opts: {
     token?: string;
-    rateLimit?: boolean;
     answer?: string;
     fail?: Error;
     answers?: string[];
@@ -28,7 +27,6 @@ async function start(
       ask: async (platform, text, _stage, _sessionId, askOpts) => {
         prompts.push({ platform, text });
         calls.push({ text });
-        if (opts.rateLimit) throw new RateLimitError("cooling", 30);
         if (opts.fail) throw opts.fail;
         const answer = opts.answersFor ? opts.answersFor(text) : (queue.shift() ?? opts.answer ?? `answer:${text}`);
         // 模拟真流式：把整段回答当一次增量吐出去
@@ -271,18 +269,6 @@ test("server: 非法请求/未知模型/未知路由明确报错", async () => {
   }
 });
 
-test("server: RateLimitError → 429", async () => {
-  const { base, server } = await start({ rateLimit: true });
-  try {
-    const res = await fetch(`${base}/v1/chat/completions`, {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model: "mock", messages: [{ role: "user", content: "x" }] }),
-    });
-    assert.equal(res.status, 429);
-  } finally {
-    await server.close();
-  }
-});
 
 test("server: 失败路径明确报错（缺 tab/验证码/掉登录/会话丢失/未知错误）", async () => {
   const cases: Array<{ error: Error; status: number; needle: string }> = [
@@ -440,24 +426,6 @@ test("server: x-session-id 脏值直接 400（不许把垃圾写进账本）", a
 });
 
 test("server: 所有错误强制停——x-should-retry: false，不写 retry-after，message 不带可重试模式词", async () => {
-  // 429：冷却 → 失败态，不给退避依据
-  const { base, server } = await start({ rateLimit: true });
-  try {
-    const res = await fetch(`${base}/v1/chat/completions`, {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model: "mock", messages: [{ role: "user", content: "x" }] }),
-    });
-    assert.equal(res.status, 429);
-    assert.equal(res.headers.get("x-should-retry"), "false", "强制不重试");
-    assert.equal(res.headers.get("retry-after"), null, "不写 retry-after");
-    const body = await res.json() as any;
-    assert.equal(body.error.code, "RATE_LIMIT");
-    assert.ok(!/server.?error|rate.?limit|too many requests|overloaded|timeout/i.test(body.error.message),
-      "message 不带可重试模式词");
-  } finally {
-    await server.close();
-  }
-
   // 500：网页侧失败 → 失败态，不给退避依据
   const { base: base2, server: server2 } = await start({
     fail: new BrowserError("平台 mock 没有打开的 tab"),

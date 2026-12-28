@@ -4,9 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { KeyedMutex } from "../src/locks.ts";
-import { PlatformRateLimiter } from "../src/rate_limits.ts";
 import { ProfileManager } from "../src/profiles.ts";
-import { RateLimitError, WebPilotError } from "../src/errors.ts";
+import { WebPilotError } from "../src/errors.ts";
 import { SessionPool } from "../src/sessions.ts";
 import { runWithHeal } from "../src/targets.ts";
 import { FileMutex } from "../src/file_lock.ts";
@@ -39,49 +38,7 @@ test("KeyedMutex: 任务抛错后释放锁", async () => {
   assert.equal(await mutex.run("k", async () => "ok"), "ok");
 });
 
-test("RateLimiter: 每日上限、跨天重置、持久化（没有冷却这回事）", async () => {
-  const dir = await tmp();
-  try {
-    let now = 1_000_000;
-    const limiter = new PlatformRateLimiter(dir, () => now);
-    await limiter.assertAvailable("p", { max_rounds_per_day: 2 });
-    await limiter.recordSuccess("p");
-    await limiter.assertAvailable("p", { max_rounds_per_day: 2 });
-    await limiter.recordSuccess("p");
-    await assert.rejects(() => limiter.assertAvailable("p", { max_rounds_per_day: 2 }), RateLimitError);
-    // 换个进程读同一个文件：账还在
-    const limiter2 = new PlatformRateLimiter(dir, () => now);
-    await assert.rejects(() => limiter2.assertAvailable("p", { max_rounds_per_day: 2 }), /上限/);
-    // 跨天归零
-    now += 86_400_000;
-    await limiter2.assertAvailable("p", { max_rounds_per_day: 2 });
-    // 失败不写任何东西：不冷却、不涨轮次
-    await limiter2.recordSuccess("p");
-    const status = await limiter2.status();
-    assert.deepEqual(status, { daily: { p: 1 } });
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
 
-test("提问前随机间隔：0 = 不等；设了就在两次提问之间等一段", async () => {
-  const dir = await tmp();
-  try {
-    const limiter = new PlatformRateLimiter(dir);
-    assert.equal(await limiter.waitAskInterval("p"), 0, "默认不等");
-    assert.equal(await limiter.waitAskInterval("p", { ask_interval_min_ms: 0, ask_interval_max_ms: 0 }), 0);
-    assert.equal(await limiter.waitAskInterval("p", { ask_interval_min_ms: 80, ask_interval_max_ms: 80 }), 0, "第一次没有上一次");
-    const t0 = Date.now();
-    const second = await limiter.waitAskInterval("p", { ask_interval_min_ms: 80, ask_interval_max_ms: 80 });
-    assert.ok(Date.now() - t0 >= 60, `要等够：${second}`);
-    // 不同平台各自算
-    const t1 = Date.now();
-    assert.equal(await limiter.waitAskInterval("q", { ask_interval_min_ms: 80, ask_interval_max_ms: 80 }), 0);
-    assert.ok(Date.now() - t1 < 60, "别的平台不该被拖");
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
 
 test("ProfileManager: 创建/列出/检查/大小；拒绝删除", async () => {
   const dir = await tmp();
@@ -103,39 +60,7 @@ test("ProfileManager: 创建/列出/检查/大小；拒绝删除", async () => {
   }
 });
 
-test("RateLimiter: 不同平台并发记录不丢更新", async () => {
-  const dir = await tmp();
-  try {
-    const limiter = new PlatformRateLimiter(dir, () => 1_000_000);
-    await Promise.all([
-      limiter.recordSuccess("a"),
-      limiter.recordSuccess("b"),
-      limiter.recordSuccess("c"),
-      limiter.recordSuccess("d"),
-    ]);
-    const status = await limiter.status();
-    assert.deepEqual(status.daily, { a: 1, b: 1, c: 1, d: 1 });
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
 
-test("跨进程状态锁：两个 limiter 实例并发写 limits.json 不丢更新", async () => {
-  const dir = await tmp();
-  try {
-    const a = new PlatformRateLimiter(dir, () => 1_000_000);
-    const b = new PlatformRateLimiter(dir, () => 1_000_000);
-    await Promise.all([
-      ...Array.from({ length: 10 }, () => a.recordSuccess("p")),
-      ...Array.from({ length: 10 }, () => b.recordSuccess("p")),
-    ]);
-    const status = await a.status();
-    assert.equal(status.daily.p, 20);
-    assert.deepEqual((await readdir(dir)).filter((f) => f.includes(".tmp") || f.endsWith(".lock")), []);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
 
 test("跨进程状态锁：并发写 session 文件不损坏 JSON", async () => {
   const dir = await tmp();

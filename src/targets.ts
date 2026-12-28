@@ -11,7 +11,6 @@ import { log } from "./log.ts";
 export type SetupStage = keyof SessionSetup;
 import { BrowserError, WebPilotError } from "./errors.ts";
 import { KeyedMutex } from "./locks.ts";
-import { PlatformRateLimiter } from "./rate_limits.ts";
 
 
 export interface ChatResult {
@@ -82,7 +81,6 @@ export interface TargetSupervisorOptions {
   cdpUrl: string;
   platforms: ChatPlatformConfig[];
   stateDir: string;
-  rateLimit?: { max_rounds_per_day?: number };
   pollIntervalMs?: number;
   /** 发现 tab 停在平台首页而状态里有 cid 时，自动回到那个会话（默认 true）。 */
   autoResume?: boolean;
@@ -100,7 +98,6 @@ export class TargetSupervisor {
   private targets = new Map<string, TargetRuntime>();
   private readonly sessions: SessionPool;
   private locks = new KeyedMutex();
-  private limiter: PlatformRateLimiter;
   private timer: NodeJS.Timeout | null = null;
   private missing = new Set<string>();
   /** 已经自动开过 tab 的平台（每平台只开一次）。 */
@@ -114,7 +111,6 @@ export class TargetSupervisor {
     if (opts.platforms.length === 0) throw new BrowserError("至少需要一个平台配置");
     this.opts = opts;
     this.sessions = new SessionPool(opts.stateDir);
-    this.limiter = new PlatformRateLimiter(opts.stateDir);
   }
 
   async start(): Promise<void> {
@@ -358,9 +354,6 @@ export class TargetSupervisor {
     if (!target) throw new BrowserError(`平台 ${platformKey} 没有打开的 tab`);
     const key = sessionKey(platformKey, sessionId);
     return await this.locks.run(platformKey, async () => {
-      await this.limiter.assertAvailable(platformKey, this.opts.rateLimit);
-      const waited = await this.limiter.waitAskInterval(platformKey, this.opts.rateLimit);
-      if (waited > 0) log(`  ${platformKey} 提问前随机间隔 ${waited}ms（老项目那套）`);
       target.busy = true;
       target.last_error = "";
       // 共用一台电脑时：bringToFront 会把用户正在看的 tab 切走。先记下来，答完切回去。
@@ -472,7 +465,6 @@ export class TargetSupervisor {
           ...(stage === "identity" ? { title: text.split("\n")[0] ?? "" } : {}),
         });
         target.calls = entry.calls;
-        await this.limiter.recordSuccess(platformKey);
         return { answer, cid, url, cachedTokens };
       } catch (error) {
         target.last_error = error instanceof Error ? error.message : String(error);

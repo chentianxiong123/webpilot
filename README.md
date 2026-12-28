@@ -32,7 +32,6 @@ webpilot 解析成 `assistant.tool_calls` 返回 → **外部客户端自己执�
 | `src/compaction_guard.ts` | 压缩请求识别（`isSummaryRequest`）：认出来就回空给 pi |
 | `src/protocol_guard.ts` | 识别外来的工具调用写法（用于浏览器内纠正一次） |
 | `src/usage.ts` | 字符估算 + 账本（`state_dir/usage.json`，带 `schema_version`） |
-| `src/rate_limits.ts` | 每日轮次护栏（默认 1000）+ 提问前随机间隔。没有冷却 |
 | `src/locks.ts` / `src/file_lock.ts` | 平台整轮锁 / 跨进程文件锁 + 原子写 |
 | `src/profiles.ts` | Chrome profile 管理；缓存物理隔离（`--disk-cache-dir`） |
 | `src/cli.ts` | `parse` / `serve` / `profiles` / `sessions` / `usage` |
@@ -87,7 +86,7 @@ npm test                 # 518 个离线测试（mock 网页 + 真 Chrome headle
 
 node src/cli.ts serve --platform platform.newapi.json --cdp http://127.0.0.1:9222 \
   --port 8787 [--host 0.0.0.0] [--token KEY] [--state-dir state] \
-  [--max-rounds-per-day 1000] [--platform-cooldown-s 300] [--no-usage]
+  [--no-usage]
 
 node src/cli.ts profiles list --root ./profiles
 node src/cli.ts profiles launch --root ./profiles --port 9222 alice [--headless] [--visible]

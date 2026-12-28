@@ -48,7 +48,6 @@ async function main(): Promise<void> {
   if (!model.includes(MODEL)) problems.push(`当前模型 ${JSON.stringify(model)} 不是 ${MODEL}（用 --model 或页面里切换）`);
 
   const bubbles = await page.locator(".is-assistant div.size-full.min-w-0.text-pretty").count();
-  const limits = await readJson(join(STATE_DIR, "limits.json"));
   const usage = await readJson(join(STATE_DIR, "usage.json"));
 
   console.log(JSON.stringify({
@@ -65,7 +64,6 @@ async function main(): Promise<void> {
     clear_button: clearVisible,
     assistant_bubbles: bubbles,
     state_dir: STATE_DIR,
-    limits,
     usage,
     problems,
   }, null, 2));

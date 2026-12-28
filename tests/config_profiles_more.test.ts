@@ -93,25 +93,20 @@ test("config: selectorCandidates 支持字符串/分号/数组并去重去空", 
   assert.deepEqual(selectorCandidates(undefined), []);
 });
 
-test("config: rate_limit 解析与校验（CLI/supervisor 能拿到）", async () => {
+test("config: rate_limit 已废除——配置里还写着就直接报错", async () => {
   const { parseAppConfig } = await import("../src/config.ts");
   const basePlatform = {
     key: "p1", url: "http://x/", page_url_contains: "http://x/",
     input_selector: "#in", message_selector: "#msg",
     conversation_mode: "none",
   };
-  const parsed = parseAppConfig({
-    platforms: [basePlatform],
-    rate_limit: { max_rounds_per_day: 5, ask_interval_min_ms: 2000, ask_interval_max_ms: 9000 },
-  });
-  assert.deepEqual(parsed.rate_limit, { max_rounds_per_day: 5, ask_interval_min_ms: 2000, ask_interval_max_ms: 9000 });
-  const empty = parseAppConfig({ platforms: [basePlatform] });
-  assert.equal(empty.rate_limit, undefined);
-  assert.throws(() => parseAppConfig({ platforms: [basePlatform], rate_limit: [] }), /rate_limit 必须是对象/);
-  assert.throws(() => parseAppConfig({ platforms: [basePlatform], rate_limit: { max_rounds_per_day: -1 } }), /非负数字/);
-  // 冷却已废除：老配置里还写着就直接报错，不许静默忽略
+  parseAppConfig({ platforms: [basePlatform] });
   assert.throws(
-    () => parseAppConfig({ platforms: [basePlatform], rate_limit: { platform_cooldown_s: 300 } }),
+    () => parseAppConfig({ platforms: [basePlatform], rate_limit: { max_rounds_per_day: 5 } }),
+    /已废除/,
+  );
+  assert.throws(
+    () => parseAppConfig({ platforms: [basePlatform], rate_limit: { ask_interval_min_ms: 2000, ask_interval_max_ms: 9000 } }),
     /已废除/,
   );
 });

@@ -229,43 +229,14 @@ export function validatePlatformConfig(cfg: ChatPlatformConfig): ChatPlatformCon
   return cfg;
 }
 
-export interface RateLimitConfig {
-  max_rounds_per_day?: number;
-  ask_interval_min_ms?: number;
-  ask_interval_max_ms?: number;
-}
-
 export interface AppRuntimeConfig {
   cdp_url?: string;
   state_dir?: string;
-  rate_limit?: RateLimitConfig;
   platforms: ChatPlatformConfig[];
 }
 
-function parseRateLimit(raw: unknown): RateLimitConfig {
-  if (raw === undefined) return {};
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error("rate_limit 必须是对象");
-  const obj = raw as Record<string, unknown>;
-  // 冷却已经废除（失败就报错，不自动停摆）。老配置里还留着这行会让人以为它在生效。
-  if (obj.platform_cooldown_s !== undefined) {
-    throw new Error("rate_limit.platform_cooldown_s 已废除（没有冷却机制了），把这一行删掉");
-  }
-  const out: RateLimitConfig = {};
-  if (obj.max_rounds_per_day !== undefined) {
-    if (typeof obj.max_rounds_per_day !== "number" || !Number.isFinite(obj.max_rounds_per_day) || obj.max_rounds_per_day < 0) {
-      throw new Error("rate_limit.max_rounds_per_day 必须是非负数字");
-    }
-    out.max_rounds_per_day = obj.max_rounds_per_day;
-  }
-  for (const field of ["ask_interval_min_ms", "ask_interval_max_ms"] as const) {
-    const value = obj[field];
-    if (value === undefined) continue;
-    if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
-      throw new Error(`rate_limit.${field} 必须是非负数字`);
-    }
-    out[field] = value;
-  }
-  return out;
+function rejectRateLimit(raw: unknown): void {
+  if (raw !== undefined) throw new Error("rate_limit 已废除（每日轮次护栏和提问间隔都删了），把这一节删掉");
 }
 
 function assertUniquePlatforms(platforms: ChatPlatformConfig[]): ChatPlatformConfig[] {
@@ -286,11 +257,10 @@ export function parseAppConfig(raw: unknown): AppRuntimeConfig {
   const obj = raw as Record<string, unknown>;
   if ("platforms" in obj && !Array.isArray(obj.platforms)) throw new Error("platforms 必须是数组");
   if (Array.isArray(obj.platforms)) {
-    const rateLimit = parseRateLimit(obj.rate_limit);
+    rejectRateLimit(obj.rate_limit);
     return {
       ...(typeof obj.cdp_url === "string" ? { cdp_url: obj.cdp_url } : {}),
       ...(typeof obj.state_dir === "string" ? { state_dir: obj.state_dir } : {}),
-      ...(Object.keys(rateLimit).length > 0 ? { rate_limit: rateLimit } : {}),
       platforms: assertUniquePlatforms(obj.platforms.map((item) => validatePlatformConfig(item as ChatPlatformConfig))),
     };
   }

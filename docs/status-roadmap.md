@@ -82,7 +82,7 @@
 
 ## 5. 调度与账
 
-- 每日轮次护栏 1000（`limits.json`）；跨进程文件锁 + 原子写。**没有失败冷却**（失败就报错，不自动停摆）
+- 跨进程文件锁 + 原子写。没有限速
 - `usage.json` 四字段 + `schema_version`；**逐轮记，抛错那轮也记**（回答按 0 算）
 - 缓存前缀 = 我们自己逐轮累加的 `context_tokens`（不量 DOM：站点虚拟化、折叠、不渲染思考区，DOM 只能是下限）
 - 失败一律显式：`BrowserError` / `SelectorError` / `SessionLostError` / `LoginExpiredError` /
@@ -99,7 +99,7 @@
 
 ```bash
 node src/cli.ts serve --platform <p.json> --cdp <url> [--port] [--host] [--token] [--state-dir]
-                        [--max-rounds-per-day] [--platform-cooldown-s] [--no-usage]
+                        [--no-usage]
 node src/cli.ts profiles list|create|inspect|launch --root <dir> [name] [--port] [--headless] [--visible]
 node src/cli.ts sessions [list] --state-dir state [--platform k]
 node src/cli.ts sessions clear --state-dir state (--platform k | --key 平台#会话id)
@@ -139,8 +139,7 @@ WEBPILOT_CAPTURE_DIR=/tmp/webpilot-capture node src/cli.ts serve ...
 
 | 状态 | 含义 | 错误 |
 |---|---|---|
-| 400 | 客户端请求侧问题 | 协议跑偏（`PROTOCOL_VIOLATION`）、`TOOL_CHOICE_REQUIRED`、`COMPACTION_UNBOUND`、`BAD_SESSION_ID`、脏 `x-session-id` |
-| 429 | 每日轮次护栏 | `RateLimitError` |
+| 400 | 客户端请求侧问题 | 协议跑偏（`PROTOCOL_VIOLATION`）、`TOOL_CHOICE_REQUIRED`、`BAD_SESSION_ID`、脏 `x-session-id` |
 | 500 | 网关/网页侧失败（不是客户端请求错了） | `BrowserError` / `SessionLostError` / `CaptchaError` / `LoginExpiredError` / `UploadError` / `SelectorError` / `TIMEOUT` / `SEND_FAILED`（点了发送但页面没出现新气泡，6 秒内报，不干等超时） |
 
 未知错误一律 500，**保留原消息**，不静默吞。

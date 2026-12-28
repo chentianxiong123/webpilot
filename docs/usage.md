@@ -77,7 +77,7 @@
 rm state/usage.json     # 下次记账自己重建
 ```
 
-会话账（`sessions.json`）、限速（`limits.json`）一样：重置时一起清，别把上一轮的轮数带过来。
+会话账（`sessions.json`）一样：重置时一起清，别把上一轮的轮数带过来。
 
 ## 明确不估算的部分
 
@@ -90,11 +90,7 @@ rm state/usage.json     # 下次记账自己重建
 
 ## 与限速的关系
 
-每日轮次默认 1000（护栏，不是业务限额），撞上了报
-`平台 X 今日轮次已达上限 N`；计数在 `state_dir/limits.json`，要清零就把 `daily` 置空。
-
-`rate_limit.max_rounds_per_day` 按**轮次**卡，不按 token 卡；账本只用于观察消耗，
-两者互不影响。
+没有限速（每日轮次护栏和提问间隔都删了）。账本只用于观察消耗。
 
 ## 口径对比：跟 New API 自己数的比一比
 
