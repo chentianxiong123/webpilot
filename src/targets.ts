@@ -1,6 +1,6 @@
 /** 按平台发现现有 tab，attach/detach 并串行化同平台任务。绝不新开 tab。 */
 import type { BrowserContext, Page } from "playwright";
-import { CdpSession, activeOtherPage, checkFingerprint } from "./browser.ts";
+import { CdpSession, checkFingerprint } from "./browser.ts";
 import type { UploadPayload } from "./upload.ts";
 import { PlaywrightChatPage } from "./chatpage.ts";
 import type { ChatPlatformConfig } from "./config.ts";
@@ -356,8 +356,6 @@ export class TargetSupervisor {
     return await this.locks.run(platformKey, async () => {
       target.busy = true;
       target.last_error = "";
-      // 共用一台电脑时：bringToFront 会把用户正在看的 tab 切走。先记下来，答完切回去。
-      const userTab = await activeOtherPage(this.cdp?.pages() ?? [], target.page).catch(() => null);
       try {
         const t0 = Date.now();
         await target.chat.waitReady();
@@ -471,8 +469,6 @@ export class TargetSupervisor {
         throw error;
       } finally {
         target.busy = false;
-        // 答完把用户自己的 tab 还给他（我们只在他背后问了一句）
-        if (userTab) await userTab.bringToFront().catch(() => undefined);
       }
     });
   }

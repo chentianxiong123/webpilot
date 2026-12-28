@@ -36,20 +36,6 @@ export async function checkFingerprint(page: Page): Promise<void> {
   }
 }
 
-/** 用户当前正在看的那个 tab（我们自己操作的 tab 除外）：切回来用。 */
-export async function activeOtherPage(pages: Page[], mine: Page): Promise<Page | null> {
-  for (const page of pages) {
-    if (page === mine || page.isClosed()) continue;
-    try {
-      const visible = await page.evaluate(() => document.visibilityState === "visible");
-      if (visible) return page;
-    } catch {
-      // 页面可能正在导航，跳过
-    }
-  }
-  return null;
-}
-
 export class CdpSession {
   private browser: Browser | null = null;
   private context: BrowserContext | null = null;
