@@ -1163,35 +1163,6 @@ suite("browser: 列表/标题还原成 markdown（站点圆点是 CSS ::marker�
   }
 });
 
-suite("browser: 站点只开了个空的回答气泡 → 20s 内早报 NO_ANSWER_STARTED，不等满 answer_timeout", async () => {
-  site.defaultReply = "这条不会被写出来";
-  site.emptyAnswer = true;
-  try {
-    const chat = new PlaywrightChatPage(
-      page,
-      platform({ first_answer_timeout_ms: 600, answer_timeout_ms: 30_000 }),
-    );
-    await chat.waitReady();
-    const t0 = Date.now();
-    await assert.rejects(
-      async () => {
-        await chat.send("上游会不会回？");
-        await chat.waitAnswerStream("上游会不会回？", () => undefined);
-      },
-      (error: unknown) => {
-        assert.ok(error instanceof WebPilotError);
-        assert.equal(error.code, "NO_ANSWER_STARTED");
-        assert.match(error.message, /一个字都没写/);
-        return true;
-      },
-    );
-    const cost = Date.now() - t0;
-    assert.ok(cost < 10_000, `要在 10s 内报出来（实际 ${cost}ms），不许等满 30s`);
-  } finally {
-    site.emptyAnswer = false;
-  }
-});
-
 suite("browser: 平台没有 tab 时自动开一个（老项目 hub._ensure_page_locked 那套）", async () => {
   const dir = await mkdtemp(join(tmpdir(), "webpilot-sup-open-"));
   const absent = platform({ key: "autopen", url: `${base}/?slot=autopen`, page_url_contains: "?slot=autopen" });

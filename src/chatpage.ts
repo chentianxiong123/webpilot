@@ -1435,7 +1435,6 @@ export class PlaywrightChatPage {
       doneText: cfg.done_text ?? "",
       needStable,
       settleMs,
-      firstAnswerMs: cfg.first_answer_timeout_ms,
       thinkingSelector: selectorCandidates(cfg.thinking_selectors ?? []).join(","),
       // send() 已经确认新气泡出现，这里不再自己判一遍
       assumeSent: true,
@@ -1462,13 +1461,6 @@ export class PlaywrightChatPage {
     const where = `平台 ${this.config.key}`;
     if (result.state === "captcha") {
       throw new CaptchaError(`${where} 等回答期间弹出安全验证，这一轮不算`);
-    }
-    if (result.state === "no_start") {
-      throw new WebPilotError(
-        "NO_ANSWER_STARTED",
-        `平台 ${this.config.key} 的消息已经进会话，但 ${this.cfg().first_answer_timeout_ms}ms 内站点一个字都没写`
-        + "（只开了个空的回答气泡）：上游没回，或被限流。",
-      );
     }
     if (result.state !== "done") {
       const detail = result.state === "timeout"
@@ -1528,19 +1520,11 @@ export class PlaywrightChatPage {
       doneText: cfg.done_text ?? "",
       needStable,
       settleMs,
-      firstAnswerMs: cfg.first_answer_timeout_ms,
     });
     const result = await awaitAnswer(this.page, timeout);
     const where = `平台 ${this.config.key}`;
     if (result.state === "captcha") {
       throw new CaptchaError(`${where} 等回答期间弹出安全验证，这一轮不算`);
-    }
-    if (result.state === "no_start") {
-      throw new WebPilotError(
-        "NO_ANSWER_STARTED",
-        `平台 ${this.config.key} 的消息已经进会话，但 ${this.cfg().first_answer_timeout_ms}ms 内站点一个字都没写`
-        + "（只开了个空的回答气泡）：上游没回，或被限流。",
-      );
     }
     if (result.state !== "done") {
       const detail = result.state === "timeout"

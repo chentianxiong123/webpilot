@@ -53,7 +53,7 @@ export interface TargetStatus {
  * 不在这里的一律不重试：SelectorError（配置错）、CaptchaError、LoginExpiredError、
  * SessionLostError、PROTOCOL_VIOLATION、ANSWER_TRUNCATED——重试也只会再来一遍。
  */
-const HEALABLE_ROUND = new Set(["TIMEOUT", "SEND_FAILED", "NO_ANSWER_STARTED"]);
+const HEALABLE_ROUND = new Set(["TIMEOUT", "SEND_FAILED"]);
 
 /**
  * 整轮自愈：只对 `HEALABLE_ROUND` 里的错误码重试 **1 次**，不循环。

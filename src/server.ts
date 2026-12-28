@@ -554,7 +554,7 @@ function httpStatusFor(error: unknown): number {
   if (error instanceof BrowserError || error instanceof SessionLostError
     || error instanceof CaptchaError || error instanceof LoginExpiredError
     || error instanceof UploadError || error instanceof SelectorError) return 500;
-  if (error instanceof WebPilotError && (error.code === "TIMEOUT" || error.code === "NO_ANSWER_STARTED")) return 500;
+  if (error instanceof WebPilotError && error.code === "TIMEOUT") return 500;
   if (error instanceof WebPilotError) return 400;
   return 500;
 }

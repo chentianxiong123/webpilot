@@ -129,14 +129,6 @@ test("整轮自愈：只对页面僵死类重试 1 次，不循环、配置错�
   }), /发不出去/);
   assert.equal(calls, 2);
 
-  // 站点没开始生成也算可自愈
-  calls = 0;
-  assert.equal(await runWithHeal("p", async () => {
-    calls += 1;
-    if (calls === 1) throw new WebPilotError("NO_ANSWER_STARTED", "空气泡");
-    return 1;
-  }), 1);
-  assert.equal(calls, 2);
 });
 
 test("整轮自愈：已经往客户端吐过流就不再重试（否则会吐重复内容）", async () => {

@@ -23,11 +23,6 @@ export class MockChatSite {
   maxRows = 0;
   /** 模拟静默发送失败：点了发送但页面上什么都不出现 */
   dropSends = false;
-  /**
-   * 模拟真机踩过的「上游没回」：站点收下消息、挂了个**空的**回答气泡，然后什么都不写。
-   * 这时候我们的回答选择器根本看不到东西，只能靠 first_answer_timeout_ms 早报。
-   */
-  emptyAnswer = false;
   /** 模拟 CodeMirror 代码块：带行号栏和语言标签栏（真实站点会这样） */
   codeMirror = false;
   /** 模拟真实站点：代码块外壳（只有语言标签）先出现，正文晚一点才渲染。 */
@@ -230,8 +225,6 @@ export class MockChatSite {
         cid = data.cid;
         history.pushState({}, "", BASE + "/chat/" + cid);
         const bubble = add("assistant", "");
-        // 上游没回：气泡挂着，一个字都不写（真机的形态就是这个）
-        if (flags.emptyAnswer) { loading.style.display = "none"; return; }
         if (shellMs > 0 && codeMirrorNow && data.answer.includes(FENCE)) {
           // 真站点行为：先挂出代码块外壳（语言标签），正文过一会儿才渲染
           const lang = (data.answer.split(FENCE)[1] || "").split(NL)[0].trim() || "plaintext";
@@ -326,7 +319,6 @@ export class MockChatSite {
         thinking: this.thinking,
         sources: this.sources,
         dropSends: this.dropSends,
-        emptyAnswer: this.emptyAnswer,
       });
       return;
     }
