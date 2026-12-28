@@ -59,5 +59,6 @@
   "clear_button_selector": [
     "button.sider-add-btn",
     "text=发起新对话"
-  ]
+  ],
+  "degraded": true
 }

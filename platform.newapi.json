@@ -21,5 +21,6 @@
   "anchor_normalize": true,
   "exclude_selectors": [],
   "ready_timeout_ms": 30000,
-  "done_selector": ".is-assistant time"
+  "done_selector": ".is-assistant time",
+  "degraded": true
 }

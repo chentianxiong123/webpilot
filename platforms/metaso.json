@@ -21,5 +21,6 @@
   "anchor_normalize": true,
   "answer_max_len": 6000,
   "fallback_stable_rounds": 4,
-  "last_message_only": true
+  "last_message_only": true,
+  "degraded": true
 }

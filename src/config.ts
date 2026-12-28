@@ -41,6 +41,20 @@ export interface PlatformOptionConfig {
  * 图片上传能力：平台性质结构化进配置，
  * 由 `src/upload.ts::validateImages` 统一校验——错的上传不进浏览器。
  */
+/**
+ * 降级平台（仅测试场，没有生产价值）：
+ * newapi 游乐场、商汤、秘塔。只是分类标记，不改变运行逻辑。
+ */
+export const DEGRADED_PLATFORMS: readonly string[] = [
+  "newapi/agnes",
+  "sensetime/SenseNova-V6.5-Pro",
+  "metaso",
+];
+
+export function isDegradedPlatform(key: string): boolean {
+  return DEGRADED_PLATFORMS.includes(key);
+}
+
 export interface UploadConfig {
   /** 图片口收的后缀（小写，带点）。空 = 图片上传禁用。 */
   image_accept?: string[];
@@ -52,6 +66,8 @@ export interface ChatPlatformConfig {
   name?: string;
   /** 老项目里的实测备注（选择器怎么来的、踩过什么坑）。 */
   notes?: string;
+  /** 降级平台（仅测试场，没有生产价值）。 */
+  degraded?: boolean;
   url: string;
   /** 页面匹配（目标发现时按 URL 包含判断） */
   page_url_contains: string;
