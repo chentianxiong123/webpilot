@@ -11,35 +11,23 @@ async function start(
     fail?: Error;
     answers?: string[];
     answersFor?: (text: string) => string;
-    /** 压缩请求的指纹命中排行（假后端直接给定） */
-    ranked?: Array<{ sessionId: string; hits: number }>;
     setupTurns?: number;
-    /** 给假后端接上换会话那一套（markRotation/hasRotation/rotate） */
-    rotation?: boolean;
-    /** 给假后端接上摘要指纹（handoverHash/markHandover） */
-    handover?: boolean;
     /** 让假后端把回答当增量吐一次（模拟真流式） */
     streaming?: boolean;
-    /** 让假 rotate 抛错（模拟换会话时网页失败） */
-    failRotation?: Error;
   } = {},
 ) {
   const prompts: Array<{ platform: string; text: string }> = [];
-  const calls: Array<{ text: string; opts?: { probes?: string[]; compaction?: boolean } }> = [];
+  const calls: Array<{ text: string }> = [];
   let turns = opts.setupTurns ?? 0;
-  let rotationPending: string | null = null;
-  let handoverDone = "";
-  const rotations: Array<{ platform: string; sessionId?: string }> = [];
   const queue = [...(opts.answers ?? [])];
   const server = new OpenAiServer({
     allowOnlyPi: false,
     backend: {
       models: () => ["mock", "mock2"],
-      rankSessions: async () => opts.ranked ?? [],
       setupState: async () => ({ identity: turns >= 1, tools: turns >= 2, turns }),
       ask: async (platform, text, _stage, _sessionId, askOpts) => {
         prompts.push({ platform, text });
-        calls.push({ text, ...(askOpts ? { opts: askOpts } : {}) });
+        calls.push({ text });
         if (opts.rateLimit) throw new RateLimitError("cooling", 30);
         if (opts.fail) throw opts.fail;
         const answer = opts.answersFor ? opts.answersFor(text) : (queue.shift() ?? opts.answer ?? `answer:${text}`);
@@ -51,34 +39,10 @@ async function start(
     ...(opts.token ? { token: opts.token } : {}),
     port: 0,
   });
-  const backend = (server as unknown as { opts: { backend: Record<string, unknown> } }).opts.backend;
-  if (opts.rotation) {
-    backend.markRotation = async (_platform: string, sessionId?: string) => { rotationPending = sessionId ?? ""; };
-    backend.hasRotation = async (_platform: string, sessionId?: string) => rotationPending !== null && rotationPending === (sessionId ?? "");
-    backend.rotate = async (platform: string, sessionId?: string) => {
-      if (opts.failRotation) throw opts.failRotation;
-      rotations.push({ platform, ...(sessionId ? { sessionId } : {}) });
-      rotationPending = null;
-      turns = 0;
-    };
-  }
-  if (opts.handover) {
-    backend.handoverHash = async () => handoverDone;
-    backend.markHandover = async (_platform: string, _sessionId: string | undefined, hash: string) => {
-      handoverDone = hash;
-    };
-  }
   const base = await server.listen();
   return {
-    base, server, prompts, calls, rotations, backend,
-    isRotationPending: () => rotationPending,
+    base, server, prompts, calls,
     setTurns: (n: number) => { turns = n; },
-    setRotate: (fn: (platform: string, sessionId?: string) => Promise<void>) => { backend.rotate = fn; },
-    resetRotate: () => { backend.rotate = async (platform: string, sessionId?: string) => {
-      rotations.push({ platform, ...(sessionId ? { sessionId } : {}) });
-      rotationPending = null;
-      turns = 0;
-    }; },
   };
 }
 
@@ -459,293 +423,6 @@ function compactionBody(text = "Here is the conversation to summarize:\n\nuser: 
   });
 }
 
-test("server: 压缩请求没带 x-session-id → 按指纹找回会话，发给网页写摘要", async () => {
-  const { base, server, prompts, calls } = await start({
-    answer: "这是摘要",
-    ranked: [{ sessionId: "sid-A", hits: 5 }, { sessionId: "sid-B", hits: 1 }],
-    setupTurns: 3,
-  });
-  try {
-    const res = await fetch(`${base}/v1/chat/completions`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: compactionBody(),
-    });
-    assert.equal(res.status, 200);
-    const body = await res.json() as any;
-    assert.equal(body.choices[0].message.content, "这是摘要");
-    assert.equal(prompts.length, 1, "压缩只发一次，不重发、不补设定");
-    assert.match(prompts[0]!.text, /阅读全文/);
-    assert.equal(calls[0]!.opts?.compaction, true, "标成压缩轮：不计轮数");
-    assert.ok((calls[0]!.opts?.probes ?? []).length > 0, "指纹要带给后端记账");
-  } finally {
-    await server.close();
-  }
-});
-
-test("server: turn-prefix 压缩请求发短指令，不跟历史摘要重复", async () => {
-  const { base, server, prompts } = await start({
-    answer: "这一轮开头：改压缩提示词。",
-    ranked: [{ sessionId: "sid-A", hits: 3 }],
-    setupTurns: 3,
-  });
-  try {
-    const res = await fetch(`${base}/v1/chat/completions`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: compactionBody("The messages above are earlier context from an ongoing conversation. Later messages are stored separately."),
-    });
-    assert.equal(res.status, 200);
-    assert.equal(prompts.length, 1);
-    assert.match(prompts[0]!.text, /前一段/, "turn-prefix 用短指令");
-    assert.ok(!prompts[0]!.text.includes("阅读全文"), "别让它把全量摘要再写一遍");
-  } finally {
-    await server.close();
-  }
-});
-
-test("server: update 压缩请求走全量交接指令，不算成 turn-prefix", async () => {
-  const { base, server, prompts } = await start({
-    answer: "这是更新后的摘要",
-    ranked: [{ sessionId: "sid-A", hits: 2 }],
-    setupTurns: 3,
-  });
-  try {
-    const res = await fetch(`${base}/v1/chat/completions`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: compactionBody(
-        "The messages above are NEW conversation messages to incorporate into the existing summary provided in <previous-summary> tags.",
-      ),
-    });
-    assert.equal(res.status, 200);
-    assert.match(prompts[0]!.text, /阅读全文/, "update 要全量交接指令");
-    assert.ok(!prompts[0]!.text.includes("前一段"), "别把它当 turn-prefix");
-  } finally {
-    await server.close();
-  }
-});
-
-test("server: 压缩轮打标记；下一轮带 <summary> 才换会话，摘要拼进开场", async () => {
-  const { base, server, prompts, rotations, isRotationPending } = await start({
-    answer: "好",
-    ranked: [{ sessionId: "sid-A", hits: 3 }],
-    setupTurns: 3,
-    rotation: true,
-  });
-  try {
-    // ① 压缩请求：写摘要 + 打标记，但**不清页面**
-    const compacted = await fetch(`${base}/v1/chat/completions`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: compactionBody(),
-    });
-    assert.equal(compacted.status, 200);
-    assert.equal(rotations.length, 0, "压缩轮不许换会话（第二个压缩请求还要靠旧页面的指纹）");
-    assert.equal(isRotationPending(), "sid-A", "标记要挂在压缩时绑定的 session id 上");
-
-    // ② pi 压缩后第一轮：带 <summary> 的 user 消息
-    const marker = "The conversation history before this point was compacted into the following summary:";
-    const res = await fetch(`${base}/v1/chat/completions`, {
-      method: "POST",
-      // 压缩后依旧是以前那个 session id：这就是它该换会话的依据
-      headers: { "content-type": "application/json", "x-session-id": "sid-A" },
-      body: JSON.stringify({
-        model: "mock",
-        tools,
-        messages: [
-          { role: "user", content: `${marker}\n\n<summary>\n目标：把压缩提示词改成交接摘要\n</summary>` },
-          { role: "user", content: "接着改 chatpage 的换会话" },
-        ],
-      }),
-    });
-    assert.equal(res.status, 200);
-    assert.equal(rotations.length, 1, "换会话只做一次");
-    // 0→1 发「摘要 + 用户的话 + 身份 + 工具说明」合并一轮
-    const first = prompts.map((item) => item.text).find((text) => text.includes("你帮我忙。"))!;
-    assert.match(first, /接着上面这段继续做/);
-    assert.match(first, /把压缩提示词改成交接摘要/, "摘要要带进去");
-    assert.match(first, /接着改 chatpage 的换会话/, "用户的话要带进去");
-    assert.match(first, /你帮我忙。/, "账本归零 → 重新发身份");
-    assert.match(first, /好的，给你工具：bash/, "账本归零 → 重新发工具说明");
-    assert.equal(isRotationPending(), null, "标记用掉就清");
-  } finally {
-    await server.close();
-  }
-});
-
-test("server: 带 <summary> 的请求总是换会话，摘要拼开场", async () => {
-  const { base, server, prompts, rotations } = await start({ answer: "好", setupTurns: 3, rotation: true });
-  try {
-    const marker = "The conversation history before this point was compacted into the following summary:";
-    const res = await fetch(`${base}/v1/chat/completions`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        model: "mock",
-        messages: [
-          { role: "user", content: `${marker}\n\n<summary>\n旧摘要\n</summary>` },
-          { role: "user", content: "接着做下一件事" },
-        ],
-      }),
-    });
-    assert.equal(res.status, 200);
-    assert.equal(rotations.length, 1, "带 summary 就换会话");
-    assert.ok(prompts.at(-1)!.text.includes("接着上面这段继续做"), "摘要拼开场");
-    assert.ok(prompts.at(-1)!.text.includes("旧摘要"), "摘要内容拼进开场");
-    assert.ok(!prompts.at(-1)!.text.includes("compacted into the following summary"), "summary 标记不发给网页");
-  } finally {
-    await server.close();
-  }
-});
-
-test("server: 压缩后开场带对话文本和工具调用命令，不带工具结果", async () => {
-  const { base, server, prompts, rotations } = await start({ answer: "好", setupTurns: 3, rotation: true });
-  try {
-    const marker = "The conversation history before this point was compacted into the following summary:";
-    const res = await fetch(`${base}/v1/chat/completions`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        model: "mock",
-        tools,
-        messages: [
-          { role: "user", content: `${marker}\n\n<summary>\n旧摘要\n</summary>` },
-          { role: "user", content: "先看一下目录" },
-          {
-            role: "assistant",
-            content: "我看一眼。",
-            tool_calls: [{ id: "call_1", type: "function", function: { name: "bash", arguments: '{"command":"ls -la"}' } }],
-          },
-          { role: "tool", tool_call_id: "call_1", content: "总用量 12\n一大段源码 dump" },
-          { role: "assistant", content: "目录看完了。" },
-          { role: "user", content: "现在做下一件事" },
-        ],
-      }),
-    });
-    assert.equal(res.status, 200);
-    assert.equal(rotations.length, 1, "带 summary 就换会话");
-    const text = prompts.at(-1)!.text;
-    assert.ok(text.includes("旧摘要"), "摘要拼进开场");
-    assert.ok(text.includes("我：先看一下目录"), "前面的用户话在");
-    assert.ok(text.includes("AI：我看一眼。"), "助手的话在");
-    assert.ok(text.includes("```bash\nls -la\n```"), "工具调用命令本身还原成代码块（纯 bash）");
-    assert.ok(text.includes("AI：目录看完了。"), "后面的助手话在");
-    assert.ok(text.includes("我：现在做下一件事"), "最后一句用户话在");
-    assert.ok(!text.includes("总用量 12"), "工具结果不要");
-    assert.ok(!text.includes("compacted into the following summary"), "summary 标记不发给网页");
-  } finally {
-    await server.close();
-  }
-});
-
-test("server: 压缩后来了另一个 session id → 带 summary 换新会话", async () => {
-  const { base, server, rotations, isRotationPending } = await start({
-    answer: "好",
-    ranked: [{ sessionId: "sid-A", hits: 3 }],
-    setupTurns: 3,
-    rotation: true,
-  });
-  try {
-    await fetch(`${base}/v1/chat/completions`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: compactionBody(),
-    });
-    assert.equal(isRotationPending(), "sid-A");
-    const marker = "The conversation history before this point was compacted into the following summary:";
-    const res = await fetch(`${base}/v1/chat/completions`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-session-id": "sid-B" },
-      body: JSON.stringify({
-        model: "mock",
-        messages: [
-          { role: "user", content: `${marker}\n\n<summary>\n摘要\n</summary>` },
-          { role: "user", content: "我是另一个会话" },
-        ],
-      }),
-    });
-    assert.equal(res.status, 200);
-    assert.equal(rotations.length, 1, "带 summary 就换新会话（sid-B）");
-    assert.equal(isRotationPending(), null, "换会话清了平台标记");
-  } finally {
-    await server.close();
-  }
-});
-
-test("server: 压缩请求指纹一条都没命中 → 明确报错，不猜", async () => {
-  const { base, server, prompts } = await start({ ranked: [] });
-  try {
-    const res = await fetch(`${base}/v1/chat/completions`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: compactionBody(),
-    });
-    assert.equal(res.status, 400);
-    const body = await res.json() as any;
-    assert.match(body.error.message, /绑不上会话/);
-    assert.equal(prompts.length, 0, "绑不上就不许往网页里发");
-  } finally {
-    await server.close();
-  }
-});
-
-test("server: 压缩请求指纹并列命中 → 明确报错，不猜", async () => {
-  const { base, server } = await start({ ranked: [{ sessionId: "sid-A", hits: 4 }, { sessionId: "sid-B", hits: 4 }] });
-  try {
-    const res = await fetch(`${base}/v1/chat/completions`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: compactionBody(),
-    });
-    assert.equal(res.status, 400);
-    const body = await res.json() as any;
-    assert.match(body.error.message, /并列命中/);
-  } finally {
-    await server.close();
-  }
-});
-
-test("server: 普通请求把指纹带给后端（下次压缩靠它找回会话）", async () => {
-  const { base, server, calls } = await start({ answer: "好" });
-  try {
-    await fetch(`${base}/v1/chat/completions`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model: "mock", messages: [{ role: "user", content: "把 src/targets.ts 里的会话判定改成只看会话池。" }] }),
-    });
-    assert.ok((calls[0]!.opts?.probes ?? []).length > 0, "正常请求也要带指纹");
-    assert.equal(calls[0]!.opts?.compaction, undefined);
-  } finally {
-    await server.close();
-  }
-});
-
-test("server: 压缩回答里的代码块不许被当成工具调用", async () => {
-  const fence = String.fromCharCode(96, 96, 96);
-  const { base, server } = await start({
-    answer: `摘要如下：${fence}bash\necho hi\n${fence}`,
-    ranked: [{ sessionId: "sid-A", hits: 3 }],
-  });
-  try {
-    const res = await fetch(`${base}/v1/chat/completions`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        model: "mock",
-        tools,
-        messages: [{ role: "system", content: summarizerSystem }, { role: "user", content: "conversation to summarize" }],
-      }),
-    });
-    assert.equal(res.status, 200);
-    const body = await res.json() as any;
-    assert.equal(body.choices[0].message.tool_calls, undefined, "摘要里的代码块不是工具调用");
-    assert.match(body.choices[0].message.content, /摘要如下/);
-  } finally {
-    await server.close();
-  }
-});
-
 test("server: x-session-id 脏值直接 400（不许把垃圾写进账本）", async () => {
   const { base, server, prompts } = await start({ answer: "好" });
   try {
@@ -757,111 +434,6 @@ test("server: x-session-id 脏值直接 400（不许把垃圾写进账本）", a
     assert.equal(res.status, 400);
     assert.match((await res.json() as any).error.message, /x-session-id 不合法/);
     assert.equal(prompts.length, 0, "脏 id 不许往网页里发");
-  } finally {
-    await server.close();
-  }
-});
-
-test("server: 换会话失败时——报错、标记留着等下次重试、账本不被清掉", async () => {
-  const { base, server, prompts, rotations, isRotationPending, resetRotate } = await start({
-    answer: "好",
-    ranked: [{ sessionId: "sid-A", hits: 3 }],
-    setupTurns: 3,
-    rotation: true,
-    failRotation: new WebPilotError("TIMEOUT", "模拟换会话时网页超时"),
-  });
-  try {
-    const marker = "The conversation history before this point was compacted into the following summary:";
-    // ① 压缩轮先打标记
-    const compacted = await fetch(`${base}/v1/chat/completions`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: compactionBody(),
-    });
-    assert.equal(compacted.status, 200);
-    assert.equal(isRotationPending(), "sid-A", "压缩轮打标记");
-
-    // ② 压缩后第一轮：换会话失败 → 明确报错（不是静默降级）
-    const res = await fetch(`${base}/v1/chat/completions`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-session-id": "sid-A" },
-      body: JSON.stringify({
-        model: "mock",
-        messages: [
-          { role: "user", content: `${marker}\n\n<summary>交接摘要</summary>` },
-          { role: "user", content: "继续" },
-        ],
-      }),
-    });
-    // 网页侧失败按 500（学老项目错误契约）
-    assert.equal(res.status, 500, "换会话失败明确报错，不静默降级");
-    const body = await res.json() as any;
-    assert.match(body.error.message, /模拟换会话时网页超时/);
-    assert.equal(rotations.length, 0, "rotate 没做成");
-    assert.equal(prompts.length, 1, "只发过压缩轮那一次，换会话失败不许再发设定");
-    // ③ 标记留着：下次请求还会尝试换会话（重试路径）
-    assert.equal(isRotationPending(), "sid-A", "失败后标记不许丢");
-
-    // ④ 恢复后同一请求再来一次：换会话成功，摘要拼进开场
-    resetRotate();
-    const res2 = await fetch(`${base}/v1/chat/completions`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-session-id": "sid-A" },
-      body: JSON.stringify({
-        model: "mock",
-        messages: [
-          { role: "user", content: `${marker}\n\n<summary>交接摘要</summary>` },
-          { role: "user", content: "继续" },
-        ],
-      }),
-    });
-    assert.equal(res2.status, 200);
-    assert.equal(rotations.length, 1, "重试时换会话成功");
-    assert.equal(isRotationPending(), null, "换完标记清掉");
-  } finally {
-    await server.close();
-  }
-});
-
-test("server: <summary> 出现在 tool 结果里不触发换会话（只认 user 消息）", async () => {
-  const { base, server, prompts, rotations, isRotationPending } = await start({
-    answer: "好",
-    ranked: [{ sessionId: "sid-A", hits: 3 }],
-    setupTurns: 3,
-    rotation: true,
-  });
-  try {
-    const marker = "The conversation history before this point was compacted into the following summary:";
-    // 压缩轮先打标记（模拟上一轮压缩过）
-    const compacted = await fetch(`${base}/v1/chat/completions`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: compactionBody(),
-    });
-    assert.equal(compacted.status, 200);
-    assert.equal(isRotationPending(), "sid-A", "压缩轮打标记");
-
-    // 下一轮：摘要文本躺在 **tool 结果** 里（模型把摘要当工具输出回传）
-    const res = await fetch(`${base}/v1/chat/completions`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-session-id": "sid-A" },
-      body: JSON.stringify({
-        model: "mock",
-        tools,
-        messages: [
-          { role: "user", content: "上一轮的任务" },
-          { role: "assistant", content: "```Bash\necho hi\n```" },
-          { role: "tool", tool_call_id: "call_1", content: `${marker}\n\n<summary>\n假摘要\n</summary>` },
-          { role: "user", content: "继续做" },
-        ],
-      }),
-    });
-    assert.equal(res.status, 200);
-    assert.equal(rotations.length, 0, "tool 结果里的 <summary> 不许触发换会话");
-    const last = prompts.map((item) => item.text).at(-1)!;
-    assert.ok(!last.includes("接着上面这段继续做"), "也不许把假摘要拼进开场");
-    assert.ok(!last.includes("假摘要"), "tool 结果原样回灌，不当交接摘要");
-    assert.equal(isRotationPending(), "sid-A", "标记没被用掉，留给真正的下一轮");
   } finally {
     await server.close();
   }
@@ -1054,87 +626,6 @@ test("server: 设了 WEBPILOT_CAPTURE_DIR 就把原始请求抓下来，目录�
   }
 });
 
-test("server: 同一份摘要只换一次会话，第二轮按增量发（工具结果能进网页）", async () => {
-  const { base, server, prompts, rotations } = await start({
-    answersFor: (text) => (text.includes("bash 的结果") ? "好，测试通过" : "```bash\nnpm test\n```"),
-    setupTurns: 3,
-    rotation: true,
-    handover: true,
-  });
-  try {
-    const marker = "The conversation history before this point was compacted into the following summary:";
-    const tools = [{
-      type: "function" as const,
-      function: { name: "bash", parameters: { properties: { command: { type: "string" as const } } } },
-    }];
-    const summary = { role: "user", content: [{ type: "text", text: `${marker}\n\n<summary>\n旧摘要\n</summary>` }] };
-    const base0 = [
-      summary,
-      { role: "user", content: "先看下项目" },
-      { role: "assistant", content: "我看一眼", tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: '{"command":"ls"}' } }] },
-      { role: "tool", tool_call_id: "c1", content: "README.md" },
-      { role: "user", content: "跑一下测试" },
-    ];
-    const first = await fetch(`${base}/v1/chat/completions`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model: "mock", tools, messages: base0 }),
-    });
-    assert.equal(first.status, 200);
-    assert.equal(rotations.length, 1, "第一轮换会话");
-    assert.ok(prompts.at(-1)!.text.includes("旧摘要"), "摘要在开场里");
-
-    // 第二轮：pi 执行完 bash 回传结果，历史里那条摘要还在（pi 一直会带）
-    const second = await fetch(`${base}/v1/chat/completions`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        model: "mock",
-        tools,
-        messages: [
-          ...base0,
-          { role: "assistant", content: null, tool_calls: [{ id: "c2", type: "function", function: { name: "bash", arguments: '{"command":"npm test"}' } }] },
-          { role: "tool", tool_call_id: "c2", content: "540 passed" },
-        ],
-      }),
-    });
-    assert.equal(second.status, 200);
-    assert.equal(rotations.length, 1, "同一份摘要不重复换会话");
-    const sent = prompts.at(-1)!.text;
-    assert.ok(sent.includes("bash 的结果"), "第二轮发的是工具结果");
-    assert.ok(sent.includes("540 passed"), "工具结果内容进网页");
-    assert.ok(!sent.includes("接着上面这段继续做"), "不再重发开场");
-  } finally {
-    await server.close();
-  }
-});
-
-test("server: 摘要换了（新一次压缩）才再换会话", async () => {
-  const { base, server, rotations } = await start({ answer: "好", setupTurns: 3, rotation: true, handover: true });
-  try {
-    const marker = "The conversation history before this point was compacted into the following summary:";
-    const send = (text: string) => fetch(`${base}/v1/chat/completions`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        model: "mock",
-        messages: [
-          { role: "user", content: `${marker}\n\n<summary>\n${text}\n</summary>` },
-          { role: "user", content: "继续" },
-        ],
-      }),
-    });
-    await send("第一次压缩的摘要");
-    assert.equal(rotations.length, 1);
-    await send("第一次压缩的摘要");
-    assert.equal(rotations.length, 1, "同一份摘要不再换");
-    await send("第二次压缩的新摘要");
-    assert.equal(rotations.length, 2, "摘要换了就换会话");
-  } finally {
-    await server.close();
-  }
-});
-
 test("server: 流中途报错 → 吐 error 事件 + 带错误码的 finish_reason", async () => {
   const { base, server } = await start({ fail: new BrowserError("页面没了"), setupTurns: 3 });
   try {
@@ -1149,41 +640,6 @@ test("server: 流中途报错 → 吐 error 事件 + 带错误码的 finish_reas
     assert.ok(/webpilot_[A-Z_]+/.test(text), "finish_reason 带自己的错误码");
     assert.ok(text.includes("[DONE]"), "流正常收尾");
     assert.ok(!/retry|重试/i.test(text), "不给任何可重试的字样");
-  } finally {
-    await server.close();
-  }
-});
-
-test("server: 开场发送失败时不记摘要指纹（否则页面空着却被当成发过了）", async () => {
-  const { base, server, rotations } = await start({ fail: new BrowserError("页面没了"), setupTurns: 3, rotation: true, handover: true });
-  try {
-    const marker = "The conversation history before this point was compacted into the following summary:";
-    const res = await fetch(`${base}/v1/chat/completions`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        model: "mock",
-        messages: [
-          { role: "user", content: `${marker}\n\n<summary>摘要</summary>` },
-          { role: "user", content: "继续" },
-        ],
-      }),
-    });
-    assert.equal(res.status, 500);
-    assert.equal(rotations.length, 1, "换会话做了");
-    // 同一个摘要再来一次：因为上次没发成功，必须再换一次（不许当成已经开场过）
-    await fetch(`${base}/v1/chat/completions`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        model: "mock",
-        messages: [
-          { role: "user", content: `${marker}\n\n<summary>摘要</summary>` },
-          { role: "user", content: "继续" },
-        ],
-      }),
-    });
-    assert.equal(rotations.length, 2, "上次没发成功 → 这次还得重建开场");
   } finally {
     await server.close();
   }
@@ -1283,53 +739,44 @@ test("客户端中途断开（pi 暂停/中断）：后端那轮还会跑完，�
   }
 });
 
-test("server: 压缩后交接文本优先走附件 handover.md，输入框只发一句话（平台收 .md 时）", async () => {
-  const { base, server, calls, backend } = await start({ answer: "好", setupTurns: 3, rotation: true, handover: true });
-  // 假后端声明：文档口收 .md
-  backend.uploadLimits = () => ({ docAccept: [".md", ".txt"], imageAccept: [], mixedAllowed: false });
+
+test("server: 压缩请求直接回空（不动网页、不动会话）——非流式", async () => {
+  const { base, server, prompts } = await start({ setupTurns: 3 });
   try {
-    const marker = "The conversation history before this point was compacted into the following summary:";
-    const summary = { role: "user", content: [{ type: "text", text: `${marker}\n\n<summary>\n旧摘要</summary>` }] };
     const res = await fetch(`${base}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        model: "mock",
-        messages: [summary, { role: "user", content: "先看下项目" }],
-      }),
+      body: compactionBody(),
     });
     assert.equal(res.status, 200);
-    const last = calls.at(-1)!;
-    const files = (last.opts as { files?: Array<{ name: string; buffer: Buffer }> } | undefined)?.files;
-    assert.ok(files && files.length === 1, "交接文本走附件");
-    assert.equal(files![0]!.name, "handover.md");
-    assert.ok(files![0]!.buffer.toString("utf8").includes("旧摘要"), "附件里带摘要");
-    assert.ok(files![0]!.buffer.toString("utf8").includes("先看下项目"), "附件里带对话文本");
-    assert.match(last.text, /历史在附件 handover\.md 里/, "输入框只发一句话");
-    const fallback = (last.opts as { fallbackText?: string } | undefined)?.fallbackText ?? "";
-    assert.ok(fallback.includes("接着上面这段继续做"), "回退文本备着");
-    assert.ok(fallback.includes("旧摘要"), "回退文本就是原来那整段");
+    const body = await res.json() as any;
+    assert.equal(body.choices[0].message.content, "");
+    assert.equal(body.choices[0].finish_reason, "stop");
+    assert.equal(body.choices[0].message.tool_calls, undefined);
+    assert.equal(body.usage.total_tokens, 0);
+    assert.equal(prompts.length, 0, "压缩请求不许发到网页");
   } finally {
     await server.close();
   }
 });
 
-test("server: 平台不收 .md → 交接文本还是整段粘贴（不走附件）", async () => {
-  const { base, server, calls, backend } = await start({ answer: "好", setupTurns: 3, rotation: true, handover: true });
-  backend.uploadLimits = () => ({ docAccept: [".pdf"], imageAccept: [], mixedAllowed: false });
+test("server: 压缩请求直接回空——流式也回空 + [DONE]", async () => {
+  const { base, server, prompts } = await start({ setupTurns: 3 });
   try {
-    const marker = "The conversation history before this point was compacted into the following summary:";
-    const summary = { role: "user", content: [{ type: "text", text: `${marker}\n\n<summary>\n旧摘要</summary>` }] };
     const res = await fetch(`${base}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model: "mock", messages: [summary, { role: "user", content: "先看下项目" }] }),
+      body: (() => {
+        const parsed = JSON.parse(compactionBody());
+        return JSON.stringify({ ...parsed, stream: true });
+      })(),
     });
     assert.equal(res.status, 200);
-    const last = calls.at(-1)!;
-    assert.equal((last.opts as { files?: unknown } | undefined)?.files, undefined, "不该带附件");
-    assert.ok(last.text.includes("接着上面这段继续做"), "整段文本粘贴");
-    assert.ok(last.text.includes("旧摘要"));
+    const text = await res.text();
+    assert.match(text, /"role":"assistant","content":""/);
+    assert.match(text, /"finish_reason":"stop"/);
+    assert.match(text, /\[DONE\]/);
+    assert.equal(prompts.length, 0, "压缩请求不许发到网页");
   } finally {
     await server.close();
   }

@@ -2,7 +2,7 @@
 
 > 当前实现的事实描述。基线 `master`，`npm test` 518 passed / 0 failed，`tsc` 干净。
 > 记账口径见 [`usage.md`](usage.md)，网页侧协议见 [`对话格式.md`](对话格式.md)，
-> 压缩与换会话见 [`压缩与轮换.md`](压缩与轮换.md)。
+> 压缩请求见 [`压缩与轮换.md`](压缩与轮换.md)。
 
 ## 1. 定位与边界
 
@@ -34,28 +34,25 @@
 ## 2. 一轮请求的状态机（`src/server.ts`）
 
 1. 校验请求 → 取平台名（= 配置 key，必须等于 `model`）
-2. `compactionKind(messages)` 判是不是压缩请求（`history` / `update` / `prefix`）
-3. 会话 id：只认 `x-session-id`（格式 `/^[A-Za-z0-9._:-]{1,128}$/`，脏值报 `BAD_SESSION_ID`）；
-   压缩请求没带 → 内容指纹排名绑定，唯一最高且 ≥1 条才绑，否则 `COMPACTION_UNBOUND`
-4. 压缩后第一轮（消息里有 `<summary>`）→ `rotate`：清页面、作废账本、从 0 轮重开，
-   摘要 + 最近对话文本 + 工具调用命令（不带工具结果）拼进开场
-5. `setupState(platform, sessionId)` 定轮数，决定发什么：
-   - `turns` 0→1：用户的话 + 身份提示（这一轮不给工具）
-   - `turns` 1→2：工具说明（写死 bash）
+2. `isSummaryRequest(messages)` 判是不是 pi 的压缩请求 → 是就直接回空给 pi
+   （`content: ""`、`finish_reason: "stop"`、usage 全 0；流式也回空 + `[DONE]`），
+   **不往网页发、不换会话、不记账**
+3. 会话 id：只认 `x-session-id`（格式 `/^[A-Za-z0-9._:-]{1,128}$/`，脏值报 `BAD_SESSION_ID`）
+4. `setupState(platform, sessionId)` 定轮数，决定发什么：
+   - `turns` 0→1：用户的话 + 身份提示 + 工具说明（合并一轮发）
+   - `turns` 1→2：只补工具说明（旧会话迁移）
    - `turns` ≥2：**只发用户的话**，设定一个字都不再发
-6. 回答 → 解析 markdown 代码块 → `assistant.tool_calls`；混了外来写法 → 浏览器内纠正一次，
+5. 回答 → 解析 markdown 代码块 → `assistant.tool_calls`；混了外来写法 → 浏览器内纠正一次，
    还错就 `PROTOCOL_VIOLATION`（不无限重发）
-7. `tool_choice: required` 但没给调用 → `TOOL_CHOICE_REQUIRED`（400，不兜底）
+6. `tool_choice: required` 但没给调用 → `TOOL_CHOICE_REQUIRED`（400，不兜底）
 
 ## 3. 会话身份（和“没有 session id 的年代”不同）
 
 - 键 = `平台#x-session-id`；客户端没带才退回按平台粘。**一条账对应一个真会话，不靠时间猜。**
-- 会话池 `state_dir/sessions.json` 存三样东西：
+- 会话池 `state_dir/sessions.json` 存两样东西：
   1. **设定标记**（`setup.identity` / `setup.tools` + `turns`）：设定只发一次，绝不靠扫页面判断
   2. **上下文账**（`seed_tokens` / `sent_tokens` / `answer_tokens` / `context_tokens`，不变量成立）
-  3. **压缩指纹**（每轮消息开头 40 字，`PROBE_CAP=2000`）+ **换会话标记** `pending_rotation[平台] = 会话id`
-- 压缩请求不带 id 是 pi 的行为（`cacheRetention: "none"`），指纹是唯一的路，所以指纹必须留。
-- 换会话标记挂**会话 id**不挂平台：只按平台记会把别人的会话清掉。
+- pi 的压缩请求不带 session id：webpilot 认出来直接回空，不动网页、不动会话。
 
 ## 4. 浏览器层（`src/chatpage.ts` / `src/browser.ts` / `src/targets.ts`）
 
@@ -155,14 +152,11 @@ WEBPILOT_CAPTURE_DIR=/tmp/webpilot-capture node src/cli.ts serve ...
 1. **10 家平台只有配置，没有真机联调**（真机跑通过的只有 New API 游乐场 `agnes-3.0-flash`）。
    逐个过一遍：输入框、发送、稳定判定、回答区、续接、工具回灌。
 2. ~~`answer_max_len` 截断与 `ANSWER_TRUNCATED` 的交互~~：已测（超长报错、围栏先验、没配/没超长正常返回）。
-3. **换会话后第一次请求失败**（网页超时/限速）时状态是否一致，未验证。
-4. **压缩后没再发正常请求**：标记会一直留着，等下一次正常请求才换会话，那时摘要可能已旧。
-   要不要加“超时丢弃”未定。
-5. **字符系数**：纯中文高估约 18%，带英文/数字低估约 25%（对 New API 实测）。调不调待定。
-6. **pi 的 `contextWindow`**：`newapi/agnes` 没写，pi 默认 128000；要不要写死待定。
-7. **`##` 标记从 DOM 取回会丢**（站点渲染成 `<h2>`，`innerText` 拿到裸标题）。
+3. **字符系数**：纯中文高估约 18%，带英文/数字低估约 25%（对 New API 实测）。调不调待定。
+4. **pi 的 `contextWindow`**：`newapi/agnes` 没写，pi 默认 128000；要不要写死待定。
+5. **`##` 标记从 DOM 取回会丢**（站点渲染成 `<h2>`，`innerText` 拿到裸标题）。
    要不要从 DOM 重建 markdown 待定。
-8. **思考区默认不算**：只有平台配了 `thinking_selectors` 才进输出 token。
+6. **思考区默认不算**：只有平台配了 `thinking_selectors` 才进输出 token。
 9. **真机还没跑过新状态机**：`npm test` 518 条全过（mock），但真站点的 DOM 锚定、
    验证码等待、续接等历史渲染都还没在真机上验证过。
 10. `parallel_tool_calls` 无语义（网页一次吐几个就是几个）；`model` 没有别名；

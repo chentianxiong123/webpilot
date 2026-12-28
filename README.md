@@ -24,12 +24,12 @@ webpilot 解析成 `assistant.tool_calls` 返回 → **外部客户端自己执�
 |---|---|
 | `src/browser.ts` | CDP 连接现有 Chrome，只复用已打开 tab |
 | `src/chatpage.ts` | 发送/等待/取值/续接/上传/清空聊天历史/选项切换/联网搜索展开 |
-| `src/targets.ts` | 平台目标发现、整轮串行、会话池接线、压缩指纹排名、换会话 |
-| `src/sessions.ts` | 会话池（`state_dir/sessions.json`）：设定标记、上下文账、压缩指纹、换会话标记 |
+| `src/targets.ts` | 平台目标发现、整轮串行、会话池接线 |
+| `src/sessions.ts` | 会话池（`state_dir/sessions.json`）：设定标记、上下文账 |
 | `src/server.ts` | OpenAI 兼容 HTTP：`/health`、`/v1/models`、`/v1/chat/completions`、`/v1/sessions`、`/v1/sessions/rebase` |
 | `src/tool_format.ts` | markdown 代码块 → `tool_calls`（弯引号还原、schema 补类型） |
-| `src/tool_prompt.ts` | 渐进式暴露的三句话：身份提示 / 工具说明 / 压缩交接开场 |
-| `src/compaction_guard.ts` | 压缩请求识别（history/update/prefix）、指纹绑定、交接摘要提取 |
+| `src/tool_prompt.ts` | 渐进式暴露的两句话：身份提示 / 工具说明 |
+| `src/compaction_guard.ts` | 压缩请求识别（`isSummaryRequest`）：认出来就回空给 pi |
 | `src/protocol_guard.ts` | 识别外来的工具调用写法（用于浏览器内纠正一次） |
 | `src/usage.ts` | 字符估算 + 账本（`state_dir/usage.json`，带 `schema_version`） |
 | `src/rate_limits.ts` | 每日轮次护栏（默认 1000）+ 提问前随机间隔。没有冷却 |
@@ -66,9 +66,8 @@ markdown 吃掉缩进、把 `**` 当强调、把直引号排成弯引号）。�
 客户端带 `x-session-id`（pi 的 openrouter 亲和格式）→ 会话键就是 `平台#会话id`，
 **一个真会话一条账，不靠时间猜**。没带才退回按平台粘。
 
-pi 压缩时发的 1～2 个请求**不带这个头**，只能靠内容指纹（每轮消息开头 40 字）找回是哪个会话；
-绑不上就报 `COMPACTION_UNBOUND`，不猜。压缩完下一轮带 `<summary>` 回来时清页面换会话，
-摘要 + 最近对话（用户/助手的话 + 工具调用命令本身，不带工具结果）拼进开场。详见 [`docs/压缩与轮换.md`](docs/压缩与轮换.md)。
+pi 压缩时发的 1～2 个请求**不带这个头**：webpilot 认出来就直接回空给 pi，
+不往网页发、不换会话、不拼摘要。详见 [`docs/压缩与轮换.md`](docs/压缩与轮换.md)。
 
 ## 账
 
@@ -124,7 +123,7 @@ npm run smoke:newapi       # 单条工具闭环
 
 - [`docs/status-roadmap.md`](docs/status-roadmap.md)：设计、现状、不足、下一步
 - [`docs/对话格式.md`](docs/对话格式.md)：网页侧协议（中文自然语言 + markdown 代码块）
-- [`docs/压缩与轮换.md`](docs/压缩与轮换.md)：pi 压缩请求怎么认、怎么换会话
+- [`docs/压缩与轮换.md`](docs/压缩与轮换.md)：pi 压缩请求直接回空
 - [`docs/usage.md`](docs/usage.md)：token 记账口径与红线
 - [`docs/平台配置.md`](docs/平台配置.md)：10 家平台配置字段
 - [`docs/浏览器运行.md`](docs/浏览器运行.md)：不抢焦点（窗口挪出屏幕）、鼠标轨迹、全局输入锁

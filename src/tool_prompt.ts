@@ -18,19 +18,6 @@ export function buildFirstRoundPrompt(userText: string, tools?: ToolDefinition[]
 }
 
 /**
- * 换会话时的开场：摘要 + 最近对话文本（我/AI 的话 + 工具调用命令本身，不带工具结果）。
- * 为什么不单独发一轮：单独发的话网页模型会把它当成一个请求去执行（摘要里写着「下一步：…」），
- * 答出来的全是废的；拼在一起它就只是上下文。
- *
- * 最后一条「我：」就是当前这一句，不再另加「用户的话：」标记。
- */
-export function buildHandoverPrompt(summary: string, transcript: string): string {
-  const parts = ["接着上面这段继续做。", "", summary];
-  if (transcript.trim() !== "") parts.push("", transcript.trim());
-  return parts.join("\n");
-}
-
-/**
  * 写死的 bash-only 说明。用用户接话的口吻写：第二句是接着 AI「需要工具」那句往下聊，
  * 不是凭空插进来的系统提示，这样整段对话里每条都是人在说话。
  *

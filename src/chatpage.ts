@@ -1,6 +1,4 @@
 /** 真网页聊天页驱动：选输入/拟人点击打字、判稳、登录态、拖拽上传、URL/标题续接。 */
-import { readFile } from "node:fs/promises";
-import { basename } from "node:path";
 import type { Locator, Page } from "playwright";
 import {
   BrowserError,
@@ -1379,10 +1377,6 @@ export class PlaywrightChatPage {
     await this.uploadPayloads([{ name, buffer, mimeType }]);
   }
 
-  async uploadFile(path: string): Promise<void> {
-    const buffer = await readFile(path);
-    await this.uploadPayloads([{ name: basename(path), buffer, mimeType: "application/octet-stream" }]);
-  }
 
   /** 平台的上传能力（老项目 `Provider.upload` 那套字段）。 */
   private uploadLimits(): UploadLimits {

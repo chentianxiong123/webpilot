@@ -18,24 +18,12 @@ import {
   type ChatMessage,
 } from "./openai.ts";
 import { buildOpenAiToolCall, parseToolBlocks, type ToolDefinition } from "./tool_format.ts";
-import { buildFirstRoundPrompt, buildHandoverPrompt, buildToolsMessage } from "./tool_prompt.ts";
+import { buildFirstRoundPrompt, buildToolsMessage } from "./tool_prompt.ts";
 import { log } from "./log.ts";
 import { detectInjection, isInjected } from "./injection_guard.ts";
 import { estimateTokens, estimateUsage, type Usage, type UsageLedger } from "./usage.ts";
 import { findForeignToolCall } from "./protocol_guard.ts";
-import {
-  COMPACTION_PROMPT,
-  MIN_FINGERPRINT_HITS,
-  PREFIX_PROMPT,
-  compactionBlob,
-  compactionKind,
-  compactionSummary,
-  handoverTranscript,
-  stripSummaryMarker,
-  summaryHash,
-  pickSession,
-  probesOf,
-} from "./compaction_guard.ts";
+import { isSummaryRequest } from "./compaction_guard.ts";
 import { PROTOCOL_CORRECTION } from "./tool_prompt.ts";
 import { assertUploads, imagePayloads, imageUrlToPayload, type UploadLimits, type UploadPayload } from "./upload.ts";
 
@@ -55,15 +43,9 @@ export interface ChatBackend {
     stage?: SetupStageList,
     sessionId?: string,
     opts?: {
-      probes?: string[];
-      compaction?: boolean;
       onDelta?: (thinking: string, answer: string) => void;
-      /** 本轮要上传的图片（文档上传走同一套，见 src/upload.ts）。 */
+      /** 本轮要上传的图片（见 src/upload.ts）。 */
       images?: UploadPayload[];
-      /** 本轮要上传的文档（交接文本走附件时用）。 */
-      files?: UploadPayload[];
-      /** 附件上传失败时，改用这段文本重发（兜底：优先文件，失败回退粘贴）。 */
-      fallbackText?: string;
     },
   ): Promise<{
     answer: string;
@@ -76,20 +58,10 @@ export interface ChatBackend {
    * 给了就按它决定这轮要不要重发；不给（测试里的假后端）就当都没发过。
    */
   setupState?(platform: string, sessionId?: string): Promise<{ identity: boolean; tools: boolean; turns: number }>;
-  rankSessions?(blob: string): Promise<Array<{ sessionId: string; hits: number }>>;
-  /** 平台的上传能力（文档口/图片口白名单）。给了就在开浏览器之前先校验。 */
+  /** 平台的上传能力（图片白名单）。给了就在开浏览器之前先校验。 */
   uploadLimits?(platform: string): UploadLimits;
-  /** 压缩完打标记：记下压缩时绑定的 session id（会话身份只有它一个来源）。 */
-  markRotation?(platform: string, sessionId?: string): Promise<void>;
-  hasRotation?(platform: string, sessionId?: string): Promise<boolean>;
   /** 这个 session id 在账本里有没有注册过记录。 */
   hasSession?(platform: string, sessionId?: string): Promise<boolean>;
-  /** 换会话：清空页面 + 账本重开（摘要随后当开场发进去）。 */
-  rotate?(platform: string, sessionId?: string): Promise<void>;
-  /** 这页对话的开场是用哪份摘要拼的（没拼过就是空串）。 */
-  handoverHash?(platform: string, sessionId?: string): Promise<string>;
-  /** 记下这页对话的开场用的是哪份摘要。 */
-  markHandover?(platform: string, sessionId: string | undefined, hash: string): Promise<void>;
   /** 会话池快照（对账用）。 */
   sessionStatus?(): Promise<unknown[]>;
   /** 基线对齐：拿页面现在的真实内容重算上下文起点。 */
@@ -155,9 +127,6 @@ async function captureRequest(dir: string | undefined, req: IncomingMessage, raw
   }
 }
 
-/** 交接文本走附件时，输入框里只发这一句。 */
-export const HANDOVER_FILE_PROMPT = "接着上面这段继续做。\n\n历史在附件 handover.md 里，先读它。";
-
 function fenceOutput(content: string): string {
   const fence = content.includes("```") ? "````" : "```";
   return `${fence}\n${content.replace(/\n+$/, "")}\n${fence}`;
@@ -221,8 +190,7 @@ export function buildPagePrompt(
       log(`  跳过自动注入消息（${detectInjection(text)}）`);
       continue;
     }
-    // 剥离 pi 压缩摘要标记（交接上下文不该当用户的话发给网页）。
-    return stripSummaryMarker(text);
+    return text;
   }
   return "";
 }
@@ -334,68 +302,62 @@ export class OpenAiServer {
         return json(res, 400, makeOpenAiError("只发了图片没写文字：user 消息里要带上文字说明"));
       }
 
+      // pi 的压缩（摘要）请求：**直接回空骗 pi**，不动网页、不动会话、不记账。
+      // 打法照 agentline：pi 要摘要只是为了本地瘦身，网页那边什么都不做。
+      if (isSummaryRequest(messages)) {
+        log(`  压缩请求：直接回空（不动网页）`);
+        const usage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+        const response = makeChatCompletion(platform, { role: "assistant", content: "" }, "stop", usage);
+        if (body.stream) {
+          res.writeHead(200, {
+            "content-type": "text/event-stream; charset=utf-8",
+            "cache-control": "no-cache",
+            connection: "keep-alive",
+          });
+          res.write(toSseEvent({
+            id: response.id, object: "chat.completion.chunk", created: response.created, model: platform,
+            choices: [{ index: 0, delta: { role: "assistant", content: "" }, finish_reason: null }],
+          }));
+          res.write(toSseEvent({
+            id: response.id, object: "chat.completion.chunk", created: response.created, model: platform,
+            choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+            usage,
+          }));
+          res.write(toSseEvent("[DONE]"));
+          res.end();
+          return;
+        }
+        return json(res, 200, response);
+      }
       // 会话粘性只认 x-session-id（照 agentline：pi 的 openrouter 亲和格式发这个头）。
       // 没带就退回按平台粘，并在日志里说清楚——不假装自己有会话。
-      const compaction = compactionKind(messages);
-      const probes = probesOf(messages);
-      let sessionId = headerSessionId(req);
-      // pi 压缩完成后，下一轮请求里会带这条标记：看到了就说明上一轮压缩真的生效了。
-      // pi 的压缩摘要消息 content 是 parts 数组（[{type:"text",text:...}]），
-      // 不是字符串。用 contentToString 统一处理。
-      const compactedBefore = messages.some(
-        (m) => contentToString(m.content).startsWith("The conversation history before this point was compacted"),
-      );
-      if (compactedBefore) log(`  上下文已压缩（pi 的摘要标记在消息里）`);
-      if (compaction && !sessionId) {
-        // pi 压缩时不挂 x-session-id（cacheRetention: "none"），只能靠指纹找回是哪个会话。
-        const ranked = (await this.opts.backend.rankSessions?.(compactionBlob(messages))) ?? [];
-        const pick = pickSession(ranked);
-        if (pick.kind === "none") {
-          throw new WebPilotError(
-            "COMPACTION_UNBOUND",
-            `压缩请求绑不上会话：指纹最高只命中 ${pick.best} 条（要求 ≥ ${MIN_FINGERPRINT_HITS}）`,
-          );
-        }
-        if (pick.kind === "tied") {
-          throw new WebPilotError(
-            "COMPACTION_UNBOUND",
-            `压缩请求绑不上会话：指纹并列命中 ${pick.best} 条 → ${pick.candidates.join(" / ")}`,
-          );
-        }
-        sessionId = pick.sessionId || undefined;
-        log(`  压缩请求（${compaction}）：指纹命中 ${pick.hits} 条 → 会话 ${sessionId ? sessionId.slice(0, 12) : "未带 id 的那个"}`);
-      }
+      const sessionId = headerSessionId(req);
       // 围栏：别处会话搬不过来。带历史（>2 条 user）却没绑定已注册会话 → 拒绝。
-      // 豁免：压缩请求（指纹绑定）、带 pi 压缩摘要标记的请求（压缩后第一轮）。
       // 第一次请求（≤2 条 user）允许按平台粘。
-      if (!compaction && !compactedBefore) {
-        const userCount = messages.filter((m) => m.role === "user").length;
-        if (userCount > 2) {
-          const registered = sessionId
-            ? (await this.opts.backend.hasSession?.(platform, sessionId) ?? false)
-            : false;
-          if (!registered) {
-            // 拒绝前抓一份请求概要 + 完整内容，方便诊断「别处会话搬过来」到底带了多少信息。
-            const sizes = messages.map((m) => {
-              const text = typeof m.content === "string" ? m.content : contentToString(m.content);
-              return `${m.role}:${text.length}`;
-            });
-            log(
-              `  围栏拒绝：user=${userCount} 总条数=${messages.length} `
-              + `总字符=${messages.reduce((sum, m) => sum + (typeof m.content === "string" ? m.content.length : contentToString(m.content).length), 0)} `
-              + `带summary标记=${compactedBefore} 会话=${sessionId ?? "无"} `
-              + `明细=${sizes.join(" ")}`
-            );
-            try {
-              const { writeFile } = await import("node:fs/promises");
-              await writeFile("/tmp/webpilot-dump.json", JSON.stringify({ platform, sessionId, userCount, messages }, null, 2));
-              log("  完整请求已写入 /tmp/webpilot-dump.json");
-            } catch {}
-            throw new WebPilotError(
-              "BAD_SESSION_ID",
-              `带历史的请求必须绑定已注册的会话（user=${userCount}）：别处会话搬不过来，请在同一 tab 续接`,
-            );
-          }
+      const userCount = messages.filter((m) => m.role === "user").length;
+      if (userCount > 2) {
+        const registered = sessionId
+          ? (await this.opts.backend.hasSession?.(platform, sessionId) ?? false)
+          : false;
+        if (!registered) {
+          const sizes = messages.map((m) => {
+            const text = typeof m.content === "string" ? m.content : contentToString(m.content);
+            return `${m.role}:${text.length}`;
+          });
+          log(
+            `  围栏拒绝：user=${userCount} 总条数=${messages.length} `
+            + `总字符=${messages.reduce((sum, m) => sum + (typeof m.content === "string" ? m.content.length : contentToString(m.content).length), 0)} `
+            + `会话=${sessionId ?? "无"} 明细=${sizes.join(" ")}`
+          );
+          try {
+            const { writeFile } = await import("node:fs/promises");
+            await writeFile("/tmp/webpilot-dump.json", JSON.stringify({ platform, sessionId, userCount, messages }, null, 2));
+            log("  完整请求已写入 /tmp/webpilot-dump.json");
+          } catch {}
+          throw new WebPilotError(
+            "BAD_SESSION_ID",
+            `带历史的请求必须绑定已注册的会话（user=${userCount}）：别处会话搬不过来，请在同一 tab 续接`,
+          );
         }
       }
       // 外部客户端（如 pi）执行工具；webpilot 只把网页输出转成 tool_calls。
@@ -411,54 +373,7 @@ export class OpenAiServer {
       let carried = 0; // 本次请求内前面几轮已经产生、下一问要重读的部分
       let lastUsage: Usage | null = null;
       let result;
-      // 压缩完 pi 下一轮会带一条带 `<summary>` 的 user 消息回来：这时才换会话。
-      // 为什么等这一轮：pi 可能发 1～2 个压缩请求，第二个还要靠旧页面的指纹绑定，不能提前清。
-      let pageText = pagePrompt;
-      // 这一轮换会话时要记的摘要指纹：**等发完再记**。
-      // 发送失败时不能记，否则页面是空的、账本却说开场发过了，下一轮就不会再拼。
-      let handoverToMark: string | null = null;
-      /** 交接文本走附件时的文件（空 = 走文本粘贴）。 */
-      let handoverFile: UploadPayload[] = [];
-      /** 附件上传失败时回退用的整段文本。 */
-      let handoverFallback = "";
-      const handover = compaction ? null : compactionSummary(messages);
-      // 带 pi 压缩摘要标记的请求：换新会话，摘要 + 对话当开场。
-      // 但 pi 的摘要消息会一直留在历史里，所以只能拿**摘要指纹**判断是不是新的一次压缩：
-      // 同一份摘要已经当开场发过 → 这一轮按普通增量发（新用户话 / bash 结果），
-      // 否则每一轮都会把刚聊的页面再清一遍，工具结果永远进不了网页。
-      if (handover && compactedBefore) {
-        const hash = summaryHash(handover);
-        if (!this.opts.backend.handoverHash || !this.opts.backend.markHandover) {
-          // 接线漏了就会每轮都清页面重建开场（真机踩过一次），所以这里叫一声。
-          log(`⚠ 后端没接摘要指纹（handoverHash/markHandover）：这一轮换会话，之后每轮都会重来`);
-        }
-        const already = (await this.opts.backend.handoverHash?.(platform, sessionId)) ?? "";
-        if (already !== hash) {
-          await this.opts.backend.rotate?.(platform, sessionId);
-          const transcript = handoverTranscript(messages);
-          const fullText = buildHandoverPrompt(handover, transcript);
-          // 优先发文件：平台文档口收 .md/.txt 就把交接文本当附件发，输入框只发一句话。
-          // 兜底再粘贴整段（平台不收附件 / 上传失败时回退，见 targets.chat）。
-          const limits = this.opts.backend.uploadLimits?.(platform);
-          const canFile = Boolean(limits && limits.docAccept.includes(".md"));
-          if (canFile) {
-            handoverFile = [{
-              name: "handover.md",
-              buffer: Buffer.from(`${handover}\n\n${transcript}`, "utf8"),
-              mimeType: "text/markdown",
-            }];
-            handoverFallback = fullText;
-            pageText = HANDOVER_FILE_PROMPT;
-            log(`  压缩后第一轮：换会话，交接文本走附件 handover.md（${handover.length + transcript.length} 字），输入框只发一句话`);
-          } else {
-            pageText = fullText;
-            log(`  压缩后第一轮：换会话，摘要 + 对话当开场（摘要 ${handover.length} 字，对话 ${transcript.length} 字）`);
-          }
-          handoverToMark = hash;
-        } else {
-          log(`  摘要（${hash}）已经当过这页的开场，这一轮按增量发`);
-        }
-      }
+      const pageText = pagePrompt;
       const setupRaw = (await this.opts.backend.setupState?.(platform, sessionId))
         ?? { identity: false, tools: false, turns: 0 };
       // 轮数是设定决策的唯一依据：只有 0→1（身份）和 1→2（工具说明）这两轮发设定。
@@ -473,7 +388,6 @@ export class OpenAiServer {
         + ` 会话=${sessionId ? sessionId.slice(0, 12) : "未带(按平台粘)"} 轮=${setup.turns}`
         + ` 设定[身份=${setup.identity ? "已发" : "未发"} 工具=${setup.tools ? "已发" : "未发"}]`,
       );
-      const askOpts = { probes };
       /**
        * 发一次给网页：返回就记账，抛错也记账。
        * 抛错那一轮回答按 0 算（宁少不多，不造账），但发进去的字照样进账。
@@ -481,15 +395,10 @@ export class OpenAiServer {
       const askWeb = async (
         text: string,
         stage?: SetupStageList,
-        compacting = false,
         onDelta?: (thinking: string, answer: string) => void,
         attach: UploadPayload[] = [],
-        files: UploadPayload[] = [],
-        fallbackText = "",
       ): Promise<Awaited<ReturnType<typeof this.opts.backend.ask>>> => {
         sent.push(text);
-        // 附件里的字也是我们发出去的字（红线：只算自己发/收的字），一并进账。
-        for (const file of files) sent.push(file.buffer.toString("utf8"));
         try {
           const result = await this.opts.backend.ask(
             platform,
@@ -497,11 +406,8 @@ export class OpenAiServer {
             stage,
             sessionId,
             {
-              ...(compacting ? { ...askOpts, compaction: true } : askOpts),
               ...(onDelta ? { onDelta } : {}),
               ...(attach.length > 0 ? { images: attach } : {}),
-              ...(files.length > 0 ? { files } : {}),
-              ...(fallbackText !== "" ? { fallbackText } : {}),
             },
           );
           if (cachedBase === null) cachedBase = result.cachedTokens ?? 0;
@@ -547,22 +453,13 @@ export class OpenAiServer {
           res.write(toSseEvent(chunk));
         }
         : undefined;
-      if (compaction) {
-        // pi 分两种请求：历史/更新要全量交接摘要；切点在一轮中间时另发一个
-        // turn-prefix，它只要「这一轮开头」，用全量指令会让 pi 存两份重复摘要。
-        const compactionPrompt = compaction === "prefix" ? PREFIX_PROMPT : COMPACTION_PROMPT;
-        log(`  压缩（${compaction}）：发给网页写摘要，不发设定、不计轮数`);
-        result = await askWeb(compactionPrompt, undefined, true);
-        // 摘要已经回给 pi 了：下一次正常请求（带 `<summary>`）时清页面换会话。
-        await this.opts.backend.markRotation?.(platform, sessionId);
-      } else if (toolMessages.length > 0) {
-        result = await askWeb(pageText, undefined, false, streamOnDelta, images, handoverFile, handoverFallback);
+      if (toolMessages.length > 0) {
+        result = await askWeb(pageText, undefined, streamOnDelta, images);
       } else if (body.tool_choice !== "none" && tools && tools.length > 0 && setup.turns === 0 && !setup.identity) {
         // 第一轮：身份 + 工具说明合并发，一轮搞定。
         const firstPrompt = buildFirstRoundPrompt(pageText, tools);
         log(`  轮1：用户的话 + 身份 + 工具说明（合并一轮发）`);
-        // 交接文本走附件时，附件也得带上（这一轮就是压缩后的第一轮）
-        result = await askWeb(firstPrompt, ["identity", "tools"], false, streamOnDelta, images, handoverFile, handoverFallback);
+        result = await askWeb(firstPrompt, ["identity", "tools"], streamOnDelta, images);
       } else if (body.tool_choice !== "none" && tools && tools.length > 0 && setup.turns === 1 && !setup.tools) {
         // 旧会话迁移：身份发过、工具还没给过，只补工具说明。
         const toolsMessage = buildToolsMessage(tools);
@@ -570,19 +467,14 @@ export class OpenAiServer {
           return json(res, 400, makeOpenAiError("tools 里没有可用的工具名"));
         }
         log(`  轮1：只补工具说明`);
-        result = await askWeb(toolsMessage, "tools", false, streamOnDelta, images, handoverFile, handoverFallback);
+        result = await askWeb(toolsMessage, "tools", streamOnDelta, images);
       } else {
-        result = await askWeb(pageText, undefined, false, streamOnDelta, images, handoverFile, handoverFallback);
+        result = await askWeb(pageText, undefined, streamOnDelta, images);
       }
-      let parsed = compaction ? { calls: [], text: result.answer } : parseToolBlocks(result.answer, tools);
-      // 开场真的发出去了，才记下用的是哪份摘要（下一轮据此不再重建）。
-      if (handoverToMark) {
-        await this.opts.backend.markHandover?.(platform, sessionId, handoverToMark);
-      }
+      let parsed = parseToolBlocks(result.answer, tools);
       let toolCalls = parsed.calls.map((call) => buildOpenAiToolCall(call));
-      // 压缩轮的回答是一段摘要：不解析工具、不做协议纠正、不重发。
-      let foreign = compaction ? null : findForeignToolCall(result.answer);
-      if (!compaction && foreign && toolCalls.length === 0) {
+      let foreign = findForeignToolCall(result.answer);
+      if (foreign && toolCalls.length === 0) {
         log(`⚠ ${platform} 回答里出现 ${foreign}，往网页里纠正一次`);
         result = await askWeb(PROTOCOL_CORRECTION);
         parsed = parseToolBlocks(result.answer, tools);
@@ -598,7 +490,7 @@ export class OpenAiServer {
         }
       }
       if (foreign) log(`⚠ ${platform} 回答里混了 ${foreign}，但有 ${toolCalls.length} 个合法代码块调用`);
-      if (!compaction && body.tool_choice === "required" && toolCalls.length === 0) {
+      if (body.tool_choice === "required" && toolCalls.length === 0) {
         // 不兜底、不重发：模型没给出工具调用就明确失败，让调用方看见。
         throw new WebPilotError("TOOL_CHOICE_REQUIRED", "tool_choice=required，但网页模型这一轮没有输出工具调用");
       }

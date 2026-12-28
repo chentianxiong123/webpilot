@@ -8,7 +8,7 @@ import { PlatformRateLimiter } from "../src/rate_limits.ts";
 import { ProfileManager } from "../src/profiles.ts";
 import { RateLimitError, WebPilotError } from "../src/errors.ts";
 import { SessionPool } from "../src/sessions.ts";
-import { runWithHeal, sendWithFileFallback } from "../src/targets.ts";
+import { runWithHeal } from "../src/targets.ts";
 import { FileMutex } from "../src/file_lock.ts";
 
 async function tmp(): Promise<string> {
@@ -223,35 +223,3 @@ test("整轮自愈：已经往客户端吐过流就不再重试（否则会吐�
   assert.equal(calls, 1, "吐过流就不许重来");
 });
 
-test("附件优先、失败回退文本：sendWithFileFallback", async () => {
-  let cleaned = 0;
-  // 上传成功 → 发原文本（一句话）
-  assert.equal(
-    await sendWithFileFallback(async () => undefined, async () => { cleaned += 1; }, "一句话", "整段", "p"),
-    "一句话",
-  );
-  assert.equal(cleaned, 0, "成功不该清附件");
-  // 上传失败 + 有回退文本 → 清掉半截附件，改发整段文本
-  assert.equal(
-    await sendWithFileFallback(
-      async () => { throw new WebPilotError("UPLOAD_FAILED", "口没配"); },
-      async () => { cleaned += 1; },
-      "一句话",
-      "整段文本",
-      "p",
-    ),
-    "整段文本",
-  );
-  assert.equal(cleaned, 1, "失败要清掉可能残留的附件");
-  // 上传失败 + 没回退文本 → 原样抛出（不许静默丢附件）
-  await assert.rejects(
-    () => sendWithFileFallback(
-      async () => { throw new WebPilotError("UPLOAD_FAILED", "口没配"); },
-      async () => undefined,
-      "一句话",
-      undefined,
-      "p",
-    ),
-    /口没配/,
-  );
-});

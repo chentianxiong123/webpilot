@@ -46,7 +46,7 @@ function optionValue(args: string[], name: string, fallback?: string): string | 
  * serve 的后端适配层：全部转给 TargetSupervisor。
  *
  * 抽成函数是因为漏接一个方法不会报错，只会在真机上表现为“每轮都换会话”——
- * 之前漏接了 handoverHash / markHandover，页面被反复清空。现在有测试盯这张接线表。
+ * 之前漏接过方法，真机上表现为会话状态错乱。现在有测试盯这张接线表。
  */
 export function supervisorBackend(
   supervisor: TargetSupervisor,
@@ -65,12 +65,7 @@ export function supervisorBackend(
       };
     },
     setupState: (model, sessionId) => supervisor.setupState(model, sessionId),
-    rankSessions: (blob) => supervisor.rankSessions(blob),
-    markRotation: (model, sessionId) => supervisor.markRotation(model, sessionId),
-    hasRotation: (model, sessionId) => supervisor.hasRotation(model, sessionId),
-    rotate: (model, sessionId) => supervisor.rotate(model, sessionId),
-    handoverHash: (model, sessionId) => supervisor.handoverHash(model, sessionId),
-    markHandover: (model, sessionId, hash) => supervisor.markHandover(model, sessionId, hash),
+    hasSession: (model, sessionId) => supervisor.hasSession(model, sessionId),
     sessionStatus: () => supervisor.sessionStatus(),
     rebaseSession: (model, mode, tokens) => supervisor.rebaseSession(model, mode, tokens),
   };

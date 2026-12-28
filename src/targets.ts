@@ -57,36 +57,6 @@ export interface TargetStatus {
 const HEALABLE_ROUND = new Set(["TIMEOUT", "SEND_FAILED", "NO_ANSWER_STARTED"]);
 
 /**
- * 附件优先、失败回退文本：返回**真正要发的文本**。
- *
- * 用户定的口径：能发文件就发文件，传不上去再退回复制整段文本。
- * 回退只发生在「上传这一步失败」（平台不收附件 / 口没配 / 上传卡住），
- * 上传成功就发原文本（通常是一句「历史在附件里」）。
- * 没有 `fallbackText` 就把上传错误原样抛出——不许静默丢附件。
- */
-export async function sendWithFileFallback(
-  upload: () => Promise<void>,
-  cleanup: () => Promise<void>,
-  text: string,
-  fallbackText: string | undefined,
-  label: string,
-): Promise<string> {
-  try {
-    await upload();
-    return text;
-  } catch (error) {
-    const why = error instanceof Error ? error.message : String(error);
-    if (!fallbackText || fallbackText === "") {
-      log(`  ⚠ ${label} 附件上传失败（${why}），且没有回退文本，直接报错`);
-      throw error;
-    }
-    log(`  ⚠ ${label} 附件上传失败（${why}），回退成文本粘贴`);
-    await cleanup();
-    return fallbackText;
-  }
-}
-
-/**
  * 整轮自愈：只对 `HEALABLE_ROUND` 里的错误码重试 **1 次**，不循环。
  * 老项目 `core/async_ask.py` 的做法是 mark_unhealthy + 新 page 整轮重走；
  * 我们不许新开 tab、不许 reload，等价物是同一页重发一遍。
@@ -347,60 +317,8 @@ export class TargetSupervisor {
    * 这一页对话的设定状态 + 已经聊了几轮。
    * 键是**客户端给的会话 id**（`x-session-id`），粘性靠它；没带才退回按平台粘。
    */
-  /** 压缩请求没带 session id：按指纹看它属于哪个会话（判定规则在 compaction_guard）。 */
-  async rankSessions(blob: string): Promise<Array<{ sessionId: string; hits: number }>> {
-    return await this.sessions.rankByProbes(blob);
-  }
-
-  /** 压缩完了：把压缩时绑定的 session id 记上，等同一个 id 的下一轮请求回来时换会话。 */
-  async markRotation(platformKey: string, sessionId?: string): Promise<void> {
-    await this.sessions.markRotation(platformKey, sessionId ?? "");
-  }
-
-  async handoverHash(platformKey: string, sessionId?: string): Promise<string> {
-    return await this.sessions.getHandoverHash(sessionKey(platformKey, sessionId));
-  }
-
-  async markHandover(platformKey: string, sessionId: string | undefined, hash: string): Promise<void> {
-    await this.sessions.setHandoverHash(sessionKey(platformKey, sessionId), hash);
-  }
-
-  async hasRotation(platformKey: string, sessionId?: string): Promise<boolean> {
-    return await this.sessions.hasRotation(platformKey, sessionId ?? "");
-  }
-
   async hasSession(platformKey: string, sessionId?: string): Promise<boolean> {
     return (await this.sessions.get(sessionKey(platformKey, sessionId))) !== null;
-  }
-
-  /**
-   * 换会话：清空页面 → 这个平台的账本全作废 → 从 0 轮重开。
-   * 必须连账本一起清：`setupState` 在页面为空时会去接手同平台其他会话的旧账，
-   * 不清的话旧轮数会被接回来，设定就不重发了。
-   */
-  async rotate(platformKey: string, sessionId?: string): Promise<void> {
-    const target = [...this.targets.values()].find((item) => item.platform === platformKey);
-    if (!target) throw new BrowserError(`平台 ${platformKey} 没有打开的 tab`);
-    await this.locks.run(platformKey, async () => {
-      target.busy = true;
-      try {
-        await target.chat.waitReady();
-        await target.chat.ensureLoggedIn();
-        await target.chat.newConversation();
-        await this.sessions.clearPlatform(platformKey);
-        await this.sessions.begin(sessionKey(platformKey, sessionId), {
-          cid: "",
-          url: target.page.url(),
-          platform: platformKey,
-          sessionId: sessionId ?? "",
-        });
-        await this.sessions.clearRotation(platformKey);
-        target.cid = "";
-        log(`  换会话：页面已清空、账本作废，从 0 轮重开（摘要当开场）`);
-      } finally {
-        target.busy = false;
-      }
-    });
   }
 
   async setupState(platformKey: string, sessionId?: string): Promise<{ identity: boolean; tools: boolean; turns: number }> {
@@ -431,15 +349,9 @@ export class TargetSupervisor {
     stage?: SetupStage | SetupStage[],
     sessionId?: string,
     opts: {
-      probes?: string[];
-      compaction?: boolean;
       onDelta?: (thinking: string, answer: string) => void;
       /** 本轮要上传的图片（走平台图片口，见 src/upload.ts）。 */
       images?: UploadPayload[];
-      /** 本轮要上传的文档（交接文本走附件时用）。 */
-      files?: UploadPayload[];
-      /** 附件上传失败时改用这段文本重发（优先文件，失败回退粘贴）。 */
-      fallbackText?: string;
     } = {},
   ): Promise<ChatResult> {
     const target = [...this.targets.values()].find((item) => item.platform === platformKey);
@@ -468,8 +380,7 @@ export class TargetSupervisor {
         // 拿它判断「是不是新会话」就会每问两句重发一遍设定。
         const backToHome = Boolean(previous?.cid) && !cidBefore; // 页面回到首页 = 开了新会话
         const switched = Boolean(cidBefore && previous?.cid && cidBefore !== previous.cid);
-        // 压缩轮只是问一句摘要：它不许重置账本、不许动会话判定。
-        if (!opts.compaction && (!previous || backToHome || switched)) {
+        if (!previous || backToHome || switched) {
           // 同一个页面上换了个 session id（新开 pi 会话、或客户端没带头）：
           // 页面还是那一页，对话还在，账本要从旧账本接手，别当成 0 轮新会话。
           const donor = backToHome || switched
@@ -508,20 +419,7 @@ export class TargetSupervisor {
             await target.chat.uploadImages(opts.images);
             log(`  ${target.platform} 已上传 ${opts.images.length} 张图：${opts.images.map((img) => img.name).join(", ")}`);
           }
-          // 交接文档优先走附件；传不上去就回退成整段文本粘贴（用户定的兜底口径）。
-          const textToSend = opts.files && opts.files.length > 0
-            ? await sendWithFileFallback(
-              async () => {
-                await target.chat.uploadPayloads(opts.files!, "doc");
-                log(`  ${target.platform} 已上传 ${opts.files!.length} 个附件：${opts.files!.map((f) => f.name).join(", ")}`);
-              },
-              () => target.chat.clearPendingUploads().catch(() => undefined),
-              text,
-              opts.fallbackText,
-              target.platform,
-            )
-            : text;
-          await target.chat.send(textToSend);
+          await target.chat.send(text);
           log(`  ${target.platform} 已发送 ${Date.now() - t0}ms（缓存前缀 ${cachedTokens} token）`);
           // 发出去了就把设定标记记上（页面里已经有了，后面别再重复发）。
           if (stage) {
@@ -556,7 +454,6 @@ export class TargetSupervisor {
             url: target.page.url(),
             sent: text,
             answer: "",
-            ...(opts.compaction ? { countTurn: false } : {}),
           });
           throw error;
         }
@@ -572,12 +469,9 @@ export class TargetSupervisor {
           sent: text,
           answer,
           thinking,
-          ...(opts.compaction ? { countTurn: false } : {}),
           ...(stage === "identity" ? { title: text.split("\n")[0] ?? "" } : {}),
         });
         target.calls = entry.calls;
-        // 压缩轮那串是摘要 payload，不是对话内容，别记成指纹（会污染别的会话的比对）。
-        if (!opts.compaction && opts.probes && opts.probes.length > 0) await this.sessions.addProbes(key, opts.probes);
         await this.limiter.recordSuccess(platformKey);
         return { answer, cid, url, cachedTokens };
       } catch (error) {

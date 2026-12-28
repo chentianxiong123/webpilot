@@ -9,7 +9,6 @@ import test, { after, before } from "node:test";
 import { chromium, type Page } from "playwright";
 import { CdpSession } from "../src/browser.ts";
 import { PlaywrightChatPage, trajectoryStart } from "../src/chatpage.ts";
-import { COMPACTION_PROMPT } from "../src/compaction_guard.ts";
 import { DEFAULT_PLATFORM, type ChatPlatformConfig } from "../src/config.ts";
 import { BrowserError, CaptchaError, LoginExpiredError, SelectorError, SessionLostError, WebPilotError } from "../src/errors.ts";
 import { SessionPool } from "../src/sessions.ts";
@@ -967,40 +966,6 @@ suite("browser: 账本没了但页面有历史 → 设定不许重发（先看�
   }
 });
 
-suite("browser: 压缩轮不算对话轮数、不重置账本", async () => {
-  site.replies.length = 0;
-  site.defaultReply = "收到";
-  site.delayMs = 0;
-  const dir = await mkdtemp(join(tmpdir(), "webpilot-compact-"));
-  const supervisor = new TargetSupervisor({ cdpUrl, platforms: [platform()], stateDir: dir, pollIntervalMs: 60_000 });
-  const store = new SessionPool(dir);
-  try {
-    await supervisor.start();
-    const page = supervisor.pages()[0]!;
-    await page.goto(`${base}/chat/c0compact${Date.now()}`, { waitUntil: "domcontentloaded" });
-    await supervisor.chat("mock", "第一句话", undefined, "sid-C", { probes: ["p1"] });
-    await supervisor.chat("mock", "第二句话", undefined, "sid-C", { probes: ["p2"] });
-    const before = (await store.get("mock#sid-C"))!;
-    assert.equal(before.turns, 2);
-    assert.deepEqual(before.probes, ["p1", "p2"]);
-
-    // 压缩轮：发一句摘要指令，轮数不动、设定不动、账本不动
-    const answer = await supervisor.chat("mock", COMPACTION_PROMPT, undefined, "sid-C", {
-      probes: ["p3"],
-      compaction: true,
-    });
-    assert.equal(answer.answer, "收到");
-    const after = (await store.get("mock#sid-C"))!;
-    assert.equal(after.turns, 2, "压缩轮不许算进对话轮数");
-    assert.deepEqual(after.setup, before.setup, "压缩轮不许改设定状态");
-    assert.equal(after.cid, before.cid, "压缩轮不许动 cid");
-    assert.deepEqual(after.probes, ["p1", "p2"], "压缩 payload 不是对话内容，别记成指纹");
-    assert.ok(after.sent_tokens > before.sent_tokens, "压缩轮烧的 token 照记");
-  } finally {
-    await supervisor.stop();
-    await rm(dir, { recursive: true, force: true });
-  }
-});
 
 suite("browser: waitAnswerStream 思考区+回答区都增量吐", async () => {
   site.thinking = true;
