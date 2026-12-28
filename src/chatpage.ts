@@ -20,6 +20,7 @@ import {
 import { ReentrantInputLock } from "./locks.ts";
 import { assertUploads, type UploadLimits, type UploadPayload } from "./upload.ts";
 import { log } from "./log.ts";
+import { ensureSideOpen } from "./sensetime_sidebar.ts";
 import { estimateTokens } from "./usage.ts";
 import { awaitAnswer, awaitAnswerStream, installStreamWait, installWait, type PageStreamConfig } from "./page_wait.ts";
 
@@ -41,11 +42,6 @@ export type { UploadPayload };
 
 const inputGuard = new ReentrantInputLock();
 
-/**
- * 侧边栏展开按钮的坐标候选（老项目 `core/sensetime_sidebar.py::EXPAND_POINTS`）。
- * 左上角小箭头，没有稳定选择器；按顺序点，以「可见历史标题出现」为准。
- */
-const SIDEBAR_EXPAND_POINTS: Array<[number, number]> = [[33, 89], [25, 74], [20, 74], [30, 68]];
 
 function norm(text: string): string {
   return (text ?? "").replace(/\s+/g, " ").trim();
@@ -640,34 +636,13 @@ export class PlaywrightChatPage {
    * **绝不 reload**：会重走 refresh token 轮换，旧 token 被复用 → 会话被撤 → 跳登录页。
    */
   /**
-   * 确保侧边栏展开（老项目 `core/sensetime_sidebar.py::ensure_side_open`）。
-   *
-   * 商汤侧边栏折叠时整个侧栏不渲染：历史列表、「发起新对话」按钮全都不在 DOM 里。
-   * 展开按钮是左上角那个小箭头，没有稳定选择器——老项目用固定坐标候选点：
-   * 点一下 → 等「可见历史标题出现」→ 不行换下一个坐标，最多 3 轮。
+   * 确保侧边栏展开。统一走 `src/sensetime_sidebar.ts`（唯一实现）。
+   * 空列表时不能靠「有标题」判断——删空后根本没标题，会盲点坐标。
    */
   private async ensureSidebarOpen(): Promise<void> {
-    const hasVisibleTitle = async (): Promise<boolean> => {
-      for (const sel of selectorCandidates(this.config.sidebar_item_selector)) {
-        const items = this.page.locator(sel);
-        const count = await items.count().catch(() => 0);
-        for (let i = 0; i < Math.min(count, 20); i += 1) {
-          const el = items.nth(i);
-          if (!(await el.isVisible().catch(() => false))) continue;
-          if (((await el.innerText().catch(() => "")) ?? "").trim() !== "") return true;
-        }
-      }
-      return false;
-    };
-    for (let round = 0; round < 3; round += 1) {
-      if (await hasVisibleTitle()) return;
-      for (const [cx, cy] of SIDEBAR_EXPAND_POINTS) {
-        await this.page.mouse.click(cx, cy).catch(() => undefined);
-        for (let i = 0; i < 12; i += 1) {
-          if (await hasVisibleTitle()) return;
-          await sleep(200);
-        }
-      }
+    const opened = await ensureSideOpen(this.page, selectorCandidates(this.config.sidebar_item_selector)[0]);
+    if (!opened) {
+      throw new SelectorError(`平台 ${this.config.key} 侧边栏展不开（EXPAND_POINTS 全部无效）`);
     }
   }
 
