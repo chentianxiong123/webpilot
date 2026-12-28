@@ -26,7 +26,7 @@ webpilot 解析成 `assistant.tool_calls` 返回 → **外部客户端自己执�
 | `src/chatpage.ts` | 发送/等待/取值/续接/上传/清空聊天历史/选项切换/联网搜索展开 |
 | `src/targets.ts` | 平台目标发现、整轮串行、会话池接线 |
 | `src/sessions.ts` | 会话池（`state_dir/sessions.json`）：设定标记、上下文账 |
-| `src/server.ts` | OpenAI 兼容 HTTP：`/health`、`/v1/models`、`/v1/chat/completions`、`/v1/sessions`、`/v1/sessions/rebase` |
+| `src/server.ts` | OpenAI 兼容 HTTP：`/health`、`/v1/models`、`/v1/chat/completions`、`/v1/sessions` |
 | `src/tool_format.ts` | markdown 代码块 → `tool_calls`（弯引号还原、schema 补类型） |
 | `src/tool_prompt.ts` | 渐进式暴露的两句话：身份提示 / 工具说明 |
 | `src/compaction_guard.ts` | 压缩请求识别（`isSummaryRequest`）：认出来就回空给 pi |
@@ -70,12 +70,12 @@ pi 压缩时发的 1～2 个请求**不带这个头**：webpilot 认出来就直
 
 ## 账
 
-只有自己这一侧：我们发出去的字、我们收回来的字，按系数累加（汉字 1.22 字 1 token、其余 1.6 字 1 token）。
+只有自己这一侧：我们发出去的字、我们收回来的字，按高估系数累加（汉字 1 字 1 token、其余 2 字 1 token）。
 **不登录站点后台、不读它的日志、不抓它的内部请求。**
 
 `usage.json` 四字段：`tokens_in = tokens_cached + tokens_fresh`、`tokens_out`，带 `schema_version`；
 逐轮记，**抛错的那一轮也记**（回答按 0 算）。会话池另记不变量
-`context_tokens == seed_tokens + sent_tokens + answer_tokens`。详见 [`docs/usage.md`](docs/usage.md)。
+`context_tokens == sent_tokens + answer_tokens`（纯理论累计，不量页面）。详见 [`docs/usage.md`](docs/usage.md)。
 
 ## 运行
 

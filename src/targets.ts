@@ -277,35 +277,6 @@ export class TargetSupervisor {
   }
 
   /**
-   * 对齐基线：拿页面现在的真实内容重算上下文起点。
-   * 我们自己的流水是「从我开始记」算起；页面上的历史可能更早（换进程、用户手动聊过），
-   * 这里就用页面量一次把起点对齐过去。
-   */
-  async rebaseSession(
-    platformKey: string,
-    mode: "max" | "page" | "turns" | "set" = "max",
-    tokens?: number,
-    sessionId?: string,
-  ): Promise<{ platform: string; before: number; after: number; page: number; turns: number }> {
-    const target = [...this.targets.values()].find((item) => item.platform === platformKey);
-    if (!target) throw new BrowserError(`平台 ${platformKey} 没有打开的 tab`);
-    return await this.locks.run(platformKey, async () => {
-      const key = sessionKey(platformKey, sessionId);
-      const entry0 = await this.sessions.get(key);
-      const before = entry0?.context_tokens ?? 0;
-      const page = await target.chat.conversationTokens();
-      // 站点会裁剪气泡（旧消息不渲染），页面量出来的只是**下限**；
-      // 我们自己逐轮累加的流水是「发出去 + 收回来的」总量。默认取两者较大者。
-      const after = mode === "set" && tokens !== undefined
-        ? tokens
-        : mode === "page" ? page : mode === "turns" ? before : Math.max(before, page);
-      const entry = await this.sessions.rebase(key, after, { page });
-      log(`  ${platformKey} 基线对齐[${mode}]：${before} → ${entry.context_tokens} token（页面现量 ${page}）`);
-      return { platform: platformKey, before, after: entry.context_tokens, page, turns: entry.turns };
-    });
-  }
-
-  /**
    * 这一页对话里已经发过哪些设定。**从会话池读，不扫页面**——
    * 站点会把旧气泡卸载，扫页面就会把老会话误判成新会话，然后每两句话重发一次工具说明。
    */
@@ -322,15 +293,16 @@ export class TargetSupervisor {
     if (!target) throw new BrowserError(`平台 ${platformKey} 没有打开的 tab`);
     const key = sessionKey(platformKey, sessionId);
     const entry = await this.sessions.get(key);
-    if (entry && (entry.turns > 0 || entry.seeded)) return { ...entry.setup, turns: entry.turns };
+    if (entry && entry.turns > 0) return { ...entry.setup, turns: entry.turns };
     // 账本里没有（或者还是个空账）：**直接看页面**。
     // 页面里已经有字，说明这段对话早就在了——设定一定发过，这一轮不许再发。
     // 账本丢了、进程重起了、页面是用户自己先聊起来的，都走这一条。
     const existing = await target.chat.conversationTokens().catch(() => 0);
     if (existing > 0) {
-      await this.sessions.seed(key, existing);
-      const seeded = await this.sessions.get(key);
-      return { ...(seeded?.setup ?? { identity: true, tools: true }), turns: seeded?.turns ?? 0 };
+      const cid = await target.chat.currentCid().catch(() => "");
+      await this.sessions.begin(key, { cid, url: target.page.url(), platform: platformKey, sessionId: sessionId ?? "" });
+      await this.sessions.markSetup(key, { identity: true, tools: true });
+      return { identity: true, tools: true, turns: 0 };
     }
     // 页面上是空的，但同一个平台上还有别的会话账（换了 id、客户端没带头）：按旧账报。
     const donor = (await this.sessions.list())
@@ -389,9 +361,10 @@ export class TargetSupervisor {
             await this.sessions.adopt(key, donor);
             log(`  会话 ${sessionId || "(未带)"} 接手页面上的旧账：轮=${donor.turns} 上下文=${donor.context_tokens} token`);
           } else {
-            // 页面里已经有历史（换进程接手/用户手动聊过）→ 用下限当起点，并认定设定已发。
+            // 页面里已经有历史（换进程接手/用户手动聊过）→ 认定设定已发。
+            // token 账仍是纯理论累计，不拿页面量当起点。
             const existing = await target.chat.conversationTokens().catch(() => 0);
-            if (existing > 0) await this.sessions.seed(key, existing);
+            if (existing > 0) await this.sessions.markSetup(key, { identity: true, tools: true });
           }
         }
         const cachedTokens = (await this.sessions.get(key))?.context_tokens ?? 0;

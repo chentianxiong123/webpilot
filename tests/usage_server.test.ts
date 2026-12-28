@@ -64,14 +64,14 @@ async function post(base: string, body: unknown, headers: Record<string, string>
   });
 }
 
-test("usage: 估算口径（汉字 1.22 字 1 token，其余 1.6 字 1 token，保底 1）", () => {
+test("usage: 估算口径（汉字 1 字 1 token，其余 2 字 1 token，保底 1，高估）", () => {
   assert.equal(estimateTokens(""), 0);
-  assert.equal(estimateTokens("你好"), 1);
+  assert.equal(estimateTokens("你好"), 2);
   assert.equal(estimateTokens("abcdef"), 3);
   assert.equal(estimateTokens("你好abc"), 3);
   assert.equal(estimateTokens(" "), 1);
   const usage = estimateUsage("你好", "abcdef");
-  assert.deepEqual(usage, { prompt_tokens: 1, completion_tokens: 3, total_tokens: 4, fresh_tokens: 1, cached_tokens: 0 });
+  assert.deepEqual(usage, { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5, fresh_tokens: 2, cached_tokens: 0 });
 });
 
 test("usage: 账本累计总账与按平台分项", async () => {

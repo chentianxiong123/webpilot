@@ -765,13 +765,12 @@ suite("browser: 缓存前缀由自己的流水账累积（不看 DOM 量）", as
     const third = await supervisor.chat("mock", "第三句话");
     assert.equal(third.cachedTokens, after2.context_tokens, "前缀只增不减，DOM 裁掉气泡也不影响");
 
-    // 换了会话（cid 变了）→ 旧账清零，页面已有历史时用 DOM 下限当一次种子（留痕 seeded）
+    // 换了会话（cid 变了）→ 旧账清零；缓存前缀是**理论累计**，不量页面，所以从 0 开始
     await new SessionPool(dir).begin("mock", { cid: "c0000dead", url: `${base}/chat/c0000dead` });
     const switched = await supervisor.chat("mock", "换会话后的第一句");
     const afterSwitch = (await store.get("mock"))!;
     assert.equal(afterSwitch.turns, 1, "换会话后流水从 1 重新记");
-    assert.equal(afterSwitch.seeded, true, "起点应标记为来自页面种子");
-    assert.ok((switched.cachedTokens ?? 0) > 0, "换会话时页面已有历史，前缀应是种子值");
+    assert.equal(switched.cachedTokens, 0, "理论累计：新会话前缀从 0 起，不拿页面现量当起点");
 
     // DOM 被清空但会话没变（cid 没变、没回首页）→ **不算新会话**：上下文继续累积、设定不重发
     await page.evaluate(() => {
@@ -780,9 +779,8 @@ suite("browser: 缓存前缀由自己的流水账累积（不看 DOM 量）", as
     });
     const stillSame = await supervisor.chat("mock", "DOM 被清空但会话还在");
     const afterSame = (await store.get("mock"))!;
-    assert.ok((stillSame.cachedTokens ?? 0) > 0, "DOM 清空不能当成新会话（站点会虚拟化/卸载气泡）");
+    assert.equal(stillSame.cachedTokens, afterSwitch.context_tokens, "DOM 清空不能当成新会话（站点会虚拟化/卸载气泡）");
     assert.deepEqual(afterSame.setup, { identity: true, tools: true }, "设定状态不能被 DOM 影响");
-    assert.equal(afterSame.seeded, true);
 
     // 回到首页（cid 没了）= 真的开了新会话 → 归零、设定重发
     await page.goto(base, { waitUntil: "domcontentloaded" });
@@ -880,54 +878,6 @@ suite("chatpage: 站点虚拟化（删旧气泡、回答文字又一样）时也
   }
 });
 
-suite("browser: 基线对齐——自己累计只增不减，页面现量只当下限", async () => {
-  site.replies.length = 0;
-  site.defaultReply = "收到";
-  site.delayMs = 0;
-  const dir = await mkdtemp(join(tmpdir(), "webpilot-rebase-"));
-  const supervisor = new TargetSupervisor({ cdpUrl, platforms: [platform()], stateDir: dir, pollIntervalMs: 60_000 });
-  const store = new SessionPool(dir);
-  try {
-    await supervisor.start();
-    const page = supervisor.pages()[0]!;
-    await page.goto(base, { waitUntil: "domcontentloaded" });
-    await supervisor.chat("mock", "第一句");
-    await supervisor.chat("mock", "第二句");
-    const before = (await store.get("mock"))!;
-    assert.ok(before.context_tokens > 0);
-
-    // 页面气泡被清空 → 页面现量 0，但自己累计不能被拉低（默认 max 口径）
-    await page.evaluate(() => {
-      const box = document.getElementById("messages");
-      if (box) box.innerHTML = "";
-    });
-    const kept = await supervisor.rebaseSession("mock");
-    assert.equal(kept.page, 0, "页面现量确实是 0");
-    assert.equal(kept.after, before.context_tokens, "max 口径不许把基线往下改");
-    assert.equal((await store.get("mock"))!.context_tokens, before.context_tokens);
-
-    // 显式要 page 口径：基线归零，但**已经发出去的流水不会被抹掉**（不变量）
-    const byPage = await supervisor.rebaseSession("mock", "page");
-    assert.equal(byPage.after, before.sent_tokens + before.answer_tokens);
-    const entry = (await store.get("mock"))!;
-    assert.equal(entry.seed_tokens, 0);
-    assert.equal(
-      entry.context_tokens,
-      entry.seed_tokens + entry.sent_tokens + entry.answer_tokens,
-      "context_tokens 必须等于 seed + sent + answer",
-    );
-
-    // set 口径：人工给定
-    const bySet = await supervisor.rebaseSession("mock", "set", 1234);
-    assert.equal(bySet.after, 1234);
-    assert.equal((await store.get("mock"))!.page_tokens, 0, "上次页面现量要留痕");
-  } finally {
-    await supervisor.stop();
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-
 suite("browser: 账本没了但页面有历史 → 设定不许重发（先看页面，再看账本）", async () => {
   site.replies.length = 0;
   site.defaultReply = "收到";
@@ -949,8 +899,8 @@ suite("browser: 账本没了但页面有历史 → 设定不许重发（先看�
       const state = await second.setupState("mock");
       assert.deepEqual({ identity: state.identity, tools: state.tools }, { identity: true, tools: true }, "页面里有字，就等于设定发过了");
       const entry = await new SessionPool(dirB).get("mock");
-      assert.equal(entry?.seeded, true, "顺手把页面现量记成种子");
-      assert.ok((entry?.context_tokens ?? 0) > 0);
+      assert.deepEqual(entry?.setup, { identity: true, tools: true }, "页面里有字 → 认定设定已发");
+      assert.equal(entry?.context_tokens ?? 0, 0, "token 账是纯理论累计，不拿页面量当起点");
     } finally {
       await second.stop();
     }

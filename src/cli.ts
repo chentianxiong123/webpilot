@@ -58,7 +58,6 @@ export function supervisorBackend(
     setupState: (model, sessionId) => supervisor.setupState(model, sessionId),
     hasSession: (model, sessionId) => supervisor.hasSession(model, sessionId),
     sessionStatus: () => supervisor.sessionStatus(),
-    rebaseSession: (model, mode, tokens) => supervisor.rebaseSession(model, mode, tokens),
   };
 }
 
@@ -122,11 +121,9 @@ async function main(): Promise<void> {
         turns: entry.turns,
         calls: entry.calls,
         setup: entry.setup,
-        seed_tokens: entry.seed_tokens,
         sent_tokens: entry.sent_tokens,
         answer_tokens: entry.answer_tokens,
         context_tokens: entry.context_tokens,
-        page_tokens: entry.page_tokens ?? 0,
         last_used: entry.last_used,
       })), null, 2));
       return;

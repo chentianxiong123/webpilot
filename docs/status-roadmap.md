@@ -51,7 +51,7 @@
 - 键 = `平台#x-session-id`；客户端没带才退回按平台粘。**一条账对应一个真会话，不靠时间猜。**
 - 会话池 `state_dir/sessions.json` 存两样东西：
   1. **设定标记**（`setup.identity` / `setup.tools` + `turns`）：设定只发一次，绝不靠扫页面判断
-  2. **上下文账**（`seed_tokens` / `sent_tokens` / `answer_tokens` / `context_tokens`，不变量成立）
+  2. **上下文账**（`sent_tokens` / `answer_tokens` / `context_tokens`，纯理论累计、不变量成立）
 - pi 的压缩请求不带 session id：webpilot 认出来直接回空，不动网页、不动会话。
 
 ## 4. 浏览器层（`src/chatpage.ts` / `src/browser.ts` / `src/targets.ts`）
@@ -107,7 +107,7 @@ node src/cli.ts usage --state-dir state
 node src/cli.ts parse <file>
 ```
 
-HTTP 侧另有 `GET /v1/sessions`、`POST /v1/sessions/rebase`（对齐页面现量，四种口径）。
+HTTP 侧另有 `GET /v1/sessions`（看会话账）。
 
 看客户端到底发了什么：启动时给 `WEBPILOT_CAPTURE_DIR` 就会把每个进来的 chat 请求
 （头 + 原始 body）写成 `req-<时间>.json`，目录里只留最近 20 份。只抓我们收到的字，不碰站点。

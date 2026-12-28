@@ -4,6 +4,9 @@
  * 网页版上游不回传 usage，只能按字符估。字符口径直接沿用 AIweb2mcp 的定版
  * （`docs/token-accounting.md`）：汉字 1 字 = 1 token、其余 2 字 = 1 token，宁可多算不可漏算。
  *
+ * 缓存前缀（cached_tokens）**永远是理论累计**：会话池里自己记的 `context_tokens`，
+ * 不量页面 DOM（站点会裁气泡/虚拟化，量出来只是下限）。
+ *
  * 三个字段的拆法也沿用老项目 `proxy/session.py:track_message`（commit 207bb68）：
  *
  * | 老项目            | 这里            | 含义 |
@@ -21,8 +24,9 @@ import { appendFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FileMutex, atomicWriteFile } from "./file_lock.ts";
 
-const CN_CHARS_PER_TOKEN = 1.22; // 汉字：1.22 字 = 1 token（纯中文高估 ~18% 的校准）
-const EN_CHARS_PER_TOKEN = 1.6; // 英文/标点/数字/空格：1.6 字 = 1 token（带英文/数字低估 ~25% 的校准）
+// 高估口径（对齐老项目 AIweb2mcp 的定版）：宁可多算不可漏算。
+const CN_CHARS_PER_TOKEN = 1.0; // 汉字：1 字 = 1 token
+const EN_CHARS_PER_TOKEN = 2.0; // 英文/标点/数字/空格：2 字 = 1 token
 
 export interface Usage {
   /** 计费的输入 = cached_tokens + fresh_tokens。 */

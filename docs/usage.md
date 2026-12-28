@@ -11,8 +11,8 @@
 ## 估算系数
 
 ```
-汉字（U+4E00–U+9FFF、U+3400–U+4DBF）：1.22 字 = 1 token
-其余（英文/标点/数字/空格）：            1.6 字 = 1 token
+汉字（U+4E00–U+9FFF、U+3400–U+4DBF）：1 字 = 1 token
+其余（英文/标点/数字/空格）：            2 字 = 1 token
 结果 < 1 时保底 1，空串 = 0
 ```
 
@@ -105,11 +105,10 @@ rm state/usage.json     # 下次记账自己重建
 
 结论（与口径定义一致）：
 
-- **纯汉字回答**：我们按「1.22 字 1 token」估，比真实 tokenizer 略**偏高**（真实 tokenizer 对常见词有合并）。
-- **带英文/数字的提问**：我们按「1.6 字符 1 token」估，比真实**偏低**（`TCP`、`UDP`、空格、标点都算得便宜）。
+- **纯汉字回答**：按「1 字 1 token」估，比真实 tokenizer 偏高（真实 tokenizer 对常见词有合并）。
+- **带英文/数字的提问**：按「2 字符 1 token」估，比真实偏高。
 
-所以它是**高估不低估**的近似：用来限速、看趋势够用，别拿它当账单。
-要跟网关对比就 `serve --no-usage`，然后对照 `usage.json` 的增量。
+所以它是**高估口径**：宁可多算不可漏算，用来限速、看趋势够用，别拿它当账单。
 
 ## 缓存前缀：自己的流水账（口径在自己手里）
 
@@ -130,7 +129,7 @@ rm state/usage.json     # 下次记账自己重建
       "platform": "newapi/agnes", "session_id": "01a23ad0", "cid": "c0ffee12",
       "turns": 12, "calls": 12,
       "setup": { "identity": true, "tools": true },
-      "seed_tokens": 3528, "context_tokens": 41235,
+      "context_tokens": 41235,
       "sent_tokens": 15745, "answer_tokens": 25490,
       "log": [ { "at": "...", "sent_chars": 42, "sent_tokens": 21,
                  "answer_chars": 120, "answer_tokens": 60 }, ... ]
@@ -141,8 +140,7 @@ rm state/usage.json     # 下次记账自己重建
 
 | 字段 | 含义 |
 |---|---|
-| `context_tokens` | `seed_tokens + sent_tokens + answer_tokens`（不变量），**下一轮的缓存前缀就是它** |
-| `seed_tokens` | 基线：我们开始记之前页面里已有的内容（接手时量一次，之后不动） |
+| `context_tokens` | `sent_tokens + answer_tokens`（不变量），**下一轮的缓存前缀就是它**（纯理论累计） |
 | `sent_tokens` | 所有发进去的文本（用户的话 / 身份提示 / 工具说明 / 工具结果回灌） |
 | `answer_tokens` | 所有收回来的回答（含工具块、含配了选择器时读到的思考区） |
 | `log` | 逐轮流水（最近 200 轮），每一笔都能对账 |
@@ -166,10 +164,10 @@ rm state/usage.json     # 下次记账自己重建
 > 早先版本用「页面一条消息都没有了」判清空，这条已废：站点会**虚拟化**（只渲染最近
 > 十几个气泡，加新的删旧的），条数时多时少，拿它判断就会每问两句当成新会话。
 
-另外还有一条**一次性**的补救：流水账为空、但页面上已经有历史（你手动聊过，或换个进程接手），
-就用页面量出来的**下限**当起点，文件里记 `"seeded": true` 留痕。之后一律纯自己累计。
+**纯理论累计，不量页面 DOM**：token 账只由我们自己发进去的字和收回来字累加，
+不看页面量出来的数（页面是残的，量出来只是下限）。
 
-> 除了这两处（判空、一次性种子），计量完全不看 DOM。
+> 页面只在「判空」（决定设定要不要重发）时被问一句，不参与 token 账。
 
 字段名与老项目 `proxy/session.py:track_message`（commit `207bb68`）对齐：
 
@@ -186,43 +184,11 @@ rm state/usage.json     # 下次记账自己重建
 结论：这是「我们这一侧的精确账」（发出去多少、收回来多少，一笔一笔都在 `log` 里），
 不是上游 tokenizer 的账单；字符系数本身仍偏「高估」（见开头）。用来限速、看趋势、跟网关对量级。
 
-## 基线对齐：/v1/sessions 与 /v1/sessions/rebase
-
-页面现量只能当**下限**：站点会把老气泡裁掉不渲染。所以基线口径是「自己逐轮累计」，
-页面量出来的数单独留痕，不覆盖累计值。
+## 看账
 
 ```bash
-# 看账（每个平台一条）
 curl -s localhost:8787/v1/sessions -H 'authorization: Bearer webpilot'
-
-# 对齐基线，四种口径
-curl -s -X POST localhost:8787/v1/sessions/rebase -H 'authorization: Bearer webpilot' \
-     -H 'content-type: application/json' -d '{"mode":"max"}'
+node src/cli.ts sessions --state-dir state
 ```
 
-| `mode` | 行为 |
-|---|---|
-| `max`（默认） | `context_tokens = max(自己累计, 页面现量)`——只增不减 |
-| `page` | 强制按页面现量（下限，站点裁剪时会偏小） |
-| `turns` | 保持自己累计不动（只刷新 `page_tokens`） |
-| `set` | 人工给定：`{"mode":"set","tokens":3720}` |
-
-每次对齐都会把页面现量写进 `page_tokens` 留痕。
-
-### 一次实测对照（2026-12-23）
-
-| 来源 | 数 | 说明 |
-|---|---|---|
-| `seed_tokens` | 3,528 | 接手那一刻页面量的一次（之后不再改） |
-| `sent_tokens` | 317 | 7 轮逐笔累加的发进去的量 |
-| `answer_tokens` | 238 | 7 轮逐笔累加的收回来的量 |
-| `context_tokens` | 4,083 | = `seed + sent + answer`（不变量，有测试） |
-| `page_tokens` | 1,739 | 页面**现量**：站点裁掉旧气泡后只剩这么多，只能当下限 |
-| New API `prompt_tokens` | 3,667 / 3,559 | 网关直接采信我们响应里的 `usage`，所以等于我们自己的数 |
-| New API `completion_tokens` | 92 / 53 | 与我们记的 `answer_tokens` **完全一致** |
-
-不变量写死在代码和测试里：`context_tokens == seed_tokens + sent_tokens + answer_tokens`。
-`rebase` 改的是 `seed_tokens`（基线），已经发出去的流水一笔都不会被抹掉。
-
-结论：输出侧对得上；输入侧 New API 用的是我们的数，页面现量是裁剪后的下限，
-所以 `context_tokens` 才是唯一前后一致的基线。
+没有 `rebase`：token 账是纯理论累计，不按页面现量对齐。

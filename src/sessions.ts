@@ -10,7 +10,7 @@
  *    以前是靠扫页面文字判断的——站点会把旧气泡卸载掉，扫不到就当成新会话，
  *    于是每问两句就重新发一遍工具说明。**这个状态必须自己记。**
  * 2. 逐轮流水：我们发进去的 + 它答出来的，累加成 `context_tokens`，
- *    就是下一轮网页模型要重读的上下文（缓存前缀）。同样不看页面。
+ *    就是下一轮网页模型要重读的上下文（缓存前缀）。**纯理论累计，不量页面 DOM**。
  *
  * 落盘 `state_dir/sessions.json`：
  *
@@ -21,7 +21,7 @@
  *       "calls": 3, "created_at": "...", "last_used": "...",
  *       "setup": { "identity": true, "tools": true },
  *       "turns": 3, "context_tokens": 41235, "sent_tokens": 15745, "answer_tokens": 25490,
- *       "seeded": false, "log": [ ... ] } } }
+ *       "log": [ ... ] } } }
  * ```
  */
 import { readFile } from "node:fs/promises";
@@ -58,18 +58,10 @@ export interface SessionEntry {
   last_used: string;
   setup: SessionSetup;
   turns: number;
-  /**
-   * 基线：我们开始记之前，页面里就已经有的内容（接手时量一次 / 人工对齐）。
-   * 不变量：`context_tokens == seed_tokens + sent_tokens + answer_tokens`。
-   */
-  seed_tokens: number;
+  /** 理论累计上下文 = sent_tokens + answer_tokens（缓存前缀，不量页面）。 */
   context_tokens: number;
-  /** 上一次页面现量（下限，诊断用；站点会裁剪气泡，所以它可能小于 context_tokens）。 */
-  page_tokens?: number;
   sent_tokens: number;
   answer_tokens: number;
-  /** true = 起点那部分是从页面补的（账本为空但页面已有历史），不是我们记的。 */
-  seeded: boolean;
   log: SessionTurn[];
 }
 
@@ -93,11 +85,9 @@ function emptyEntry(platform: string, cid = "", url = ""): SessionEntry {
     last_used: now(),
     setup: { identity: false, tools: false },
     turns: 0,
-    seed_tokens: 0,
     context_tokens: 0,
     sent_tokens: 0,
     answer_tokens: 0,
-    seeded: false,
     log: [],
   };
 }
@@ -116,10 +106,8 @@ function normalizeEntry(platform: string, raw: Partial<SessionEntry> | undefined
     setup: { ...base.setup, ...(raw.setup ?? {}) },
     log: raw.log ?? [],
   };
-  // 老账本没有 seed_tokens：用「上下文 - 已记流水」倒推，保证不变量成立。
-  if (raw.seed_tokens === undefined) {
-    merged.seed_tokens = Math.max(0, merged.context_tokens - merged.sent_tokens - merged.answer_tokens);
-  }
+  // 理论累计：context_tokens 恒等于 sent + answer（老账本也按这个口径校正）。
+  merged.context_tokens = merged.sent_tokens + merged.answer_tokens;
   return merged;
 }
 
@@ -189,45 +177,6 @@ export class SessionPool {
   }
 
   /**
-   * 一次性种子：会话池里没有记录、但页面已经有历史（换进程接手、或用户先手动聊过）。
-   * 用页面下限当上下文起点，并且**认定设定已经发过**——页面里已经有对话，
-   * 再从头自我介绍一遍、再给一次工具说明，就是用户骂的「每轮都重复设定」。
-   */
-  async seed(key: string, tokens: number, opts: { setupSent?: boolean } = {}): Promise<void> {
-    if (tokens <= 0) return;
-    await this.mutate((data) => {
-      const entry = normalizeEntry(key, data.sessions[key]);
-      if (entry.turns > 0 || entry.context_tokens > 0) return;
-      entry.seed_tokens = tokens;
-      entry.context_tokens = entry.seed_tokens + entry.sent_tokens + entry.answer_tokens;
-      entry.page_tokens = tokens;
-      entry.seeded = true;
-      if (opts.setupSent !== false) entry.setup = { identity: true, tools: true };
-      entry.last_used = now();
-      data.sessions[key] = entry;
-    });
-  }
-
-  /**
-   * 对齐基线。`context_tokens` 是**只增不减**的自己累计（发出去的 + 收回来的）；
-   * 页面现量只是下限（站点会裁剪气泡），所以默认取两者较大者。
-   * `tokens` 传了就按给定值设定（人工校准用）。
-   */
-  async rebase(key: string, tokens: number, opts: { page?: number } = {}): Promise<SessionEntry> {
-    return await this.mutate((data) => {
-      const entry = normalizeEntry(key, data.sessions[key]);
-      // 基线 = 给定的总数 - 已记流水；基线不可能小于已记流水（那些确实发出去了）。
-      entry.seed_tokens = Math.max(0, Math.max(0, tokens) - entry.sent_tokens - entry.answer_tokens);
-      entry.context_tokens = entry.seed_tokens + entry.sent_tokens + entry.answer_tokens;
-      if (opts.page !== undefined) entry.page_tokens = Math.max(0, opts.page);
-      entry.seeded = true;
-      entry.last_used = now();
-      data.sessions[key] = entry;
-      return entry;
-    });
-  }
-
-  /**
    * 接手同一个页面上的另一份会话账。
    *
    * 客户端换了 session id（新开一个 pi 会话、或干脆没带），但**页面还是那一页**：
@@ -243,12 +192,9 @@ export class SessionPool {
       entry.title = entry.title || donor.title;
       entry.setup = { ...donor.setup };
       entry.turns = donor.turns;
-      entry.seed_tokens = donor.seed_tokens;
       entry.sent_tokens = donor.sent_tokens;
       entry.answer_tokens = donor.answer_tokens;
       entry.context_tokens = donor.context_tokens;
-      entry.seeded = donor.seeded;
-      if (donor.page_tokens !== undefined) entry.page_tokens = donor.page_tokens;
       entry.log = [...donor.log];
       entry.last_used = now();
       data.sessions[key] = entry;
@@ -298,7 +244,7 @@ export class SessionPool {
       entry.turns += 1;
       entry.sent_tokens += sentTokens;
       entry.answer_tokens += answerTokens;
-      entry.context_tokens = entry.seed_tokens + entry.sent_tokens + entry.answer_tokens;
+      entry.context_tokens = entry.sent_tokens + entry.answer_tokens;
       entry.last_used = now();
       entry.log.push({
         at: entry.last_used,
