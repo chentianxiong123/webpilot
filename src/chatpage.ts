@@ -1016,40 +1016,44 @@ export class PlaywrightChatPage {
         try { return el.matches(sel); } catch { return false; }
       });
       const blockTags = new Set(["DIV", "P", "LI", "SECTION", "ARTICLE", "H1", "H2", "H3", "H4", "H5", "H6", "TR"]);
-      /** 代码正文节点：CodeMirror 的 .cm-content、或 pre。 */
+      /**
+       * 通用代码块抽取（不按平台分支）。规则只有三条：
+       *   ① 正文 = 只含代码文字的最内层元素：.cm-content → 最内层 pre 里的 <code> → 最内层 pre 本身
+       *   ② 语言 = <code> 上的 language-xxx / lang-xxx class → 正文外的短标签 → 空（不猜）
+       *   ③ 正文外只允许短标签（语言名 / 复制按钮这类）；出现散文就说明外层是正文容器，交给常规遍历
+       */
+      const LABEL_RE = /^[A-Za-z0-9+#._-]+$/;
+      const UI_WORDS = new Set(["复制", "复制代码", "展开", "收起"]);
+      const isLabelText = (value: string, leaf: boolean): boolean => {
+        if (!value || !leaf) return false;
+        if (value.length <= 16 && LABEL_RE.test(value)) return true;
+        return UI_WORDS.has(value);
+      };
       const findCodeBody = (el: Element): Element | null => {
         if (el.matches(".cm-content")) return el;
         const cm = el.querySelector(".cm-content");
         if (cm) return cm;
-        // 取**最内层**的 pre：站点的代码块是 <pre> 包着「语言标签 + 复制按钮 + 内层代码」。
-        // 之前拿外层 pre 当正文 → 正文里混进 BASH 标签行，语言标签也被当成正文吞掉（lang=""）。
+        // 最内层 pre：<pre> 可能包着「语言标签 + 复制按钮 + 内层代码」。
         const pres = Array.from(el.querySelectorAll("pre")).filter((p) => !p.querySelector("pre"));
         const inner = pres.length > 0
           ? pres[pres.length - 1]!
           : (el.matches("pre") ? el : el.querySelector("pre"));
         if (!inner) return null;
-        // 正文是 <code>（文心：code-header 在 pre 里、代码在 <code>；商汤：内层 pre > code）
+        // 正文优先取 <code>：header 里的语言标签不能混进正文。
         const code = inner.querySelector("code");
         return code ?? inner;
       };
-      /**
-       * 把一个元素当成代码块来序列化；不是代码块返回 null。
-       * 判据是结构性的：元素除代码正文外几乎没有别的文字（最多语言标签几个字符），
-       * 正文外的长文本说明这是“正文里夹代码”，交给常规遍历。
-       */
       const codeBlockOf = (el: Element): { lang: string; text: string } | null => {
         const body = findCodeBody(el);
         if (!body) return null;
-        // 正文外只能有语言标签这种短叶子文字；夹着散文（哪怕只有一行）说明外层是正文容器。
+        // 正文外只能有短标签；夹着散文（哪怕只有一行）说明外层是正文容器。
         const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
         for (let node = walker.nextNode(); node; node = walker.nextNode()) {
           if (body.contains(node)) continue;
           const value = (node.textContent || "").trim();
           if (!value) continue;
-          const parent = node.parentElement;
-          const isLabel = value.length <= 16 && /^[A-Za-z0-9+#._-]+$/.test(value) && (parent?.children.length ?? 0) === 0;
-          if (isLabel) continue;
-          if (value.length > 0) return null;
+          const leaf = (node.parentElement?.children.length ?? 0) === 0;
+          if (!isLabelText(value, leaf)) return null;
         }
         // CodeMirror 会**虚拟化**：只把视口附近的行渲染进 DOM（真机实测 13.8k 字符的代码
         // 只渲染出 2.9k）。所以代码正文要从编辑器自己的文档里取，不能读渲染出来的行。
@@ -1067,12 +1071,12 @@ export class PlaywrightChatPage {
         const cls = (codeEl?.className || "").toString();
         const fromClass = /(?:language|lang)-([A-Za-z0-9+#._-]+)/.exec(cls);
         if (fromClass) lang = fromClass[1]!.toLowerCase();
-        // ② 正文外的语言标签（span.code-header-left 之类）
+        // ② 正文外的短标签（span.code-header-left 之类），只认 ASCII 语言名
         if (!lang) {
           for (const node of Array.from(el.querySelectorAll("*"))) {
             if (node === body || body.contains(node) || node.contains(body)) continue;
             const label = (node.textContent || "").trim();
-            if (label && label.length <= 16 && /^[A-Za-z0-9+#._-]+$/.test(label) && node.children.length === 0) {
+            if (label && label.length <= 16 && LABEL_RE.test(label) && node.children.length === 0) {
               lang = label.toLowerCase();
               break;
             }

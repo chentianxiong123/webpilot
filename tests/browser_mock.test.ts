@@ -630,6 +630,53 @@ suite("browser: 代码块结构（文心 / 商汤）——语言标签在 pre �
   assert.equal(texts[0]!.trim(), "```bash\nls -la /tmp\n```", "语言标签进围栏、正文只有命令");
 });
 
+suite("browser: 代码块抽取通用规则（fixture：多站点 DOM 结构都认）", async () => {
+  const cases: Array<{ name: string; html: string; expect: string }> = [
+    {
+      name: "纯 pre>code",
+      html: "<pre><code>ls -la /tmp</code></pre>",
+      expect: "```\nls -la /tmp\n```",
+    },
+    {
+      name: "文心：pre 里带 code-header，代码在 code.language-bash",
+      html: '<div class="marklang"><pre><div class="code-header"><span class="code-header-left">bash</span></div>'
+        + '<div class="code-wrapper"><div class="code-right"><code class="hljs language-bash">ls -la /tmp\n</code></div></div></pre></div>',
+      expect: "```bash\nls -la /tmp\n```",
+    },
+    {
+      name: "商汤：外层 pre 套内层 pre>code",
+      html: '<pre><div class="codeBlock"><div class="codeHeader"><span class="language">bash</span></div>'
+        + '<pre class="codeContent"><code class="hljs language-bash">du -sh /tmp/*</code></pre></div></pre>',
+      expect: "```bash\ndu -sh /tmp/*\n```",
+    },
+    {
+      name: "无 language class，只有 header 标签",
+      html: '<div class="block"><div class="hdr"><span>bash</span></div><pre><code>rm -rf /tmp/x</code></pre></div>',
+      expect: "```bash\nrm -rf /tmp/x\n```",
+    },
+    {
+      name: "正文外是散文 → 不当代码块，走普通遍历",
+      html: "<p>先看看：</p><pre><code>echo hi</code></pre><p>然后结束。</p>",
+      expect: "先看看：\n\n```\necho hi\n```\n然后结束。",
+    },
+  ];
+  for (const item of cases) {
+    await page.goto(`${base}/`, { waitUntil: "domcontentloaded" });
+    await page.evaluate((html) => {
+      const host = document.getElementById("messages")!;
+      for (const old of Array.from(host.querySelectorAll(".ai-msg"))) old.remove();
+      const div = document.createElement("div");
+      div.className = "ai-msg";
+      div.innerHTML = html;
+      host.appendChild(div);
+    }, item.html);
+    const chat = new PlaywrightChatPage(page, platform());
+    const texts = await (chat as unknown as { assistantTexts(): Promise<string[]> }).assistantTexts();
+    assert.equal(texts.length, 1, item.name);
+    assert.equal(texts[0]!.trim(), item.expect, item.name);
+  }
+});
+
 suite("chatpage: 用户消息被站点 markdown 改写（吃掉数字行）时仍能判定已发送", async () => {
   // 真实站点（New API 游乐场）会把纯数字行渲染掉，文本永远不等于原文。
   // 若把整段文本当发送判据就会死等 answer_timeout_ms —— 这里必须立刻返回。

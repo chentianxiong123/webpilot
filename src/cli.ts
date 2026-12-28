@@ -9,6 +9,9 @@ import { TargetSupervisor } from "./targets.ts";
 import { ProfileManager } from "./profiles.ts";
 import { SessionPool, sessionKey } from "./sessions.ts";
 import { waitForCdp } from "./browser.ts";
+import { chromium } from "playwright";
+import { DEFAULT_PLATFORM } from "./config.ts";
+import { PlaywrightChatPage } from "./chatpage.ts";
 
 function usage(): void {
   console.log(`webpilot
@@ -24,6 +27,7 @@ function usage(): void {
   node src/cli.ts sessions [list] --state-dir state [--platform <key>]
   node src/cli.ts sessions clear --state-dir state (--platform <key> | --key <平台#会话id>)
   node src/cli.ts usage --state-dir state
+  node src/cli.ts answer --platform <platform.json> [--cdp <url>]   # 只读：打印最后一条回答的序列化结果
 
 说明:
   serve 是 OpenAI 兼容网关：网页输出工具块 → assistant tool_calls；
@@ -138,6 +142,22 @@ async function main(): Promise<void> {
       return;
     }
     throw new Error(`未知 sessions 子命令: ${sub}（只有 list / clear）`);
+  }
+  if (command === "answer") {
+    const platformFile = optionValue(rest, "--platform");
+    if (!platformFile) throw new Error("answer 需要 --platform <platform.json>");
+    const cdp = optionValue(rest, "--cdp", "http://127.0.0.1:9222")!;
+    const loaded = await loadAppConfigFile(platformFile);
+    const cfg = { ...DEFAULT_PLATFORM, ...(loaded.platforms[0] as ChatPlatformConfig) };
+    const browser = await chromium.connectOverCDP(cdp);
+    const context = browser.contexts()[0];
+    const page = context?.pages().find((item) => item.url().includes(cfg.page_url_contains));
+    if (!page) throw new Error(`没有匹配 ${cfg.page_url_contains} 的 tab`);
+    const chat = new PlaywrightChatPage(page, cfg);
+    const texts = await (chat as unknown as { assistantTexts(): Promise<string[]> }).assistantTexts();
+    console.log(texts.at(-1) ?? "");
+    await browser.close().catch(() => undefined);
+    return;
   }
   if (command === "usage") {
     const stateDir = resolve(optionValue(rest, "--state-dir", "state")!);
