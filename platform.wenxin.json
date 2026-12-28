@@ -17,5 +17,9 @@
   "anchor_normalize": true,
   "answer_max_len": 0,
   "last_message_only": true,
-  "enabled": true
+  "enabled": true,
+  "logged_in_selector": [
+    ".chat-aside-avatar",
+    ".chat-aside-user-info"
+  ]
 }
