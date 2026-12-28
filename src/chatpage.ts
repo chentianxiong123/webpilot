@@ -16,7 +16,7 @@ import {
   type SelectorValue,
 } from "./config.ts";
 import { ReentrantInputLock } from "./locks.ts";
-import { assertUploads, type UploadLimits, type UploadPayload } from "./upload.ts";
+import { assertImages, type UploadLimits, type UploadPayload } from "./upload.ts";
 import { log } from "./log.ts";
 import { ensureSideOpen } from "./sensetime_sidebar.ts";
 import { estimateTokens } from "./usage.ts";
@@ -35,7 +35,6 @@ interface AnswerBaseline {
 }
 
 /** 上传口：文档口 / 图片口（老项目 `_choose_upload_target(kind)` 那个 kind）。 */
-export type UploadKind = "doc" | "image";
 export type { UploadPayload };
 
 const inputGuard = new ReentrantInputLock();
@@ -84,7 +83,6 @@ function effective(cfg: ChatPlatformConfig): ChatPlatformConfig & typeof DEFAULT
 }
 
 export const DEFAULT_WEBSEARCH_BAR = '[class*="chatContentWebSearch"]';
-export const DEFAULT_WEBSEARCH_REF = '[class*="reference-popover" i]';
 
 /**
  * 每张 page 一个流式回调槽。必须是 per page 的：
@@ -1293,8 +1291,7 @@ export class PlaywrightChatPage {
   /**
    * 拖拽上传：**照抄老项目 `_drop_files`**（2026-12-16 定死的全平台主路径）。
    *
-   * 落点不是 `upload.box_selector`（那是上传图标，拖上去没反应）——老项目的落点是
-   * 输入框往上找容器：`form` → `#composer` → `rounded` 祖先 → 上溯三层。
+   * 落点是输入框往上找容器：`form` → `#composer` → `rounded` 祖先 → 上溯三层。
    * 合成 DataTransfer 直接 drop，不碰系统鼠标、不走弹窗。
    */
   private async dropFiles(files: UploadPayload[]): Promise<void> {
@@ -1350,15 +1347,12 @@ export class PlaywrightChatPage {
     );
   }
 
-  async uploadPayloads(payloads: UploadPayload[], kind: UploadKind = "doc"): Promise<void> {
+  /** 图片直传（原名、不改名）：走平台图片口。 */
+  async uploadImages(payloads: UploadPayload[]): Promise<void> {
     if (payloads.length === 0) throw new UploadError(`平台 ${this.config.key} 上传列表为空`);
     if (payloads.some((file) => !file.name)) throw new UploadError("上传文件名不能为空");
-    // 平台性质校验：错的口、错的后缀、混发，在浏览器之前就拒
-    assertUploads(
-      this.config.key,
-      this.uploadLimits(),
-      kind === "image" ? { images: payloads } : { files: payloads },
-    );
+    // 平台性质校验：错的后缀，在浏览器之前就拒
+    assertImages(this.config.key, this.uploadLimits(), payloads);
     await this.assertNoCaptcha();
     const cfg = this.cfg();
     // 老项目 `_attach_file` 的时序：清待发 → 快照旧卡 → 拖 → 等完成态
@@ -1368,24 +1362,11 @@ export class PlaywrightChatPage {
     await this.waitUploadReady(payloads.map((file) => file.name), preExisting);
   }
 
-  /** 图片直传（原名、不改名）：走平台图片口。 */
-  async uploadImages(payloads: UploadPayload[]): Promise<void> {
-    await this.uploadPayloads(payloads, "image");
-  }
 
-  async uploadPayload(name: string, buffer: Buffer, mimeType = "text/plain"): Promise<void> {
-    await this.uploadPayloads([{ name, buffer, mimeType }]);
-  }
-
-
-  /** 平台的上传能力（老项目 `Provider.upload` 那套字段）。 */
+  /** 平台的图片上传能力。 */
   private uploadLimits(): UploadLimits {
     const upload = this.cfg().upload;
-    return {
-      docAccept: upload?.doc_accept ?? this.cfg().upload_accept ?? [],
-      imageAccept: upload?.image_accept ?? [],
-      mixedAllowed: upload?.mixed_allowed === true,
-    };
+    return { imageAccept: upload?.image_accept ?? [] };
   }
 
   /**
@@ -1577,7 +1558,3 @@ export class PlaywrightChatPage {
   }
 }
 
-export async function findInput(page: Page, selector: SelectorValue): Promise<Locator> {
-  const first = selectorCandidates(selector)[0] ?? "";
-  return page.locator(first).first();
-}

@@ -1,57 +1,29 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  assertUploads,
+  assertImages,
   imagePayloads,
   imageUrlToPayload,
-  validateUploads,
+  validateImages,
   type UploadLimits,
 } from "../src/upload.ts";
 import { UploadError } from "../src/errors.ts";
 import { imagesFromMessages } from "../src/server.ts";
 
-const limits: UploadLimits = {
-  docAccept: [".pdf", ".txt", ".md"],
-  imageAccept: [".png", ".jpg", ".jpeg"],
-  mixedAllowed: false,
-};
+const limits: UploadLimits = { imageAccept: [".png", ".jpg", ".jpeg"] };
 
-test("upload 策略：文档口 / 图片口 / 混发 / 后缀白名单", () => {
-  assert.equal(validateUploads("p", limits, { file: "/tmp/a.pdf" }), "");
-  assert.equal(validateUploads("p", limits, { files: [{ name: "a.txt" }] }), "");
-  assert.equal(validateUploads("p", limits, { images: [{ name: "x.png" }] }), "");
-  assert.match(validateUploads("p", limits, { file: "/tmp/a.zip" }), /文档口不收 \.zip/);
-  // 图片后缀走文档口 = 错路
-  assert.match(validateUploads("p", limits, { file: "/tmp/x.png" }), /图片后缀 \.png/);
-  // 混发（默认禁止）
+test("upload 策略：图片后缀白名单 / 图片口被禁用", () => {
+  assert.equal(validateImages("p", limits, [{ name: "x.png" }]), "");
+  assert.match(validateImages("p", limits, [{ name: "x.webp" }]), /图片口不收/);
   assert.match(
-    validateUploads("p", limits, { files: [{ name: "a.txt" }], images: [{ name: "x.png" }] }),
-    /不支持文档与图片同轮混发/,
-  );
-  // 允许混发的平台放行
-  assert.equal(
-    validateUploads("p", { ...limits, mixedAllowed: true }, { files: [{ name: "a.txt" }], images: [{ name: "x.png" }] }),
-    "",
-  );
-  // files 里混进图片 = 错路
-  assert.match(validateUploads("p", limits, { files: [{ name: "x.png" }] }), /混进了图片/);
-  // 图片口白名单
-  assert.match(validateUploads("p", limits, { images: [{ name: "x.webp" }] }), /图片口不收/);
-  // 图片口被禁用
-  assert.match(
-    validateUploads("p", { ...limits, imageAccept: [] }, { images: [{ name: "x.png" }] }),
+    validateImages("p", { imageAccept: [] }, [{ name: "x.png" }]),
     /图片上传已禁用/,
-  );
-  // 没有文档口
-  assert.match(
-    validateUploads("p", { ...limits, docAccept: [] }, { files: [{ name: "a.txt" }] }),
-    /不支持文档直传/,
   );
 });
 
 test("upload 策略：不合法就抛 UploadError（不静默跳过）", () => {
   assert.throws(
-    () => assertUploads("p", limits, { images: [{ name: "x.webp" }] }),
+    () => assertImages("p", limits, [{ name: "x.webp" }]),
     (error: unknown) => error instanceof UploadError && /图片口不收/.test(error.message),
   );
 });

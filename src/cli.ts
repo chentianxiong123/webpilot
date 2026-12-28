@@ -8,7 +8,7 @@ import { UsageLedger } from "./usage.ts";
 import { TargetSupervisor } from "./targets.ts";
 import { ProfileManager } from "./profiles.ts";
 import { SessionPool, sessionKey } from "./sessions.ts";
-import { moveWindowOffscreen, waitForCdp } from "./browser.ts";
+import { waitForCdp } from "./browser.ts";
 
 function usage(): void {
   console.log(`webpilot
@@ -53,11 +53,7 @@ export function supervisorBackend(
     uploadLimits: (model) => {
       const platform = platforms.find((p) => p.key === model);
       const upload = platform?.upload;
-      return {
-        docAccept: upload?.doc_accept ?? platform?.upload_accept ?? [],
-        imageAccept: upload?.image_accept ?? [],
-        mixedAllowed: upload?.mixed_allowed === true,
-      };
+      return { imageAccept: upload?.image_accept ?? [] };
     },
     setupState: (model, sessionId) => supervisor.setupState(model, sessionId),
     hasSession: (model, sessionId) => supervisor.hasSession(model, sessionId),

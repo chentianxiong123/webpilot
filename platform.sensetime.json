@@ -47,26 +47,12 @@
   "websearch_content_selector": "[class*=\"chatContentWebSearch\" i]",
   "websearch_ref_selector": "[class*=\"reference-popover\"]",
   "upload": {
-    "box_selector": "[class*='QuestionInput_v2_uploadBox' i]",
-    "doc_accept": [
-      ".pdf",
-      ".doc",
-      ".docx",
-      ".ppt",
-      ".pptx",
-      ".txt",
-      ".md",
-      ".epub",
-      ".mobi"
-    ],
     "image_accept": [
       ".png",
       ".jpg",
       ".jpeg",
       ".webp"
-    ],
-    "image_box_index": 1,
-    "mixed_allowed": false
+    ]
   },
   "sidebar_item_selector": "[class*=\"chat-history-item\"]",
   "sidebar_active_selector": "[class*=\"chat-history-item\"][class*=\"selected\"]",

@@ -5,7 +5,7 @@
 import type { ToolDefinition } from "./tool_format.ts";
 
 /** 身份提示：一句话身份。用「你帮我忙」——不端着，也不写「乐于助人的助手」。 */
-export function buildIdentityPrompt(): string {
+function buildIdentityPrompt(): string {
   return "你帮我忙。";
 }
 
@@ -63,9 +63,4 @@ export function buildToolsMessage(tools: ToolDefinition[] | undefined): string {
     "",
     "要调用工具就直接输出 markdown 代码块，语言标记写工具名，代码块里放一行 JSON 参数对象。按刚才的任务继续。",
   ].join("\n");
-}
-
-/** 别名：返回第二轮的工具说明。 */
-export function buildToolInstruction(tools: ToolDefinition[] | undefined): string {
-  return buildToolsMessage(tools);
 }

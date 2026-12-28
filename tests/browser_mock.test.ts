@@ -71,12 +71,8 @@ function platform(overrides: Partial<ChatPlatformConfig> = {}): ChatPlatformConf
     sidebar_active_selector: ".session-item.active",
     clear_button_selector: "#clear-btn",
     clear_confirm_selector: '[role="alertdialog"]',
-    // 上传能力（老项目 upload: {} 那套）：mock 站点收 .txt 文档 + 图片
-    upload: {
-      doc_accept: [".txt", ".md"],
-      image_accept: [".png", ".jpg", ".jpeg", ".webp"],
-      mixed_allowed: true,
-    },
+    // 图片上传能力：mock 站点收这些后缀
+    upload: { image_accept: [".png", ".jpg", ".jpeg", ".webp"] },
     clear_confirm_text: "清空",
     stable_rounds: 2,
     poll_ms: 20,
@@ -544,14 +540,12 @@ suite("browser: selector 候选/输入兜底/登录态/拖拽上传/完成文本
   await chat.send("候选输入");
   assert.equal(await chat.waitAnswer("候选输入"), "候选回答");
 
-  // 拖拽上传：第一次、第二次（第二次会先清掉旧附件卡）
-  await chat.uploadPayloads([{ name: "a.txt", buffer: Buffer.from("hello"), mimeType: "text/plain" }]);
-  assert.deepEqual(await page.evaluate(() => (window as unknown as { __uploaded: string[] }).__uploaded), ["a.txt"]);
-  await chat.uploadPayload("b.txt", Buffer.from("bbb"));
-  assert.deepEqual(await page.evaluate(() => (window as unknown as { __uploaded: string[] }).__uploaded), ["b.txt"]);
-  // 图片走图片口（原名直传，不改名）
+  // 图片拖拽上传（原名直传，不改名）
   await chat.uploadImages([{ name: "shot.png", buffer: Buffer.from("png-bytes"), mimeType: "image/png" }]);
   assert.deepEqual(await page.evaluate(() => (window as unknown as { __uploaded: string[] }).__uploaded), ["shot.png"]);
+  // 再传一张：先清掉旧附件卡
+  await chat.uploadImages([{ name: "shot2.png", buffer: Buffer.from("png-bytes"), mimeType: "image/png" }]);
+  assert.deepEqual(await page.evaluate(() => (window as unknown as { __uploaded: string[] }).__uploaded), ["shot2.png"]);
   // 图片口白名单不收的后缀 → 明确报错（不静默跳过）
   await assert.rejects(
     () => chat.uploadImages([{ name: "x.gif", buffer: Buffer.from("gif"), mimeType: "image/gif" }]),

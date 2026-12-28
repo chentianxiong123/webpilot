@@ -80,9 +80,3 @@ test("platforms: 商汤这类要侧边栏的站点，选择器也搬过来了", 
   assert.ok((sensetime.generating_selector ?? "").length > 0, "商汤缺生成中信号");
 });
 
-test("platforms: 带上传能力的站点保留了可传扩展名", async () => {
-  const deepseek = await loadPlatformConfigFile(join(DIR, "deepseek.json"));
-  assert.ok((deepseek.upload_accept ?? []).includes(".pdf"));
-  const doubao = await loadPlatformConfigFile(join(DIR, "doubao.json"));
-  assert.ok((doubao.upload_accept ?? []).length > 10);
-});

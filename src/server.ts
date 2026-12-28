@@ -18,14 +18,14 @@ import {
   type ChatMessage,
 } from "./openai.ts";
 import { buildOpenAiToolCall, parseToolBlocks, type ToolDefinition } from "./tool_format.ts";
-import { buildFirstRoundPrompt, buildToolsMessage } from "./tool_prompt.ts";
+import { buildFirstRoundPrompt } from "./tool_prompt.ts";
 import { log } from "./log.ts";
 import { detectInjection, isInjected } from "./injection_guard.ts";
 import { estimateTokens, estimateUsage, type Usage, type UsageLedger } from "./usage.ts";
 import { findForeignToolCall } from "./protocol_guard.ts";
 import { isSummaryRequest } from "./compaction_guard.ts";
 import { PROTOCOL_CORRECTION } from "./tool_prompt.ts";
-import { assertUploads, imagePayloads, imageUrlToPayload, type UploadLimits, type UploadPayload } from "./upload.ts";
+import { assertImages, imagePayloads, imageUrlToPayload, type UploadLimits, type UploadPayload } from "./upload.ts";
 
 /** 这一轮发的是哪一种设定：identity=自我介绍、tools=工具说明。 */
 export type SetupStage = "identity" | "tools";
@@ -288,7 +288,7 @@ export class OpenAiServer {
       const images = imagesFromMessages(messages);
       if (images.length > 0) {
         const limits = this.opts.backend.uploadLimits?.(platform);
-        if (limits) assertUploads(platform, limits, { images });
+        if (limits) assertImages(platform, limits, images);
         log(`  ${platform} 本轮带 ${images.length} 张图：${images.map((img) => img.name).join(", ")}`);
       }
       if (toolMessages.length > 0 && !pagePrompt) {
@@ -460,14 +460,6 @@ export class OpenAiServer {
         const firstPrompt = buildFirstRoundPrompt(pageText, tools);
         log(`  轮1：用户的话 + 身份 + 工具说明（合并一轮发）`);
         result = await askWeb(firstPrompt, ["identity", "tools"], streamOnDelta, images);
-      } else if (body.tool_choice !== "none" && tools && tools.length > 0 && setup.turns === 1 && !setup.tools) {
-        // 旧会话迁移：身份发过、工具还没给过，只补工具说明。
-        const toolsMessage = buildToolsMessage(tools);
-        if (!toolsMessage) {
-          return json(res, 400, makeOpenAiError("tools 里没有可用的工具名"));
-        }
-        log(`  轮1：只补工具说明`);
-        result = await askWeb(toolsMessage, "tools", streamOnDelta, images);
       } else {
         result = await askWeb(pageText, undefined, streamOnDelta, images);
       }

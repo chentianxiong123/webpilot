@@ -227,18 +227,6 @@ test("渐进式暴露：会话里还没发过设定 → 一轮发身份+工具�
   }
 });
 
-test("渐进式暴露：身份发过、工具没发过 → 只补工具说明，不重复自我介绍", async () => {
-  const { base, server, prompts } = await start({ setup: { identity: true, tools: false } });
-  try {
-    const res = await post(base, { model: "mock", tools: [bashTool], messages: [{ role: "user", content: "看下当前目录" }] });
-    assert.equal(res.status, 200);
-    assert.equal(prompts.length, 1);
-    assert.ok(prompts[0]!.text.includes("好的，给你工具：bash"));
-    assert.ok(!prompts[0]!.text.includes("你帮我忙。"), "不该再重复身份提示");
-  } finally {
-    await server.close();
-  }
-});
 
 test("渐进式暴露：设定都发过 → 只发用户的话（同一会话不重复设定）", async () => {
   const { base, server, prompts } = await start({ setup: { identity: true, tools: true } });
@@ -435,13 +423,5 @@ test("轮数 0→1 发身份+工具说明（一轮发完设定）", async () => 
     assert.ok(first.prompts[0]!.text.includes("好的，给你工具：bash"), "带工具说明");
   } finally {
     await first.server.close();
-  }
-  const second = await start({ setup: { identity: true, tools: false, turns: 1 } });
-  try {
-    await post(second.base, { model: "mock", tools: [bashTool], messages: [{ role: "user", content: "问题" }] });
-    assert.equal(second.prompts.length, 1);
-    assert.ok(second.prompts[0]!.text.includes("好的，给你工具："), "旧会话迁移只补工具说明");
-  } finally {
-    await second.server.close();
   }
 });

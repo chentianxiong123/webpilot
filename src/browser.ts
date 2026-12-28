@@ -136,29 +136,3 @@ export async function waitForCdp(cdpUrl: string, timeoutMs = 20_000): Promise<vo
  * 只用于**我们自己起的浏览器**（`profiles launch`）。接管用户那个 Chrome 时绝不调，
  * 那是人家的窗口。
  */
-export async function moveWindowOffscreen(cdpUrl: string): Promise<void> {
-  const browser = await chromium.connectOverCDP(cdpUrl);
-  try {
-    const context = browser.contexts()[0];
-    const page = context?.pages()[0];
-    if (!context || !page) throw new BrowserError("CDP 浏览器没有可用页面，无法移动窗口");
-    const cdp = await context.newCDPSession(page);
-    const { windowId } = (await cdp.send("Browser.getWindowForTarget")) as { windowId: number };
-    // 最大化/最小化状态下改坐标无效：先恢复 normal，再给一个远超屏幕的 left。
-    // 实测（本机 1920x1080）left 被 clamp 到 12617，windowState 仍是 normal，
-    // 页面 visibilityState=visible（CDP 输入不会被挂起）。
-    await cdp.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "normal" } });
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    await cdp.send("Browser.setWindowBounds", { windowId, bounds: { left: 99_999, top: 0, width: 1280, height: 720 } });
-  } finally {
-    // connectOverCDP 拿到的 browser，close() 只是断开连接，不关浏览器
-    await browser.close().catch(() => undefined);
-  }
-}
-
-export async function openExistingPage(cdpUrl: string, urlContains: string): Promise<{ session: CdpSession; page: Page }> {
-  const session = new CdpSession(cdpUrl);
-  await session.connect();
-  const page = session.findPage(urlContains);
-  return { session, page };
-}
