@@ -22,5 +22,6 @@
   "exclude_selectors": [],
   "ready_timeout_ms": 30000,
   "done_selector": ".is-assistant time",
-  "degraded": true
+  "degraded": true,
+  "enabled": false
 }

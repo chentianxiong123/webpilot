@@ -14,3 +14,14 @@ test("降级平台列表：newapi 游乐场 / 商汤 / 秘塔，单纯分类标�
     assert.ok(DEGRADED_PLATFORMS.includes(cfg.key), `${file} 的 key 要在列表里`);
   }
 });
+
+test("启动开关：只有 enabled === true 的平台才启动/暴露（照老项目）", async () => {
+  const { enabledPlatforms } = await import("../src/config.ts");
+  const wenxin = await loadPlatformConfigFile("platform.wenxin.json");
+  const newapi = await loadPlatformConfigFile("platform.newapi.json");
+  const sensetime = await loadPlatformConfigFile("platform.sensetime.json");
+  assert.equal(wenxin.enabled, true);
+  assert.equal(newapi.enabled, false);
+  assert.equal(sensetime.enabled, false);
+  assert.deepEqual(enabledPlatforms([wenxin, newapi, sensetime]).map((p) => p.key), ["wenxin/ernie"]);
+});

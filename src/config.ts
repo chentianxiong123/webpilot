@@ -2,6 +2,11 @@
 export type SelectorValue = string | string[];
 
 /** 把 selector 配置归一化为候选列表：支持字符串、分号分隔串、数组，去重去空。 */
+/** 启动时只保留 enabled === true 的平台（照老项目 hub：默认不启用，前端/配置显式开）。 */
+export function enabledPlatforms<T extends { key: string; enabled?: boolean }>(platforms: T[]): T[] {
+  return platforms.filter((platform) => platform.enabled === true);
+}
+
 export function selectorCandidates(value?: SelectorValue | null): string[] {
   if (!value) return [];
   const parts = Array.isArray(value) ? value : String(value).split(";");
@@ -68,6 +73,8 @@ export interface ChatPlatformConfig {
   notes?: string;
   /** 降级平台（仅测试场，没有生产价值）。 */
   degraded?: boolean;
+  /** 启动启用开关（照老项目 enabled：默认关，只有 true 才启动/暴露）。 */
+  enabled?: boolean;
   url: string;
   /** 页面匹配（目标发现时按 URL 包含判断） */
   page_url_contains: string;

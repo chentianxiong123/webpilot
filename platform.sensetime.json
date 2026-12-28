@@ -60,5 +60,6 @@
     "button.sider-add-btn",
     "text=发起新对话"
   ],
-  "degraded": true
+  "degraded": true,
+  "enabled": false
 }

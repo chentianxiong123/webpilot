@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { loadAppConfigFile, type ChatPlatformConfig } from "./config.ts";
+import { enabledPlatforms, loadAppConfigFile, type ChatPlatformConfig } from "./config.ts";
 import { buildOpenAiToolCall, parseToolBlocks } from "./tool_format.ts";
 import { OpenAiServer, type ServerOptions } from "./server.ts";
 import { setLogger } from "./log.ts";
@@ -166,6 +166,11 @@ async function main(): Promise<void> {
     }
     const keys = new Set(platforms.map((p) => p.key));
     if (keys.size !== platforms.length) throw new Error("多个配置中存在重复平台 key");
+    // 启动开关照老项目：默认关，只有 enabled: true 的平台才启动/暴露。
+    const skipped = platforms.filter((p) => p.enabled !== true).map((p) => p.key);
+    const active = enabledPlatforms(platforms);
+    if (skipped.length > 0) console.error(`未启用平台（已跳过）: ${skipped.join(", ")}`);
+    if (active.length === 0) throw new Error("没有启用的平台：在 platform json 里设 enabled: true");
     const cdpUrl = optionValue(rest, "--cdp", configCdp);
     if (!cdpUrl) throw new Error("serve 需要 --cdp 或配置中的 cdp_url");
     const stateDir = resolve(optionValue(rest, "--state-dir", configState ?? "state")!);
@@ -175,12 +180,12 @@ async function main(): Promise<void> {
     const token = optionValue(rest, "--token");
     const supervisor = new TargetSupervisor({
       cdpUrl,
-      platforms,
+      platforms: active,
       stateDir,
     });
     await supervisor.start();
     const server = new OpenAiServer({
-      backend: supervisorBackend(supervisor, platforms),
+      backend: supervisorBackend(supervisor, active),
       port,
       usage: new UsageLedger(stateDir),
       usageInResponse,
