@@ -1,5 +1,5 @@
 /** 按平台发现现有 tab，attach/detach 并串行化同平台任务。绝不新开 tab。 */
-import type { BrowserContext, Page } from "playwright";
+import type { BrowserContext, CDPSession, Page } from "playwright";
 import { CdpSession, checkFingerprint } from "./browser.ts";
 import type { UploadPayload } from "./upload.ts";
 import { PlaywrightChatPage } from "./chatpage.ts";
@@ -35,6 +35,8 @@ export interface TargetRuntime {
   last_error: string;
   /** 不影响本轮回答、但调用方应该知道的警告（如上次会话已不存在）。 */
   warn: string;
+  /** 这个 tab 的 UA 覆盖会话（只挂在这个 page 上，页面关掉就丢）。 */
+  uaSession?: CDPSession | null;
 }
 
 export interface TargetStatus {
@@ -205,6 +207,18 @@ export class TargetSupervisor {
       }
       await checkFingerprint(page);
       const chat = new PlaywrightChatPage(page, platform);
+      // 只给这个 tab 覆盖 UA（按页面生效，其他 tab 不受影响）。
+      let uaSession: CDPSession | null = null;
+      if (platform.user_agent) {
+        try {
+          uaSession = await page.context().newCDPSession(page);
+          await uaSession.send("Emulation.setUserAgentOverride", { userAgent: platform.user_agent });
+          log(`  ${platform.key} 只给这个 tab 覆盖 UA：${platform.user_agent.slice(0, 80)}`);
+        } catch (error) {
+          log(`  ⚠ ${platform.key} UA 覆盖失败：${error instanceof Error ? error.message : String(error)}`);
+          uaSession = null;
+        }
+      }
       const record = await this.sessions.get(platform.key);
       // 页面自己已经在某个会话里，就以页面为准（用户在手动浏览，不要拽回来）
       const pageCid = await chat.currentCid().catch(() => "");
@@ -218,6 +232,7 @@ export class TargetSupervisor {
         busy: false,
         last_error: "",
         warn: "",
+        uaSession,
       };
       next.set(id, runtime);
       if (!pageCid && record?.cid && this.opts.autoResume !== false && platform.conversation_mode !== "none") {

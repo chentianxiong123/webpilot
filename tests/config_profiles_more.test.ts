@@ -86,6 +86,16 @@ test("profiles: 启动参数包含独立 user-data-dir 与 CDP 端口", async ()
   }
 });
 
+test("config: user_agent 字段解析（只给这个平台覆盖 UA）", async () => {
+  const { parseAppConfig } = await import("../src/config.ts");
+  const parsed = parseAppConfig({
+    key: "mimo", url: "https://mimo.mi.com/", page_url_contains: "mimo.mi.com",
+    input_selector: "textarea", message_selector: "div", conversation_mode: "none",
+    user_agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.4370.61",
+  });
+  assert.match(parsed.platforms[0]!.user_agent ?? "", /Edg\/158\.0\.4370\.61/);
+});
+
 test("config: selectorCandidates 支持字符串/分号/数组并去重去空", () => {
   assert.deepEqual(selectorCandidates("#a;#b; #a ;  "), ["#a", "#b"]);
   assert.deepEqual(selectorCandidates(["#x", " #y ", "#x"]), ["#x", "#y"]);

@@ -75,6 +75,11 @@ export interface ChatPlatformConfig {
   degraded?: boolean;
   /** 启动启用开关（照老项目 enabled：默认关，只有 true 才启动/暴露）。 */
   enabled?: boolean;
+  /**
+   * 只给这个平台的 tab 覆盖 User-Agent（CDP Emulation.setUserAgentOverride，按页面生效，
+   * 不影响其他 tab）。mimo 的登录 token 绑 UA：Chrome 的 UA 打开会判定未登录并清 cookie。
+   */
+  user_agent?: string;
   url: string;
   /** 页面匹配（目标发现时按 URL 包含判断） */
   page_url_contains: string;
