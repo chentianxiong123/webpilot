@@ -1021,6 +1021,10 @@ export class PlaywrightChatPage {
         if (el.matches(".cm-content")) return el;
         const cm = el.querySelector(".cm-content");
         if (cm) return cm;
+        // 取**最内层**的 pre：站点的代码块是 <pre> 包着「语言标签 + 复制按钮 + 内层 <pre>」，
+        // 之前拿外层 pre 当正文 → 正文里混进 BASH 标签行，语言标签也被当成正文吞掉（lang=""）。
+        const pres = Array.from(el.querySelectorAll("pre")).filter((p) => !p.querySelector("pre"));
+        if (pres.length > 0) return pres[pres.length - 1]!;
         if (el.matches("pre")) return el;
         return el.querySelector("pre");
       };
