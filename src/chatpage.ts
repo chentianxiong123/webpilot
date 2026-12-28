@@ -1035,6 +1035,7 @@ export class PlaywrightChatPage {
        *   ② 语言 = <code> 上的 language-xxx / lang-xxx class → 正文外的短标签 → 空（不猜）
        *   ③ 正文外只允许短标签（语言名 / 复制按钮这类）；出现散文就说明外层是正文容器，交给常规遍历
        */
+      const isAriaHidden = (el: Element): boolean => el.closest('[aria-hidden="true"]') !== null;
       const LABEL_RE = /^[A-Za-z0-9+#._-]+$/;
       const UI_WORDS = new Set(["复制", "复制代码", "展开", "收起"]);
       const isLabelText = (value: string, leaf: boolean): boolean => {
@@ -1047,7 +1048,8 @@ export class PlaywrightChatPage {
         const cm = el.querySelector(".cm-content");
         if (cm) return cm;
         // 最内层 pre：<pre> 可能包着「语言标签 + 复制按钮 + 内层代码」。
-        const pres = Array.from(el.querySelectorAll("pre")).filter((p) => !p.querySelector("pre"));
+        // 跳过 aria-hidden 的占位/测量副本（mimo 的 style_overlayPlaceholder 是 aria-hidden 的重复 pre）
+        const pres = Array.from(el.querySelectorAll("pre")).filter((p) => !p.querySelector("pre") && !isAriaHidden(p));
         const inner = pres.length > 0
           ? pres[pres.length - 1]!
           : (el.matches("pre") ? el : el.querySelector("pre"));
@@ -1063,6 +1065,7 @@ export class PlaywrightChatPage {
         const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
         for (let node = walker.nextNode(); node; node = walker.nextNode()) {
           if (body.contains(node)) continue;
+          if (node.parentElement && isAriaHidden(node.parentElement)) continue;
           const value = (node.textContent || "").trim();
           if (!value) continue;
           const leaf = (node.parentElement?.children.length ?? 0) === 0;
@@ -1103,6 +1106,8 @@ export class PlaywrightChatPage {
           if (node.nodeType !== Node.ELEMENT_NODE) return "";
           const el = node as Element;
           if (isExcluded(el)) return "";
+          // aria-hidden 的元素（占位副本 / 测量副本）不算正文
+          if (el.getAttribute("aria-hidden") === "true") return "";
           const tag = el.tagName;
           if (tag === "SCRIPT" || tag === "STYLE") return "";
           if (tag === "BR") return "\n";

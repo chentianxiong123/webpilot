@@ -1,0 +1,20 @@
+{
+  "key": "mimo/mimo-v2.6-flash",
+  "name": "小米 MiMo",
+  "notes": "2026-12-28 实测：URL https://mimo.mi.com/studio/#/c（chat 分类）；输入 textarea（placeholder「有问题，尽管问，Shift + Enter 换行」）；发送按钮 [aria-label=发送消息]；生成中 [aria-label=停止生成]；用户气泡 [class*=bg-mimo-bg-message]；回答 [class*=markdown-blocks]（每条回答一个，内是 markdown-prose）；每轮容器 [data-turn-id]；会话 URL #/chat/<id>。模型必须选 MiMo-V2.6-Flash（[data-pa-id=navbar_model_selector]）。",
+  "url": "https://mimo.mi.com/studio/#/c",
+  "page_url_contains": "mimo.mi.com",
+  "ready_selector": "textarea",
+  "input_selector": "textarea",
+  "send_selector": "[aria-label=\"发送消息\"]",
+  "message_selector": "[data-turn-id]",
+  "assistant_selector": "[class*=\"markdown-blocks\"]",
+  "user_selector": "[class*=\"bg-mimo-bg-message\"]",
+  "generating_selector": "[aria-label=\"停止生成\"]",
+  "conversation_mode": "url",
+  "conversation_id_pattern": "/chat/([0-9a-f]+)",
+  "conversation_url_fmt": "{base}/studio/#/chat/{id}",
+  "logged_out_selector": "text=立即登录",
+  "answer_max_len": 0,
+  "enabled": true
+}

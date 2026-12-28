@@ -655,6 +655,13 @@ suite("browser: 代码块抽取通用规则（fixture：多站点 DOM 结构都�
       expect: "```bash\nrm -rf /tmp/x\n```",
     },
     {
+      name: "mimo：aria-hidden 占位副本 + 真正的 pre>code",
+      html: '<div class="relative my-2"><header><button><span>bash</span></button></header>'
+        + '<div class="style_overlay"><div aria-hidden="true"><pre>bashls -la /tmp</pre></div>'
+        + '<div><pre class="shiki"><code>ls -la /tmp</code></pre></div></div></div>',
+      expect: "```bash\nls -la /tmp\n```",
+    },
+    {
       name: "正文外是散文 → 不当代码块，走普通遍历",
       html: "<p>先看看：</p><pre><code>echo hi</code></pre><p>然后结束。</p>",
       expect: "先看看：\n\n```\necho hi\n```\n然后结束。",
