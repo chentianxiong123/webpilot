@@ -516,8 +516,10 @@ export class PlaywrightChatPage {
       for (const sel of sels) {
         const msg = document.querySelector(sel);
         if (!msg) continue;
+        // 直接找消息区最近的**可滚动容器**（对话流那个滚动条），只滚它。
+        // 往上多找几层：文心是 #conversation-flow-container（第 14 层），12 层够不着。
         let el: Element | null = msg;
-        for (let i = 0; i < 12 && el; i += 1) {
+        for (let i = 0; i < 40 && el; i += 1) {
           const node = el as HTMLElement;
           const cs = getComputedStyle(node);
           if (node.scrollHeight > node.clientHeight + 40 && /auto|scroll/.test(cs.overflowY)) {
