@@ -1021,12 +1021,16 @@ export class PlaywrightChatPage {
         if (el.matches(".cm-content")) return el;
         const cm = el.querySelector(".cm-content");
         if (cm) return cm;
-        // 取**最内层**的 pre：站点的代码块是 <pre> 包着「语言标签 + 复制按钮 + 内层 <pre>」，
+        // 取**最内层**的 pre：站点的代码块是 <pre> 包着「语言标签 + 复制按钮 + 内层代码」。
         // 之前拿外层 pre 当正文 → 正文里混进 BASH 标签行，语言标签也被当成正文吞掉（lang=""）。
         const pres = Array.from(el.querySelectorAll("pre")).filter((p) => !p.querySelector("pre"));
-        if (pres.length > 0) return pres[pres.length - 1]!;
-        if (el.matches("pre")) return el;
-        return el.querySelector("pre");
+        const inner = pres.length > 0
+          ? pres[pres.length - 1]!
+          : (el.matches("pre") ? el : el.querySelector("pre"));
+        if (!inner) return null;
+        // 正文是 <code>（文心：code-header 在 pre 里、代码在 <code>；商汤：内层 pre > code）
+        const code = inner.querySelector("code");
+        return code ?? inner;
       };
       /**
        * 把一个元素当成代码块来序列化；不是代码块返回 null。
@@ -1058,12 +1062,20 @@ export class PlaywrightChatPage {
             : Array.from(body.querySelectorAll(".cm-line")).map((l) => (l.textContent || "").replace(/\u200b/g, "")).join("\n"))
           : (((body as HTMLElement).innerText || body.textContent || "").replace(/\u200b/g, "")).replace(/\n+$/, "");
         let lang = "";
-        for (const node of Array.from(el.querySelectorAll("*"))) {
-          if (node === body || body.contains(node) || node.contains(body)) continue;
-          const label = (node.textContent || "").trim();
-          if (label && label.length <= 16 && /^[A-Za-z0-9+#._-]+$/.test(label) && node.children.length === 0) {
-            lang = label.toLowerCase();
-            break;
+        // ① 代码元素自己的 class：language-bash / hljs-language-bash
+        const codeEl = body.matches("code") ? body : body.querySelector("code");
+        const cls = (codeEl?.className || "").toString();
+        const fromClass = /(?:language|lang)-([A-Za-z0-9+#._-]+)/.exec(cls);
+        if (fromClass) lang = fromClass[1]!.toLowerCase();
+        // ② 正文外的语言标签（span.code-header-left 之类）
+        if (!lang) {
+          for (const node of Array.from(el.querySelectorAll("*"))) {
+            if (node === body || body.contains(node) || node.contains(body)) continue;
+            const label = (node.textContent || "").trim();
+            if (label && label.length <= 16 && /^[A-Za-z0-9+#._-]+$/.test(label) && node.children.length === 0) {
+              lang = label.toLowerCase();
+              break;
+            }
           }
         }
         return { lang, text };

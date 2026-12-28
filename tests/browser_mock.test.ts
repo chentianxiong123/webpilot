@@ -609,6 +609,27 @@ suite("browser: 抓取时区分纯文字/代码块/行内代码", async () => {
   assert.match(texts[0]!, /结束/);
 });
 
+suite("browser: 代码块结构（文心 / 商汤）——语言标签在 pre 里也不混进正文", async () => {
+  // 文心：<pre><div class=code-header>bash</div><div class=code-wrapper><code class=hljs language-bash>…</code></div></pre>
+  // 商汤：<pre><div codeBlock>(label)<pre><code>…</code></pre></div></pre>
+  await page.goto(`${base}/`, { waitUntil: "domcontentloaded" });
+  await page.evaluate(() => {
+    const host = document.getElementById("messages")!;
+    for (const old of Array.from(host.querySelectorAll(".ai-msg"))) old.remove();
+    const div = document.createElement("div");
+    div.className = "ai-msg";
+    div.innerHTML =
+      '<div class="marklang"><pre><div class="code-header"><span class="code-header-left">bash</span></div>'
+      + '<div class="code-wrapper"><div class="code-left"></div><div class="code-right">'
+      + '<code class="hljs language-bash"><span class="hljs-built_in">ls</span> -la /tmp\n</code></div></div></pre></div>';
+    host.appendChild(div);
+  });
+  const chat = new PlaywrightChatPage(page, platform());
+  const texts = await (chat as unknown as { assistantTexts(): Promise<string[]> }).assistantTexts();
+  assert.equal(texts.length, 1);
+  assert.equal(texts[0]!.trim(), "```bash\nls -la /tmp\n```", "语言标签进围栏、正文只有命令");
+});
+
 suite("chatpage: 用户消息被站点 markdown 改写（吃掉数字行）时仍能判定已发送", async () => {
   // 真实站点（New API 游乐场）会把纯数字行渲染掉，文本永远不等于原文。
   // 若把整段文本当发送判据就会死等 answer_timeout_ms —— 这里必须立刻返回。
